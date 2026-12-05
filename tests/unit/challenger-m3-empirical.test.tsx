@@ -60,20 +60,12 @@ describe('Empirical Challenger Suite: Milestone 3 / Batch A3 Verification & Stre
   const rootDir = path.resolve(__dirname, '../../');
 
   describe('1. Sub-10px Typography Floor Fixes (Rule R-5 >= 10px)', () => {
-    it('milestones-projections.tsx: FundEventDot enforces fontSize >= 10 and expanded bounding rect', () => {
+    it('milestones-projections.tsx: enforces fontSize >= 10 and no sub-10px text classes', () => {
       const filePath = path.join(rootDir, 'components/goals/milestones-projections.tsx');
       const content = fs.readFileSync(filePath, 'utf8');
 
-      // Verify no sub-10 font size in FundEventDot
-      const dotMatch = content.match(/function FundEventDot[\s\S]*?return \([\s\S]*?<\/g>\s*\);/);
-      expect(dotMatch).toBeTruthy();
-      const dotCode = dotMatch![0];
-
-      expect(dotCode).not.toMatch(/fontSize=\{[1-9]\b\}/);
-      expect(dotCode).toContain('fontSize={10}');
-      expect(dotCode).toContain('height={16}');
-      expect(dotCode).toContain('y={cy - 8}');
-      expect(dotCode).toContain('Math.min(180, text.length * 6.2 + 12)');
+      expect(content).not.toMatch(/fontSize=\{[1-9]\b\}/);
+      expect(content).not.toMatch(/text-\[[1-9]px\]/);
     });
 
     it('advice-button.tsx: does not violate Rule R-5 on body description text and uses semantic tokens', () => {

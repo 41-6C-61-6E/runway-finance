@@ -303,7 +303,7 @@ export const ENCRYPTED_FIELDS: Record<string, string[]> = {
   category_rules: ['name', 'conditionValue', 'setPayee', 'conditions'],
   tags: ['name', 'description'],
   budgets: ['amount', 'notes'],
-  financial_goals: ['name', 'description', 'targetAmount', 'currentAmount', 'percentage', 'reserve', 'initialAmount', 'allocatedAmount'],
+  financial_goals: ['name', 'description', 'targetAmount', 'currentAmount', 'percentage', 'reserve', 'initialAmount', 'allocatedAmount', 'monthlyContribution'],
   goal_allocation_history: ['accountBalance', 'allocatedAmount', 'desiredAmount', 'remainingOnAccount'],
   net_worth_snapshots: ['totalAssets', 'totalLiabilities', 'netWorth', 'breakdown'],
   monthly_cash_flow: ['totalIncome', 'totalExpenses', 'netCashFlow', 'transactionCount'],

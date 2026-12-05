@@ -2,12 +2,14 @@ import { getDb } from '@/lib/db';
 import { financialGoals, accounts, goalAllocationHistory, userSettings } from '@/lib/db/schema';
 import { and, eq, asc, desc, inArray, isNotNull } from 'drizzle-orm';
 import { getSessionDEK } from '@/lib/crypto-context';
-import { decryptField, decryptRow, decryptRows, encryptRow, encryptField } from '@/lib/crypto';
+import { decryptField, decryptRows, encryptRow, encryptField } from '@/lib/crypto';
 import { formatToCents } from '@/lib/services/account-history';
+import type { GoalAllocationHistoryItem } from '@/lib/types/goal';
 
 export interface GoalAllocation {
   goalId: string;
   goalName: string;
+  type: string;
   linkedAccountId: string;
   accountName: string;
   accountBalance: number;
@@ -20,9 +22,6 @@ export interface GoalAllocation {
   isUnderfunded: boolean;
   sortOrder: number;
   status: string;
-  // Enhancement 1: Fund release tracking
-  releasedFunds?: number;
-  isReleased?: boolean;
 }
 
 export interface AccountAllocation {
@@ -34,10 +33,6 @@ export interface AccountAllocation {
   remaining: number;
   goals: GoalAllocation[];
   isOverallocated: boolean;
-  // Enhancement 2: Overallocation warning
-  overallocationPercentage?: number;
-  // Enhancement 1: Released funds from completed goals
-  releasedFromCompleted?: number;
 }
 
 export interface AllocationResult {
@@ -46,26 +41,30 @@ export interface AllocationResult {
   totalDesired: number;
 }
 
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
 /**
- * Compute goal allocations across all accounts.
- * 
- * Algorithm:
- * 1. Fetch all active goals with linked accounts, ordered by sortOrder ASC
- * 2. Group goals by linkedAccountId
- * 3. For each account:
- *    - Fetch current balance
- *    - Sort goals by sortOrder (lower number first)
- *    - Iterate through goals: allocate min(desired, remaining)
- *    - desired = balance * (percentage / 100) - reserve (but reserve only once per account)
- *    - Completed goals release their allocation back to the pool
- * 4. Return allocation map
+ * Compute goal allocations across all linked accounts.
+ *
+ * Standard goals (`savings`, `investment`, `other`):
+ * - Sorted by `sortOrder ASC, id ASC` per account.
+ * - Each goal specifies its own `reserve` floor; higher-priority goals are not
+ *   starved by a lower-priority goal's larger reserve, and reserves are not
+ *   double-subtracted across goals sharing an account.
+ * - `desiredAllocation = min((accountBalance - reserve) * (percentage / 100), targetAmount)`
+ * - `allocatedAmount = min(desiredAllocation, max(0, remainingAccountBalance - reserve), targetAmount)`
+ *
+ * Payoff goals (`type === 'payoff'`):
+ * - Reflect `abs(accountBalance)` (current remaining debt) without consuming
+ *   the savings allocation waterfall pool.
  */
 export async function computeGoalAllocations(userId: string, dek?: Uint8Array): Promise<AllocationResult> {
   // Accept an explicit DEK so non-request contexts (cron sync, background jobs)
   // don't have to resolve it via auth(), which throws outside a request scope.
   const resolvedDek = dek ?? (await getSessionDEK());
-  
-  // Fetch all goals with linked accounts (including completed for fund release logic)
+
   const goals = await getDb()
     .select()
     .from(financialGoals)
@@ -79,114 +78,147 @@ export async function computeGoalAllocations(userId: string, dek?: Uint8Array): 
     );
 
   const decryptedGoals = await decryptRows('financial_goals', goals, resolvedDek);
+  const activeGoals = decryptedGoals.filter((g) => g.status === 'active');
 
-  // Separate active and completed goals
-  const activeGoals = decryptedGoals.filter(g => g.status === 'active');
-  const completedGoals = decryptedGoals.filter(g => g.status === 'completed');
-
-  // Group goals by account
   const goalsByAccount = new Map<string, typeof activeGoals>();
-  const sharedReservesByAccount = new Map<string, number>();
-  
-  // First, calculate effective reserve per account (maximum reserve among active goals)
   for (const goal of activeGoals) {
     if (!goal.linkedAccountId) continue;
-    if (!goalsByAccount.has(goal.linkedAccountId)) {
-      goalsByAccount.set(goal.linkedAccountId, []);
-    }
-    goalsByAccount.get(goal.linkedAccountId)!.push(goal);
-    
-    // Deduplicate reserve per account: take the maximum reserve specified among active goals
-    const reserve = parseFloat(goal.reserve) || 0;
-    const currentMax = sharedReservesByAccount.get(goal.linkedAccountId) || 0;
-    if (reserve > currentMax) {
-      sharedReservesByAccount.set(goal.linkedAccountId, reserve);
-    }
+    const list = goalsByAccount.get(goal.linkedAccountId) ?? [];
+    list.push(goal);
+    goalsByAccount.set(goal.linkedAccountId, list);
+  }
+
+  const accountIds = Array.from(goalsByAccount.keys());
+  if (accountIds.length === 0) {
+    return { accounts: [], totalAllocated: 0, totalDesired: 0 };
+  }
+
+  // Batch fetch all referenced accounts in one query.
+  const rawAccounts = await getDb()
+    .select({
+      id: accounts.id,
+      name: accounts.name,
+      balance: accounts.balance,
+      type: accounts.type,
+    })
+    .from(accounts)
+    .where(and(
+      eq(accounts.userId, userId),
+      inArray(accounts.id, accountIds)
+    ));
+
+  const accountMap = new Map<string, { id: string; name: string; balance: number; type: string }>();
+  for (const acc of rawAccounts) {
+    if (!goalsByAccount.has(acc.id)) continue;
+    const decryptedBalance = await decryptField(acc.balance, resolvedDek);
+    const decryptedAccountName = await decryptField(acc.name, resolvedDek);
+    accountMap.set(acc.id, {
+      id: acc.id,
+      name: decryptedAccountName,
+      balance: parseFloat(decryptedBalance) || 0,
+      type: acc.type,
+    });
   }
 
   const accountAllocations: AccountAllocation[] = [];
   let totalAllocated = 0;
   let totalDesired = 0;
 
-  for (const [accountId, goals] of goalsByAccount) {
-    // Fetch account balance
-    const accountData = await getDb()
-      .select({
-        id: accounts.id,
-        name: accounts.name,
-        balance: accounts.balance,
-      })
-      .from(accounts)
-      .where(and(
-        eq(accounts.id, accountId as any),
-        eq(accounts.userId, userId),
-      ))
-      .limit(1);
+  for (const [accountId, acctGoals] of goalsByAccount) {
+    const accountInfo = accountMap.get(accountId);
+    if (!accountInfo) continue;
 
-    if (!accountData[0]) continue;
+    const accountBalance = accountInfo.balance;
+    const decryptedAccountName = accountInfo.name;
+    const sortedGoals = [...acctGoals].sort(
+      (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id.localeCompare(b.id)
+    );
 
-    const decryptedBalance = await decryptField(accountData[0].balance, resolvedDek);
-    const decryptedAccountName = await decryptField(accountData[0].name, resolvedDek);
-    const accountBalance = parseFloat(decryptedBalance) || 0;
-    
-    // Sort goals by sortOrder (ascending) — determined by the reorder UI
-    const sortedGoals = [...goals].sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id));
+    const standardGoals = sortedGoals.filter((g) => g.type !== 'payoff');
+    const maxReserve = standardGoals.reduce((max, g) => Math.max(max, Math.max(0, parseFloat(g.reserve) || 0)), 0);
 
-    const effectiveReserve = sharedReservesByAccount.get(accountId) || 0;
-    let remaining = Math.max(0, accountBalance - effectiveReserve);
+    let remainingAccountBalance = Math.max(0, accountBalance);
     let totalDesiredForAccount = 0;
+    let totalAllocatedForAccount = 0;
     const goalAllocations: GoalAllocation[] = [];
-    const activeReserves: number[] = [];
 
     for (const goal of sortedGoals) {
       const percentage = goal.percentage !== undefined && goal.percentage !== null && goal.percentage !== ''
         ? Math.max(0, Math.min(100, parseFloat(goal.percentage) || 0))
         : 100;
-      const reserve = parseFloat(goal.reserve) || 0;
-      const goalTarget = parseFloat(goal.targetAmount) || 0;
-      activeReserves.push(reserve);
-      const availableBalance = Math.max(0, accountBalance - effectiveReserve);
-      const desiredAllocation = availableBalance * (percentage / 100);
-      const allocatedAmount = Math.min(desiredAllocation, remaining, Math.max(0, goalTarget));
-      
-      // Round to 2 decimal places
-      const allocated = Math.round(allocatedAmount * 100) / 100;
-      const desired = Math.round(desiredAllocation * 100) / 100;
-      
-      remaining = Math.max(0, remaining - allocated);
-      totalDesiredForAccount += desired;
-      totalDesired += desired;
-      totalAllocated += allocated;
+      const reserve = Math.max(0, parseFloat(goal.reserve) || 0);
+      const goalTarget = Math.max(0, parseFloat(goal.targetAmount) || 0);
+
+      if (goal.type === 'payoff') {
+        const debtRemaining = round2(Math.abs(accountBalance));
+        const desired = round2(goalTarget);
+        goalAllocations.push({
+          goalId: goal.id,
+          goalName: goal.name,
+          type: goal.type,
+          linkedAccountId: accountId,
+          accountName: decryptedAccountName,
+          accountBalance,
+          percentage,
+          reserve,
+          targetAmount: goalTarget,
+          desiredAllocation: desired,
+          allocatedAmount: debtRemaining,
+          remainingOnAccount: 0,
+          isUnderfunded: false,
+          sortOrder: goal.sortOrder,
+          status: goal.status,
+        });
+        continue;
+      }
+
+      const availableAtGoalReserve = Math.max(0, accountBalance - reserve);
+      const usableForGoal = Math.max(0, remainingAccountBalance - reserve);
+      const rawDesired = availableAtGoalReserve * (percentage / 100);
+      const desired = round2(goalTarget > 0 ? Math.min(rawDesired, goalTarget) : 0);
+      const allocated = round2(Math.min(desired, usableForGoal, goalTarget));
+
+      remainingAccountBalance = round2(Math.max(0, remainingAccountBalance - allocated));
+      const remainingAtGoalReserve = round2(Math.max(0, remainingAccountBalance - reserve));
+
+      totalDesiredForAccount = round2(totalDesiredForAccount + desired);
+      totalAllocatedForAccount = round2(totalAllocatedForAccount + allocated);
+      totalDesired = round2(totalDesired + desired);
+      totalAllocated = round2(totalAllocated + allocated);
 
       goalAllocations.push({
         goalId: goal.id,
         goalName: goal.name,
-        linkedAccountId: goal.linkedAccountId!,
+        type: goal.type,
+        linkedAccountId: accountId,
         accountName: decryptedAccountName,
         accountBalance,
         percentage,
-        reserve: reserve,
+        reserve,
         targetAmount: goalTarget,
         desiredAllocation: desired,
         allocatedAmount: allocated,
-        remainingOnAccount: remaining,
+        remainingOnAccount: remainingAtGoalReserve,
         isUnderfunded: allocated < desired && allocated < goalTarget,
         sortOrder: goal.sortOrder,
         status: goal.status,
       });
     }
 
-    const availableBalance = Math.max(0, accountBalance - effectiveReserve);
+    const availableBalance = Math.max(0, accountBalance - maxReserve);
+    const remainingAfterReserves = standardGoals.length > 0
+      ? round2(Math.max(0, remainingAccountBalance - maxReserve))
+      : 0;
+
     accountAllocations.push({
-      accountId: accountData[0].id,
+      accountId: accountInfo.id,
       accountName: decryptedAccountName,
       accountBalance,
       totalDesired: totalDesiredForAccount,
-      totalAllocated: goalAllocations.reduce((sum, g) => sum + g.allocatedAmount, 0),
-      remaining,
+      totalAllocated: totalAllocatedForAccount,
+      remaining: remainingAfterReserves,
       goals: goalAllocations,
-      isOverallocated: totalDesiredForAccount > availableBalance,
-      releasedFromCompleted: 0,
+      isOverallocated: standardGoals.length > 0 && totalDesiredForAccount > availableBalance,
     });
   }
 
@@ -205,7 +237,6 @@ export async function updateGoalAllocations(userId: string, dek?: Uint8Array): P
   const allocation = await computeGoalAllocations(userId, resolvedDek);
   const db = getDb();
 
-  // Retrieve user settings
   const [settings] = await db
     .select({
       notifyGoalMilestones: userSettings.notifyGoalMilestones,
@@ -214,7 +245,6 @@ export async function updateGoalAllocations(userId: string, dek?: Uint8Array): P
     .where(eq(userSettings.userId, userId))
     .limit(1);
 
-  // Fetch current goals from DB before we update them
   const persistedGoals = await db
     .select({
       id: financialGoals.id,
@@ -246,27 +276,25 @@ export async function updateGoalAllocations(userId: string, dek?: Uint8Array): P
           updatedAt: new Date(),
         })
         .where(and(
-          eq(financialGoals.id, goal.goalId as any),
+          eq(financialGoals.id, goal.goalId),
           eq(financialGoals.userId, userId)
         ));
 
-      // Check for savings milestone
-      if (goal.status === 'active') {
+      // Check for savings milestone (skip payoff goals since allocatedAmount represents debt balance)
+      if (goal.status === 'active' && goal.type !== 'payoff') {
         const prev = decryptedPersisted.find((g) => g.id === goal.goalId);
         if (prev) {
-          // Standard system milestone
           if (settings?.notifyGoalMilestones) {
             const isNowFunded = goal.allocatedAmount >= goal.targetAmount && goal.targetAmount > 0;
             const wasFunded = prev.allocatedAmount >= prev.targetAmount;
             if (isNowFunded && !wasFunded) {
               const milestoneKey = `goal:${goal.goalId}:100`;
-              // Call milestone checker dynamically to avoid circular imports
               const { sendPushNotification } = await import('@/lib/services/notifications');
               sendPushNotification(
                 userId,
                 `Savings Goal Reached!`,
                 `Your savings goal "${goal.goalName}" is now fully funded!`,
-                  `/goals?goalId=${encodeURIComponent(goal.goalId)}`,
+                `/goals?goalId=${encodeURIComponent(goal.goalId)}`,
                 'goal_milestone',
                 milestoneKey
               ).catch((err) => {
@@ -275,7 +303,6 @@ export async function updateGoalAllocations(userId: string, dek?: Uint8Array): P
             }
           }
 
-          // Custom savings goal alerts
           const { checkSavingsGoalAlerts } = await import('@/lib/services/notifications');
           checkSavingsGoalAlerts(
             userId,
@@ -296,21 +323,23 @@ export async function updateGoalAllocations(userId: string, dek?: Uint8Array): P
 /**
  * Get allocation for a specific goal
  */
-export async function getGoalAllocation(goalId: string, userId: string): Promise<GoalAllocation | null> {
-  const allocation = await computeGoalAllocations(userId);
+export async function getGoalAllocation(
+  goalId: string,
+  userId: string,
+  dek?: Uint8Array
+): Promise<GoalAllocation | null> {
+  const allocation = await computeGoalAllocations(userId, dek);
   for (const account of allocation.accounts) {
-    const goal = account.goals.find(g => g.goalId === goalId);
+    const goal = account.goals.find((g) => g.goalId === goalId);
     if (goal) return goal;
   }
   return null;
 }
 
 /**
- * Check if multiple goals share the same account
+ * Check if multiple active goals share the same account
  */
 export async function findSharedAccounts(userId: string): Promise<Map<string, string[]>> {
-  const dek = await getSessionDEK();
-  
   const goals = await getDb()
     .select({
       id: financialGoals.id,
@@ -327,13 +356,11 @@ export async function findSharedAccounts(userId: string): Promise<Map<string, st
   const shared = new Map<string, string[]>();
   for (const goal of goals) {
     if (!goal.linkedAccountId) continue;
-    if (!shared.has(goal.linkedAccountId)) {
-      shared.set(goal.linkedAccountId, []);
-    }
-    shared.get(goal.linkedAccountId)!.push(goal.id);
+    const list = shared.get(goal.linkedAccountId) ?? [];
+    list.push(goal.id);
+    shared.set(goal.linkedAccountId, list);
   }
 
-  // Only return accounts with multiple goals
   for (const [accountId, goalIds] of shared) {
     if (goalIds.length <= 1) {
       shared.delete(accountId);
@@ -344,19 +371,33 @@ export async function findSharedAccounts(userId: string): Promise<Map<string, st
 }
 
 /**
- * Snapshot current allocations to history
+ * Snapshot current allocations to history (deduplicated per user/goal/day)
  */
 export async function snapshotAllocationsToHistory(userId: string, dek?: Uint8Array): Promise<void> {
   const resolvedDek = dek ?? (await getSessionDEK());
   const allocation = await computeGoalAllocations(userId, resolvedDek);
-  
+  const db = getDb();
+  const today = new Date().toISOString().split('T')[0];
+
+  const goalIds = allocation.accounts.flatMap((a) => a.goals.map((g) => g.goalId));
+  if (goalIds.length === 0) return;
+
+  // Remove any existing snapshot for today before writing updated values
+  await db
+    .delete(goalAllocationHistory)
+    .where(and(
+      eq(goalAllocationHistory.userId, userId),
+      eq(goalAllocationHistory.snapshotDate, today),
+      inArray(goalAllocationHistory.goalId, goalIds)
+    ));
+
   for (const account of allocation.accounts) {
     for (const goal of account.goals) {
       const encryptedRow = await encryptRow('goal_allocation_history', {
         userId,
-        goalId: goal.goalId as any,
-        accountId: goal.linkedAccountId as any,
-        snapshotDate: new Date().toISOString().split('T')[0],
+        goalId: goal.goalId,
+        accountId: goal.linkedAccountId,
+        snapshotDate: today,
         accountBalance: formatToCents(goal.accountBalance),
         allocatedAmount: formatToCents(goal.allocatedAmount),
         desiredAmount: formatToCents(goal.desiredAllocation),
@@ -365,7 +406,7 @@ export async function snapshotAllocationsToHistory(userId: string, dek?: Uint8Ar
         isUnderfunded: goal.isUnderfunded,
         remainingOnAccount: formatToCents(goal.remainingOnAccount),
       }, resolvedDek);
-      await getDb().insert(goalAllocationHistory).values(encryptedRow);
+      await db.insert(goalAllocationHistory).values(encryptedRow);
     }
   }
 }
@@ -376,19 +417,20 @@ export async function snapshotAllocationsToHistory(userId: string, dek?: Uint8Ar
 export async function getGoalAllocationHistory(
   goalId: string,
   userId: string,
-  limit: number = 30
-): Promise<any[]> {
-  const dek = await getSessionDEK();
-  
+  limit: number = 30,
+  dek?: Uint8Array
+): Promise<GoalAllocationHistoryItem[]> {
+  const resolvedDek = dek ?? (await getSessionDEK());
+
   const history = await getDb()
     .select()
     .from(goalAllocationHistory)
     .where(and(
       eq(goalAllocationHistory.userId, userId),
-      eq(goalAllocationHistory.goalId, goalId as any)
+      eq(goalAllocationHistory.goalId, goalId)
     ))
     .orderBy(desc(goalAllocationHistory.snapshotDate))
     .limit(limit);
 
-  return await decryptRows('goal_allocation_history', history, dek);
+  return await decryptRows('goal_allocation_history', history, resolvedDek) as GoalAllocationHistoryItem[];
 }

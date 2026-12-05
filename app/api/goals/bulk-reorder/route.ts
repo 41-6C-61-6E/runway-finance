@@ -1,25 +1,36 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { logger } from '@/lib/logger';
 import { financialGoals } from '@/lib/db/schema';
 import { eq, and, inArray } from 'drizzle-orm';
 import { invalidateUserServerCache } from '@/lib/server-cache';
+import { updateGoalAllocations } from '@/lib/services/goal-allocation';
+import { withAuthAndDek } from '@/lib/utils/require-auth';
+import { apiSuccess, apiBadRequest, apiNotFound, apiInternalError } from '@/lib/api/response';
 
-export async function POST(req: NextRequest) {
-  const session = await auth();
-  if (!session?.user) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
+interface ReorderUpdate {
+  id: string;
+  sortOrder: number;
+}
 
-  const userId = session.user.id;
+export const POST = withAuthAndDek(async (req: Request, { userId, dek }) => {
   try {
-    const { updates } = await req.json();
+    const body = (await req.json()) as { updates?: ReorderUpdate[] };
+    const updates = body?.updates;
 
     if (!Array.isArray(updates) || updates.length === 0) {
-      return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
+      return apiBadRequest('Invalid request');
     }
 
-    // Validate all updates belong to this user
-    const goalIds = updates.map((u: any) => u.id);
+    const normalized: ReorderUpdate[] = [];
+    for (const u of updates) {
+      const sortNum = Number(u?.sortOrder);
+      if (typeof u?.id !== 'string' || !u.id || !Number.isInteger(sortNum) || sortNum < 0) {
+        return apiBadRequest('Each update must include a valid id and non-negative integer sortOrder');
+      }
+      normalized.push({ id: u.id, sortOrder: sortNum });
+    }
+
+    const goalIds = normalized.map((u) => u.id);
     const existingGoals = await getDb()
       .select({ id: financialGoals.id })
       .from(financialGoals)
@@ -28,28 +39,31 @@ export async function POST(req: NextRequest) {
         inArray(financialGoals.id, goalIds)
       ));
 
-    const existingIds = new Set(existingGoals.map((g: any) => g.id));
-    const validUpdates = updates.filter((u: any) => existingIds.has(u.id));
+    const existingIds = new Set(existingGoals.map((g) => g.id));
+    const validUpdates = normalized.filter((u) => existingIds.has(u.id));
 
     if (validUpdates.length === 0) {
-      return NextResponse.json({ error: 'No valid goals found' }, { status: 404 });
+      return apiNotFound('No valid goals found');
     }
 
-    // Update sort orders
     for (const update of validUpdates) {
       await getDb()
         .update(financialGoals)
         .set({
-          sortOrder: Number(update.sortOrder),
+          sortOrder: update.sortOrder,
           updatedAt: new Date(),
         })
-        .where(eq(financialGoals.id, update.id as any));
+        .where(and(eq(financialGoals.id, update.id), eq(financialGoals.userId, userId)));
     }
 
+    await updateGoalAllocations(userId, dek).catch((err) => {
+      logger.error('POST /api/goals/bulk-reorder updateGoalAllocations', { error: err });
+    });
+
     invalidateUserServerCache(userId);
-    return NextResponse.json({ success: true, updated: validUpdates.length });
+    return apiSuccess({ success: true, updated: validUpdates.length });
   } catch (err) {
     logger.error('POST /api/goals/bulk-reorder', { error: err });
-    return NextResponse.json({ error: 'Failed to update goal order' }, { status: 500 });
+    return apiInternalError('Failed to update goal order');
   }
-}
+});

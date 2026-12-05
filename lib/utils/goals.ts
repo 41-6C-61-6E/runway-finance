@@ -1,22 +1,71 @@
+import { formatSafeUTCDate } from '@/lib/utils/date';
 export { formatCurrency } from './format';
 
 /**
- * Format date consistently
+ * Format date consistently without UTC timezone shift.
  */
 export function formatDate(date: string | null): string {
   if (!date) return 'No deadline';
-  const d = new Date(date);
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  return formatSafeUTCDate(date, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 /**
- * Calculate days remaining until a date
+ * Format a YYYY-MM string (or YYYY-MM-DD) as "Mon YYYY" or "Month YYYY" in UTC.
+ * Avoids off-by-one-month errors in UTC-negative timezones.
+ */
+export function formatMonthYearUTC(
+  ym: string | null | undefined,
+  monthStyle: 'short' | 'long' = 'short'
+): string {
+  if (!ym) return '';
+  const dateInput = ym.length === 7 ? `${ym}-01` : ym;
+  return formatSafeUTCDate(dateInput, { month: monthStyle, year: 'numeric' });
+}
+
+/**
+ * Add offsetMonths to a (year, 1-based month) pair using pure integer math
+ * so end-of-month dates (e.g. Jan 31) never skip February.
+ */
+export function addMonthsYM(year: number, month1Based: number, offsetMonths: number): string {
+  const totalMonths = year * 12 + (month1Based - 1) + offsetMonths;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = ((totalMonths % 12) + 12) % 12 + 1;
+  return `${targetYear}-${String(targetMonth).padStart(2, '0')}`;
+}
+
+/**
+ * Calculate calendar days remaining until a YYYY-MM-DD date using UTC calendar midnights.
  */
 export function getDaysRemaining(date: string | null): number | null {
   if (!date) return null;
-  const target = new Date(date);
-  const today = new Date();
-  return Math.ceil((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  const datePart = String(date).split('T')[0];
+  const parts = datePart.split('-');
+  if (parts.length < 3) return null;
+  const y = parseInt(parts[0], 10);
+  const m = parseInt(parts[1], 10);
+  const d = parseInt(parts[2], 10);
+  if (isNaN(y) || isNaN(m) || isNaN(d)) return null;
+
+  const targetUTC = Date.UTC(y, m - 1, d);
+  const now = new Date();
+  const todayUTC = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return Math.ceil((targetUTC - todayUTC) / (1000 * 60 * 60 * 24));
+}
+
+/**
+ * Calculate whole-month difference from today's (year, month) to a YYYY-MM-DD target date.
+ */
+export function getMonthsUntilDate(date: string | null | undefined, referenceDate = new Date()): number | null {
+  if (!date) return null;
+  const datePart = String(date).split('T')[0];
+  const parts = datePart.split('-');
+  if (parts.length < 2) return null;
+  const y = parseInt(parts[0], 10);
+  const m = parseInt(parts[1], 10);
+  if (isNaN(y) || isNaN(m)) return null;
+  const refTotal = referenceDate.getUTCFullYear() * 12 + referenceDate.getUTCMonth();
+  const targetTotal = y * 12 + (m - 1);
+  return targetTotal - refTotal;
 }
 
 /**
@@ -88,7 +137,7 @@ export function calcRemaining(
   targetAmount: number | string,
   currentAmount: number | string,
   type?: string,
-  initialAmount?: number | string
+  _initialAmount?: number | string
 ): number {
   const target = typeof targetAmount === 'string' ? parseFloat(targetAmount) : targetAmount;
   const current = typeof currentAmount === 'string' ? parseFloat(currentAmount) : currentAmount;
@@ -103,12 +152,31 @@ export function calcRemaining(
 }
 
 /**
- * Calculate monthly savings needed to meet goal
- * Returns null if no target date or remaining is 0
+ * Calculate monthly savings needed to meet goal.
+ * Caps at `remaining` when <= 30 days remain (never extrapolates 1-day shortfalls to absurd monthly rates).
+ * Returns null if no target date or remaining is 0.
  */
 export function calcMonthlySavings(remaining: number, daysRemaining: number | null): number | null {
   if (remaining <= 0 || daysRemaining === null || daysRemaining <= 0) return null;
-  const months = daysRemaining / 30;
+  if (daysRemaining <= 30) {
+    return Math.ceil(remaining * 100) / 100;
+  }
+  const months = daysRemaining / 30.4375;
   if (months <= 0) return null;
   return Math.ceil((remaining / months) * 100) / 100;
+}
+
+/**
+ * Effective completion behavior for a goal:
+ * - Explicit boolean overrides default.
+ * - Otherwise `savings` and `other` spend down upon funding; `investment` and `payoff` do not.
+ */
+export function getEffectiveSpendOnCompletion(goal: {
+  type: string;
+  spendOnCompletion?: boolean | null;
+}): boolean {
+  if (goal.spendOnCompletion !== null && goal.spendOnCompletion !== undefined) {
+    return goal.spendOnCompletion;
+  }
+  return goal.type === 'savings' || goal.type === 'other';
 }

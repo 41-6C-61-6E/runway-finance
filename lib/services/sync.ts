@@ -690,11 +690,12 @@ export async function syncConnection(connectionId: string, userId: string, dekOv
     await createAccountSnapshots(userId, dek, today);
     logger.debug(`${LOG_TAG} Account snapshots created`, { userId, date: today, durationMs: ms(startedAt) });
 
-    // Refresh goal allocations and milestone alerts in the background (non-fatal)
-    import('@/lib/services/goal-allocation').then(({ updateGoalAllocations }) => {
+    // Refresh goal allocations, milestone alerts, and daily allocation history snapshots (non-fatal)
+    import('@/lib/services/goal-allocation').then(async ({ updateGoalAllocations, snapshotAllocationsToHistory }) => {
       // Pass the DEK explicitly: this runs in the background and for cron
       // syncs there is no request scope, so getSessionDEK() (auth()) would throw.
-      return updateGoalAllocations(userId, dek);
+      await updateGoalAllocations(userId, dek);
+      await snapshotAllocationsToHistory(userId, dek);
     }).catch((err) => {
       logger.error(`${LOG_TAG} Failed to update goal allocations (non-fatal):`, err);
     });

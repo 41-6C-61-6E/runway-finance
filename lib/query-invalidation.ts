@@ -55,12 +55,14 @@ export function invalidateAfterSettingsChange(queryClient: QueryClient): void {
 }
 
 /**
- * Invalidate caches that depend on goal data. Goals are currently a local-state
- * island (no RQ `['goals']` query), but they affect net worth, cash-flow
- * projections, and the linked account's balance. Use after creating, editing,
- * or deleting a goal.
+ * Invalidate caches that depend on goal data (goals list, allocations,
+ * projections, history, and dependent net worth / account / cash-flow queries).
  */
 export function invalidateAfterGoalChange(queryClient: QueryClient): void {
+  queryClient.invalidateQueries({ queryKey: queryKeys.goals.all });
+  queryClient.invalidateQueries({ queryKey: queryKeys.goals.allocation });
+  queryClient.invalidateQueries({ queryKey: queryKeys.goals.projections });
+  queryClient.invalidateQueries({ queryKey: queryKeys.goals.history });
   queryClient.invalidateQueries({ queryKey: queryKeys.netWorth.chart });
   queryClient.invalidateQueries({ queryKey: queryKeys.accounts.all });
   queryClient.invalidateQueries({ queryKey: queryKeys.accounts.allIncl });

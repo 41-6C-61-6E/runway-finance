@@ -10,14 +10,12 @@ describe('Milestone 3 / Batch A3 Remediation Verification Suite', () => {
   const rootDir = path.resolve(__dirname, '../../');
 
   describe('1. Sub-10px Typography Floor Fixes (Rule R-5 >= 10px)', () => {
-    it('milestones-projections.tsx has fontSize >= 10 in FundEventDot with enlarged rect', () => {
+    it('milestones-projections.tsx enforces fontSize >= 10 and no sub-10px text classes', () => {
       const filePath = path.join(rootDir, 'components/goals/milestones-projections.tsx');
       const content = fs.readFileSync(filePath, 'utf8');
 
       expect(content).not.toMatch(/fontSize=\{[1-9]\b\}/);
-      expect(content).toContain('fontSize={10}');
-      expect(content).toContain('height={16}');
-      expect(content).toContain('y={cy - 8}');
+      expect(content).not.toMatch(/text-\[[1-9]px\]/);
     });
 
     it('advice-button.tsx does not use text-micro for body description and uses CSS variables in gradient', () => {

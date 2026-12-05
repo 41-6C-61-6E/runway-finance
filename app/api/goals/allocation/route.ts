@@ -1,20 +1,16 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
 import { logger } from '@/lib/logger';
 import { computeGoalAllocations, findSharedAccounts, snapshotAllocationsToHistory } from '@/lib/services/goal-allocation';
+import { withAuthAndDek } from '@/lib/utils/require-auth';
+import { apiSuccess, apiInternalError } from '@/lib/api/response';
 
-export async function GET(req: NextRequest) {
-  const session = await auth();
-  if (!session?.user) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
-
-  const userId = session.user.id;
+export const GET = withAuthAndDek(async (_req: Request, { userId, dek }) => {
   try {
     const [allocations, sharedAccounts] = await Promise.all([
-      computeGoalAllocations(userId),
+      computeGoalAllocations(userId, dek),
       findSharedAccounts(userId),
     ]);
 
-    return NextResponse.json({
+    return apiSuccess({
       allocations,
       sharedAccounts: Array.from(sharedAccounts.entries()).map(([accountId, goalIds]) => ({
         accountId,
@@ -24,20 +20,16 @@ export async function GET(req: NextRequest) {
     });
   } catch (err) {
     logger.error('GET /api/goals/allocation', { error: err });
-    return NextResponse.json({ error: 'Failed to compute allocations' }, { status: 500 });
+    return apiInternalError('Failed to compute allocations');
   }
-}
+});
 
-export async function POST(req: NextRequest) {
-  const session = await auth();
-  if (!session?.user) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
-
-  const userId = session.user.id;
+export const POST = withAuthAndDek(async (_req: Request, { userId, dek }) => {
   try {
-    await snapshotAllocationsToHistory(userId);
-    return NextResponse.json({ success: true });
+    await snapshotAllocationsToHistory(userId, dek);
+    return apiSuccess({ success: true });
   } catch (err) {
     logger.error('POST /api/goals/allocation', { error: err });
-    return NextResponse.json({ error: 'Failed to snapshot allocations' }, { status: 500 });
+    return apiInternalError('Failed to snapshot allocations');
   }
-}
+});

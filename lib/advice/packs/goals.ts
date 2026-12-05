@@ -3,7 +3,9 @@ import { getDb } from '@/lib/db';
 import { financialGoals } from '@/lib/db/schema';
 import { eq, asc } from 'drizzle-orm';
 import { decryptRows } from '@/lib/crypto';
+import { computeGoalAllocations } from '@/lib/services/goal-allocation';
 import { computeGoalProjections } from '@/lib/services/goal-projections';
+import { calcGoalProgress } from '@/lib/utils/goals';
 import { formatDollar, formatPercent } from '../redact';
 import type { FinanceContext } from '@/lib/finance/context';
 import type { AskPack } from './index';
@@ -33,10 +35,21 @@ export const goalsPack: AskPack<GoalsParams> = {
       return { text: 'No active savings goals found.' };
     }
 
-    // Attempt to compute projections
-    let projectionMap = new Map<string, { projectedDate: string | null; isFunded: boolean }>();
+    const allocMap = new Map<string, number>();
     try {
-      const projResult = await computeGoalProjections(ctx.userId);
+      const allocResult = await computeGoalAllocations(ctx.userId, ctx.dek);
+      for (const acc of allocResult.accounts) {
+        for (const g of acc.goals) {
+          allocMap.set(g.goalId, g.allocatedAmount);
+        }
+      }
+    } catch {
+      // Fallback to persisted current/allocated amounts
+    }
+
+    const projectionMap = new Map<string, { projectedDate: string | null; isFunded: boolean }>();
+    try {
+      const projResult = await computeGoalProjections(ctx.userId, undefined, ctx.dek);
       for (const acc of projResult.accounts) {
         for (const g of acc.goals) {
           projectionMap.set(g.goalId, {
@@ -44,6 +57,12 @@ export const goalsPack: AskPack<GoalsParams> = {
             isFunded: g.isFunded,
           });
         }
+      }
+      for (const g of projResult.unlinkedGoals) {
+        projectionMap.set(g.goalId, {
+          projectedDate: g.projectedFundDate,
+          isFunded: g.isFunded,
+        });
       }
     } catch {
       // If projection service encounters an issue, fallback to basic goal data
@@ -59,10 +78,21 @@ export const goalsPack: AskPack<GoalsParams> = {
 
     for (const g of activeGoals) {
       const target = parseFloat(g.targetAmount) || 0;
-      const current = parseFloat(g.currentAmount) || 0;
-      const pct = target > 0 ? (current / target) * 100 : 0;
-      totalTarget += target;
-      totalCurrent += current;
+      const initial = parseFloat(g.initialAmount ?? '0') || 0;
+      const liveAmount = g.linkedAccountId
+        ? (allocMap.get(g.id) ?? (parseFloat(g.allocatedAmount ?? g.currentAmount) || 0))
+        : (parseFloat(g.currentAmount) || 0);
+
+      const pct = calcGoalProgress(target, liveAmount, g.type, initial);
+      if (g.type === 'payoff') {
+        const toPayOff = Math.max(0, initial - target);
+        const paidOff = Math.max(0, Math.min(toPayOff, initial - liveAmount));
+        totalTarget += toPayOff;
+        totalCurrent += paidOff;
+      } else {
+        totalTarget += target;
+        totalCurrent += liveAmount;
+      }
 
       const proj = projectionMap.get(g.id);
       const projDateStr = proj?.isFunded
@@ -72,11 +102,11 @@ export const goalsPack: AskPack<GoalsParams> = {
         : g.targetDate || 'No projected date';
 
       lines.push(
-        `| ${g.name} | ${formatDollar(current)} | ${formatDollar(target)} | ${formatPercent(pct)} | ${projDateStr} |`
+        `| ${g.name} | ${formatDollar(liveAmount)} | ${formatDollar(target)} | ${formatPercent(pct)} | ${projDateStr} |`
       );
     }
 
-    const overallPct = totalTarget > 0 ? (totalCurrent / totalTarget) * 100 : 0;
+    const overallPct = totalTarget > 0 ? Math.min(100, (totalCurrent / totalTarget) * 100) : 0;
     lines.push(
       `\n- **Total Goals Progress:** ${formatDollar(totalCurrent)} of ${formatDollar(totalTarget)} (${formatPercent(overallPct)} funded)`
     );

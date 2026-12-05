@@ -54,7 +54,7 @@ const CORE_ROUTES = [
   { name: 'spending', path: '/spending', auth: true, tabs: ['Breakdown', 'Coverage'] },
   { name: 'budgets', path: '/budgets', auth: true, tabs: ['Monthly', 'Quarterly', 'Yearly'] },
   { name: 'investments', path: '/investments', auth: true, tabs: ['Overview', 'Holdings', 'Activity'] },
-  { name: 'goals', path: '/goals', auth: true, tabs: ['All', 'Active', 'Completed', 'Paused'] },
+  { name: 'goals', path: '/goals', auth: true, tabs: ['List', 'Timeline'] },
   { name: 'plans', path: '/plans', auth: true, tabs: ['Projection', 'Scenarios', 'Settings'] },
   { name: 'real-estate', path: '/real-estate', auth: true, tabs: ['Equity', 'Properties'] },
   { name: 'flows', path: '/flows', auth: true, tabs: ['Wealth', 'Cash', 'Income'] },

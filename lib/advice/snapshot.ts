@@ -13,6 +13,7 @@ import { getCurrentNetWorth, getNetWorthSeries } from '@/lib/finance/net-worth';
 import { getMonthlyCashFlow } from '@/lib/finance/cash-flow';
 import { getCategorySpending } from '@/lib/finance/categories';
 import { getRecurringSummary } from '@/lib/services/recurring-detection';
+import { computeGoalAllocations } from '@/lib/services/goal-allocation';
 import { loadEnginePlan } from '@/lib/services/retirement-plans';
 import { runRetirementSimulation } from '@/lib/services/retirement-engine';
 import { formatInTimezone } from '@/lib/utils/timeframe';
@@ -296,9 +297,41 @@ export async function buildSnapshotData(ctx: FinanceContext): Promise<SnapshotDa
 
   const decGoals = await decryptRows('financial_goals', goalsList, ctx.dek);
   const activeGoals = decGoals.filter((g) => g.status === 'active');
-  const totalTarget = activeGoals.reduce((sum, g) => sum + (parseFloat(g.targetAmount) || 0), 0);
-  const totalCurrent = activeGoals.reduce((sum, g) => sum + (parseFloat(g.currentAmount) || 0), 0);
-  const goalsFundedPct = totalTarget > 0 ? (totalCurrent / totalTarget) * 100 : 0;
+
+  const allocMap = new Map<string, number>();
+  if (activeGoals.some((g) => Boolean(g.linkedAccountId))) {
+    try {
+      const allocResult = await computeGoalAllocations(ctx.userId, ctx.dek);
+      for (const acc of allocResult.accounts) {
+        for (const g of acc.goals) {
+          allocMap.set(g.goalId, g.allocatedAmount);
+        }
+      }
+    } catch {
+      // Fallback to persisted amounts
+    }
+  }
+
+  let totalTarget = 0;
+  let totalCurrent = 0;
+  for (const g of activeGoals) {
+    const target = parseFloat(g.targetAmount) || 0;
+    const initial = parseFloat(g.initialAmount ?? '0') || 0;
+    const liveAmount = g.linkedAccountId
+      ? (allocMap.get(g.id) ?? (parseFloat(g.allocatedAmount ?? g.currentAmount) || 0))
+      : (parseFloat(g.currentAmount) || 0);
+
+    if (g.type === 'payoff') {
+      const toPayOff = Math.max(0, initial - target);
+      const paidOff = Math.max(0, Math.min(toPayOff, initial - liveAmount));
+      totalTarget += toPayOff;
+      totalCurrent += paidOff;
+    } else {
+      totalTarget += target;
+      totalCurrent += liveAmount;
+    }
+  }
+  const goalsFundedPct = totalTarget > 0 ? Math.min(100, (totalCurrent / totalTarget) * 100) : 0;
 
   const goalsData = {
     count: activeGoals.length,

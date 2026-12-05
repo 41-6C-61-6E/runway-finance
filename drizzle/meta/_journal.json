@@ -750,6 +750,13 @@
       "when": 1793486882236,
       "tag": "0106_awesome_shaman",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1796502628173,
+      "tag": "0107_loud_silver_fox",
+      "breakpoints": true
     }
   ]
 }

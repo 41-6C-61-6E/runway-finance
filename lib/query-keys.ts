@@ -123,6 +123,9 @@ export const ACCOUNT_AFFECTED_PREFIXES = [
   queryKeys.cashFlow.cashVsCredit,
   queryKeys.cashFlow.savingsRate,
   queryKeys.realEstate.properties,
+  queryKeys.goals.all,
+  queryKeys.goals.allocation,
+  queryKeys.goals.projections,
 ] as const;
 
 export const TRANSACTION_AFFECTED_PREFIXES = [

@@ -1,72 +1,87 @@
 import { getDb } from '@/lib/db';
 import { financialGoals, accounts, accountSnapshots, goalAllocationHistory } from '@/lib/db/schema';
-import { and, eq, asc, gte, desc, isNotNull } from 'drizzle-orm';
+import { and, eq, asc, gte, inArray } from 'drizzle-orm';
 import { getSessionDEK } from '@/lib/crypto-context';
 import { decryptField, decryptRows } from '@/lib/crypto';
+import { addMonthsYM, getEffectiveSpendOnCompletion } from '@/lib/utils/goals';
+import type {
+  AccountProjection,
+  GoalProjection,
+  InflowSource,
+  ProjectionFundingDetail,
+  ProjectionPoint,
+  ProjectionsResult,
+} from '@/lib/types/goal';
 
-export interface GoalProjection {
-  goalId: string;
-  goalName: string;
-  linkedAccountId: string;
-  accountName: string;
-  targetAmount: number;
-  allocatedAmount: number;
-  percentage: number;
-  reserve: number;
-  sortOrder: number;
-  projectedFundDate: string | null;
-  monthsToFund: number | null;
-  isFunded: boolean;
-  willFund: boolean;
+export type {
+  AccountProjection,
+  GoalProjection,
+  InflowSource,
+  ProjectionFundingDetail,
+  ProjectionPoint,
+  ProjectionsResult,
+};
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
 }
 
-export interface ProjectionPoint {
-  month: number;
-  date: string;
-  accountBalance: number;
-  totalAllocated: number;
-  goalAllocations: Record<string, number>;
-  goalFunding: string[];
-  availableAfterFunding: number;
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-export interface AccountProjection {
-  accountId: string;
-  accountName: string;
-  accountBalance: number;
-  monthlyInflow: number;
-  goals: GoalProjection[];
-  points: ProjectionPoint[];
-  allFundedBy: string | null;
-  totalTarget: number;
-  totalCurrent: number;
+function estimateMonthlyRateFromSeries(points: Array<{ dateStr: string; balance: number }>): number | null {
+  if (points.length < 2) return null;
+
+  const sorted = [...points].sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+  const totalDays = (new Date(last.dateStr).getTime() - new Date(first.dateStr).getTime()) / (1000 * 60 * 60 * 24);
+  if (totalDays < 7) return null;
+
+  // Group by YYYY-MM keeping the latest snapshot per month for robust median delta estimation
+  const byMonth = new Map<string, { dateStr: string; balance: number }>();
+  for (const pt of sorted) {
+    const ym = pt.dateStr.slice(0, 7);
+    byMonth.set(ym, pt);
+  }
+
+  const monthlyPts = Array.from(byMonth.values()).sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+  if (monthlyPts.length >= 3 && totalDays >= 60) {
+    const monthlyRates: number[] = [];
+    for (let i = 1; i < monthlyPts.length; i++) {
+      const prev = monthlyPts[i - 1];
+      const curr = monthlyPts[i];
+      const days = (new Date(curr.dateStr).getTime() - new Date(prev.dateStr).getTime()) / (1000 * 60 * 60 * 24);
+      if (days >= 7) {
+        monthlyRates.push(((curr.balance - prev.balance) / days) * 30.4375);
+      }
+    }
+    if (monthlyRates.length > 0) {
+      return Math.max(0, round2(median(monthlyRates)));
+    }
+  }
+
+  const overallRate = ((last.balance - first.balance) / totalDays) * 30.4375;
+  return Math.max(0, round2(overallRate));
 }
 
-export interface ProjectionsResult {
-  accounts: AccountProjection[];
-  totalMonthlyInflow: number;
-  lookbackMonths: number;
-  projectionMonths: number;
-}
-
-/**
- * Calculate average monthly net inflow for an account over the lookback window (~30 days per lookback month, default 2 months / ~60 days).
- * Uses account snapshots first, falls back to goal allocation history, then current balance.
- */
-export async function calculateMonthlyInflow(
+async function estimateMonthlyInflowWithMeta(
   accountId: string,
   userId: string,
-  lookbackMonths: number = 2
-): Promise<number> {
-  const dek = await getSessionDEK();
+  lookbackMonths: number = 3,
+  dek?: Uint8Array
+): Promise<{ inflow: number; source: 'snapshots' | 'history' | 'none' }> {
+  const resolvedDek = dek ?? (await getSessionDEK());
   const now = new Date();
   const months = Math.max(1, lookbackMonths);
   const cutoffDate = new Date(now);
-  cutoffDate.setDate(cutoffDate.getDate() - (months * 30));
-
+  cutoffDate.setDate(cutoffDate.getDate() - months * 30);
   const cutoffStr = cutoffDate.toISOString().split('T')[0];
 
-  // Try accountSnapshots first (most accurate)
   const snapshots = await getDb()
     .select({
       balance: accountSnapshots.balance,
@@ -74,7 +89,7 @@ export async function calculateMonthlyInflow(
     })
     .from(accountSnapshots)
     .where(and(
-      eq(accountSnapshots.accountId, accountId as any),
+      eq(accountSnapshots.accountId, accountId),
       eq(accountSnapshots.userId, userId),
       gte(accountSnapshots.snapshotDate, cutoffStr)
     ))
@@ -83,23 +98,16 @@ export async function calculateMonthlyInflow(
   if (snapshots.length >= 2) {
     const decrypted = await Promise.all(
       snapshots.map(async (s) => ({
-        date: new Date(s.snapshotDate),
-        balance: parseFloat(await decryptField(s.balance, dek)) || 0,
+        dateStr: String(s.snapshotDate).split('T')[0],
+        balance: parseFloat(await decryptField(s.balance, resolvedDek)) || 0,
       }))
     );
-
-    const oldest = decrypted[0];
-    const newest = decrypted[decrypted.length - 1];
-    const daysDiff = (newest.date.getTime() - oldest.date.getTime()) / (1000 * 60 * 60 * 24);
-    const balanceChange = newest.balance - oldest.balance;
-
-    if (daysDiff >= 7) {
-      // Annualize the monthly rate: (change / days) * 30.5
-      return Math.round((balanceChange / daysDiff) * 30.5 * 100) / 100;
+    const rate = estimateMonthlyRateFromSeries(decrypted);
+    if (rate !== null) {
+      return { inflow: rate, source: 'snapshots' };
     }
   }
 
-  // Fallback: try goal allocation history (tracks account balances on allocation snapshots)
   const allocHistory = await getDb()
     .select({
       accountBalance: goalAllocationHistory.accountBalance,
@@ -107,7 +115,7 @@ export async function calculateMonthlyInflow(
     })
     .from(goalAllocationHistory)
     .where(and(
-      eq(goalAllocationHistory.accountId, accountId as any),
+      eq(goalAllocationHistory.accountId, accountId),
       eq(goalAllocationHistory.userId, userId),
       gte(goalAllocationHistory.snapshotDate, cutoffStr)
     ))
@@ -116,34 +124,52 @@ export async function calculateMonthlyInflow(
   if (allocHistory.length >= 2) {
     const decrypted = await Promise.all(
       allocHistory.map(async (h) => ({
-        date: new Date(h.snapshotDate),
-        balance: parseFloat(await decryptField(h.accountBalance, dek)) || 0,
+        dateStr: String(h.snapshotDate).split('T')[0],
+        balance: parseFloat(await decryptField(h.accountBalance, resolvedDek)) || 0,
       }))
     );
-
-    const oldest = decrypted[0];
-    const newest = decrypted[decrypted.length - 1];
-    const daysDiff = (newest.date.getTime() - oldest.date.getTime()) / (1000 * 60 * 60 * 24);
-    const balanceChange = newest.balance - oldest.balance;
-
-    if (daysDiff >= 7) {
-      return Math.round((balanceChange / daysDiff) * 30.5 * 100) / 100;
+    const rate = estimateMonthlyRateFromSeries(decrypted);
+    if (rate !== null) {
+      return { inflow: rate, source: 'history' };
     }
   }
 
-  // No data — return 0 so the user sees inflow defaults to 0 and can set it manually
-  return 0;
+  return { inflow: 0, source: 'none' };
 }
 
 /**
- * Compute goal projections for all linked accounts.
- *
- * Sawtooth model per month:
- * 1. Add monthly inflow to balance
- * 2. From available balance (after reserve), compute monthly allocation per goal by priority
- * 3. Track goal savings buckets (cumulative allocation per goal)
- * 4. When a goal's bucket reaches target → deduct full target from balance (the drop)
- * 5. Record the state
+ * Calculate average monthly net inflow for an account over the lookback window.
+ * Uses account snapshots first, falls back to goal allocation history, then 0.
+ * Clamps negative net changes to 0 so a temporary withdrawal never breaks defaults.
+ */
+export async function calculateMonthlyInflow(
+  accountId: string,
+  userId: string,
+  lookbackMonths: number = 3,
+  dek?: Uint8Array
+): Promise<number> {
+  const { inflow } = await estimateMonthlyInflowWithMeta(accountId, userId, lookbackMonths, dek);
+  return inflow;
+}
+
+interface InternalGoalDef {
+  goalId: string;
+  goalName: string;
+  type: string;
+  targetAmount: number;
+  initialAmount: number;
+  currentAmount: number;
+  percentage: number;
+  reserve: number;
+  sortOrder: number;
+  targetDate: string | null;
+  spendOnCompletion: boolean;
+  expectedAnnualReturn: number;
+  monthlyContribution: number;
+}
+
+/**
+ * Compute goal projections for all linked accounts and unlinked active goals.
  */
 export async function computeGoalProjections(
   userId: string,
@@ -152,249 +178,546 @@ export async function computeGoalProjections(
     accountInflows?: Record<string, number>;
     lookbackMonths?: number;
     projectionMonths?: number;
-  }
+  },
+  dek?: Uint8Array
 ): Promise<ProjectionsResult> {
-  const dek = await getSessionDEK();
+  const resolvedDek = dek ?? (await getSessionDEK());
   const projectionMonths = overrides?.projectionMonths ?? 120;
-  const lookbackMonths = overrides?.lookbackMonths ?? 2;
+  const lookbackMonths = overrides?.lookbackMonths ?? 3;
 
   const goals = await getDb()
     .select()
     .from(financialGoals)
-    .where(and(
-      eq(financialGoals.userId, userId),
-      isNotNull(financialGoals.linkedAccountId)
-    ))
-    .orderBy(
-      asc(financialGoals.sortOrder),
-      asc(financialGoals.id)
-    );
+    .where(eq(financialGoals.userId, userId))
+    .orderBy(asc(financialGoals.sortOrder), asc(financialGoals.id));
 
-  const decryptedGoals = await decryptRows('financial_goals', goals, dek);
-  const activeGoals = decryptedGoals.filter(g => g.status === 'active');
+  const decryptedGoals = await decryptRows('financial_goals', goals, resolvedDek);
+  const activeGoals = decryptedGoals.filter((g) => g.status === 'active');
 
   const goalsByAccount = new Map<string, typeof activeGoals>();
+  const unlinkedRaw: typeof activeGoals = [];
+
   for (const goal of activeGoals) {
-    if (!goal.linkedAccountId) continue;
-    if (!goalsByAccount.has(goal.linkedAccountId)) {
-      goalsByAccount.set(goal.linkedAccountId, []);
+    if (goal.linkedAccountId) {
+      const list = goalsByAccount.get(goal.linkedAccountId) ?? [];
+      list.push(goal);
+      goalsByAccount.set(goal.linkedAccountId, list);
+    } else {
+      unlinkedRaw.push(goal);
     }
-    goalsByAccount.get(goal.linkedAccountId)!.push(goal);
+  }
+
+  const now = new Date();
+  const startYear = now.getUTCFullYear();
+  const startMonth = now.getUTCMonth() + 1;
+
+  // Batch fetch all referenced accounts
+  const accountIds = Array.from(goalsByAccount.keys());
+  const accountMap = new Map<string, { id: string; name: string; balance: number; type: string }>();
+
+  if (accountIds.length > 0) {
+    const rawAccounts = await getDb()
+      .select({
+        id: accounts.id,
+        name: accounts.name,
+        balance: accounts.balance,
+        type: accounts.type,
+      })
+      .from(accounts)
+      .where(and(
+        eq(accounts.userId, userId),
+        inArray(accounts.id, accountIds)
+      ));
+
+    for (const acc of rawAccounts) {
+      if (!goalsByAccount.has(acc.id)) continue;
+      const balance = parseFloat(await decryptField(acc.balance, resolvedDek)) || 0;
+      const name = await decryptField(acc.name, resolvedDek);
+      accountMap.set(acc.id, { id: acc.id, name, balance, type: acc.type });
+    }
   }
 
   const accountProjections: AccountProjection[] = [];
   let totalMonthlyInflow = 0;
 
   for (const [accountId, accountGoals] of goalsByAccount) {
-    const accountData = await getDb()
-      .select({
-        id: accounts.id,
-        name: accounts.name,
-        balance: accounts.balance,
-      })
-      .from(accounts)
-      .where(and(
-        eq(accounts.id, accountId as any),
-        eq(accounts.userId, userId),
-      ))
-      .limit(1);
+    const accountInfo = accountMap.get(accountId);
+    if (!accountInfo) continue;
 
-    if (!accountData[0]) continue;
+    const currentBalance = accountInfo.balance;
+    const accountName = accountInfo.name;
 
-    const currentBalance = parseFloat(await decryptField(accountData[0].balance, dek)) || 0;
-    const accountName = await decryptField(accountData[0].name, dek);
+    const { inflow: calculatedMonthlyInflow, source: rawInflowSource } = await estimateMonthlyInflowWithMeta(
+      accountId,
+      userId,
+      lookbackMonths,
+      resolvedDek
+    );
 
-    const monthlyInflow = overrides?.accountInflows?.[accountId] !== undefined
-      ? overrides.accountInflows[accountId]
-      : overrides?.monthlyInflow !== undefined
-        ? overrides.monthlyInflow
-        : await calculateMonthlyInflow(accountId, userId, lookbackMonths);
+    const hasAccountOverride = overrides?.accountInflows?.[accountId] !== undefined;
+    const hasGlobalOverride = overrides?.monthlyInflow !== undefined;
+    const monthlyInflow = hasAccountOverride
+      ? Math.max(0, overrides!.accountInflows![accountId])
+      : hasGlobalOverride
+        ? Math.max(0, overrides!.monthlyInflow!)
+        : calculatedMonthlyInflow;
 
-    totalMonthlyInflow += monthlyInflow;
+    const inflowSource: InflowSource = hasAccountOverride || hasGlobalOverride ? 'custom' : rawInflowSource;
+    totalMonthlyInflow = round2(totalMonthlyInflow + monthlyInflow);
 
-    const totalReserve = accountGoals.reduce((max, g) => Math.max(max, parseFloat(g.reserve) || 0), 0);
+    const goalDefs: InternalGoalDef[] = [...accountGoals]
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id.localeCompare(b.id))
+      .map((g) => ({
+        goalId: g.id,
+        goalName: g.name,
+        type: g.type,
+        targetAmount: Math.max(0, parseFloat(g.targetAmount) || 0),
+        initialAmount: Math.max(0, parseFloat(g.initialAmount ?? '0') || 0),
+        currentAmount: Math.max(0, parseFloat(g.currentAmount) || 0),
+        percentage:
+          g.percentage !== undefined && g.percentage !== null && g.percentage !== ''
+            ? Math.max(0, Math.min(100, parseFloat(g.percentage) || 0))
+            : 100,
+        reserve: Math.max(0, parseFloat(g.reserve) || 0),
+        sortOrder: g.sortOrder ?? 0,
+        targetDate: g.targetDate ? String(g.targetDate).split('T')[0] : null,
+        spendOnCompletion: getEffectiveSpendOnCompletion({
+          type: g.type,
+          spendOnCompletion: g.spendOnCompletion,
+        }),
+        expectedAnnualReturn: Math.max(0, parseFloat(g.expectedAnnualReturn ?? '0') || 0),
+        monthlyContribution: Math.max(0, parseFloat(g.monthlyContribution ?? '0') || 0),
+      }));
 
-    const goalDefs = accountGoals.map(g => ({
-      goalId: g.id,
-      goalName: g.name,
-      targetAmount: parseFloat(g.targetAmount) || 0,
-      percentage: g.percentage !== undefined && g.percentage !== null && g.percentage !== ''
-        ? Math.max(0, Math.min(100, parseFloat(g.percentage) || 0))
-        : 100,
-      reserve: parseFloat(g.reserve) || 0,
-      sortOrder: g.sortOrder,
-      initialAllocation: parseFloat(g.allocatedAmount) || 0,
-    }));
+    const standardGoals = goalDefs.filter((g) => g.type !== 'payoff');
+    const payoffGoals = goalDefs.filter((g) => g.type === 'payoff');
 
-    const goalSavings = new Map<string, number>();
-    const goalFundingMonth = new Map<string, number>();
     const fundedGoals = new Set<string>();
-
-    for (const g of goalDefs) {
-      goalSavings.set(g.goalId, g.initialAllocation);
-      if (g.initialAllocation >= g.targetAmount && g.targetAmount > 0) {
-        fundedGoals.add(g.goalId);
-        goalFundingMonth.set(g.goalId, 0);
-      }
-    }
-
-    // Deduct prefunded goal targets so downstream active goals don't double-dip cash already claimed by funded goals
-    const prefundedEvents = goalDefs
-      .filter(g => g.initialAllocation >= g.targetAmount && g.targetAmount > 0)
-      .map(g => g.goalName);
-    const prefundedTotal = goalDefs
-      .filter(g => g.initialAllocation >= g.targetAmount && g.targetAmount > 0)
-      .reduce((sum, g) => sum + g.targetAmount, 0);
-
+    const goalStartMonth = new Map<string, number>();
+    const goalFundingMonth = new Map<string, number>();
+    const month0Allocs = new Map<string, number>();
     const points: ProjectionPoint[] = [];
-    let runningBalance = Math.max(0, currentBalance - prefundedTotal);
-    const now = new Date();
 
-    const initialAllocations = Object.fromEntries(goalSavings);
-    const initialAllocatedTotal = Array.from(goalSavings.values()).reduce((s, v) => s + v, 0);
+    // If this is primarily a payoff account (no standard goals), simulate debt paydown
+    if (standardGoals.length === 0 && payoffGoals.length > 0) {
+      let remainingDebt = round2(Math.abs(currentBalance));
+      const fallbackContrib = payoffGoals.reduce((max, g) => Math.max(max, g.monthlyContribution), 0);
+      const effectivePayment =
+        inflowSource === 'custom' || rawInflowSource !== 'none'
+          ? monthlyInflow
+          : fallbackContrib;
 
-    // Month 0: current state snapshot with prefunded goals acknowledged
-    points.push({
-      month: 0,
-      date: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`,
-      accountBalance: currentBalance,
-      totalAllocated: Math.round(initialAllocatedTotal * 100) / 100,
-      goalAllocations: initialAllocations,
-      goalFunding: prefundedEvents,
-      availableAfterFunding: Math.max(0, currentBalance - prefundedTotal),
-    });
+      const m0Events: string[] = [];
+      const m0Details: ProjectionFundingDetail[] = [];
+      const m0Map: Record<string, number> = {};
 
-    // Remaining months: sequential allocation model matching static engine
-    let stopMonth = projectionMonths;
-    let allGoalsFundedDetected = false;
-
-    for (let month = 1; month <= stopMonth; month++) {
-      runningBalance = Math.round((runningBalance + monthlyInflow) * 100) / 100;
-
-      const activeGoals = goalDefs.filter(g => !fundedGoals.has(g.goalId) && g.targetAmount > 0);
-      const reserveUsed = activeGoals.reduce((max, g) => Math.max(max, g.reserve), 0);
-
-      const availableBalance = Math.max(0, runningBalance - reserveUsed);
-      let remaining = availableBalance;
-
-      const fundingEvents: string[] = [];
-
-      // Sort active goals by sortOrder (higher priority first)
-      const sortedActive = [...activeGoals].sort((a, b) => a.sortOrder - b.sortOrder || a.goalId.localeCompare(b.goalId));
-
-      for (const g of sortedActive) {
-        const prev = goalSavings.get(g.goalId) || 0;
-        const needed = Math.max(0, g.targetAmount - prev);
-        const desiredAllocation = availableBalance * (g.percentage / 100);
-        const maxTake = Math.min(remaining, needed);
-        // Additional allocation cannot exceed remaining capacity or needed amount
-        const allocDelta = Math.max(0, desiredAllocation - prev);
-        const additionalAlloc = Math.round(Math.min(maxTake, allocDelta > 0 ? allocDelta : maxTake) * 100) / 100;
-        const allocated = Math.round((prev + additionalAlloc) * 100) / 100;
-
-        goalSavings.set(g.goalId, allocated);
-        remaining = Math.max(0, remaining - additionalAlloc);
-
-        // Check if funded
-        if (allocated >= g.targetAmount) {
+      for (const g of payoffGoals) {
+        month0Allocs.set(g.goalId, remainingDebt);
+        m0Map[g.goalId] = remainingDebt;
+        if (effectivePayment > 0 || remainingDebt <= g.targetAmount) {
+          goalStartMonth.set(g.goalId, 0);
+        }
+        if (remainingDebt <= g.targetAmount) {
           fundedGoals.add(g.goalId);
-          goalFundingMonth.set(g.goalId, month);
-          fundingEvents.push(g.goalName);
+          goalFundingMonth.set(g.goalId, 0);
+          m0Events.push(g.goalName);
+          m0Details.push({
+            goalId: g.goalId,
+            goalName: g.goalName,
+            targetAmount: g.targetAmount,
+            monthsToFund: 0,
+            spendOnCompletion: false,
+          });
         }
       }
 
-      const projDate = new Date(now);
-      projDate.setMonth(projDate.getMonth() + month);
-
-      const activeOrJustFunded = goalDefs.filter(g => !fundedGoals.has(g.goalId) || goalFundingMonth.get(g.goalId) === month);
-      const totalAlloc = activeOrJustFunded.reduce((s, g) => s + (goalSavings.get(g.goalId) || 0), 0);
-
-      // Record point at the PEAK (before deduction) so funding markers appear at the right place
       points.push({
-        month,
-        date: `${projDate.getFullYear()}-${String(projDate.getMonth() + 1).padStart(2, '0')}`,
-        accountBalance: Math.max(0, runningBalance),
-        totalAllocated: Math.round(totalAlloc * 100) / 100,
-        goalAllocations: Object.fromEntries(
-          goalDefs
-            .filter(g => !fundedGoals.has(g.goalId) || goalFundingMonth.get(g.goalId) === month)
-            .map(g => [g.goalId, goalSavings.get(g.goalId) || 0])
-        ),
-        goalFunding: fundingEvents,
-        availableAfterFunding: Math.max(0, runningBalance),
+        month: 0,
+        date: addMonthsYM(startYear, startMonth, 0),
+        accountBalance: remainingDebt,
+        totalAllocated: remainingDebt,
+        goalAllocations: m0Map,
+        goalFunding: m0Events,
+        fundingDetails: m0Details,
+        reserveFloor: 0,
+        spendOutflow: 0,
+        postSpendBalance: remainingDebt,
+        availableAfterFunding: 0,
       });
 
-      // Deduct full targets from balance AFTER recording the point (the sawtooth drop)
-      for (const g of activeGoals) {
-        if (goalFundingMonth.get(g.goalId) === month) {
-          runningBalance = Math.round((runningBalance - g.targetAmount) * 100) / 100;
+      const allFundedAtM0 = payoffGoals.every((g) => fundedGoals.has(g.goalId));
+      let stopMonth = allFundedAtM0 ? Math.min(projectionMonths, 12) : projectionMonths;
+      let allFundedDetected = allFundedAtM0;
+
+      for (let month = 1; month <= stopMonth; month++) {
+        remainingDebt = round2(Math.max(0, remainingDebt - effectivePayment));
+        const fundingEvents: string[] = [];
+        const fundingDetails: ProjectionFundingDetail[] = [];
+        const monthMap: Record<string, number> = {};
+
+        for (const g of payoffGoals) {
+          monthMap[g.goalId] = remainingDebt;
+          if (!fundedGoals.has(g.goalId) && remainingDebt <= g.targetAmount) {
+            fundedGoals.add(g.goalId);
+            goalFundingMonth.set(g.goalId, month);
+            fundingEvents.push(g.goalName);
+            fundingDetails.push({
+              goalId: g.goalId,
+              goalName: g.goalName,
+              targetAmount: g.targetAmount,
+              monthsToFund: month,
+              spendOnCompletion: false,
+            });
+          }
+        }
+
+        points.push({
+          month,
+          date: addMonthsYM(startYear, startMonth, month),
+          accountBalance: remainingDebt,
+          totalAllocated: remainingDebt,
+          goalAllocations: monthMap,
+          goalFunding: fundingEvents,
+          fundingDetails,
+          reserveFloor: 0,
+          spendOutflow: 0,
+          postSpendBalance: remainingDebt,
+          availableAfterFunding: 0,
+        });
+
+        if (!allFundedDetected && payoffGoals.every((g) => fundedGoals.has(g.goalId))) {
+          allFundedDetected = true;
+          stopMonth = Math.min(projectionMonths, month + 6);
+        }
+      }
+    } else {
+      // Standard savings / investment / other waterfall simulation
+      const accountReserveFloor = standardGoals.reduce((max, g) => Math.max(max, g.reserve), 0);
+      let physicalBalance = round2(Math.max(0, currentBalance));
+      let earmarkedTotal = 0;
+
+      let unallocatedCash = physicalBalance;
+      let prefundedSpent = 0;
+      let prefundedEarmarked = 0;
+      const prefundedEvents: string[] = [];
+      const prefundedDetails: ProjectionFundingDetail[] = [];
+      const m0AllocRecord: Record<string, number> = {};
+
+      for (const g of standardGoals) {
+        if (g.targetAmount <= 0) {
+          month0Allocs.set(g.goalId, 0);
+          m0AllocRecord[g.goalId] = 0;
+          continue;
+        }
+        const usable = Math.max(0, unallocatedCash - g.reserve);
+        const desired = Math.min(
+          Math.max(0, physicalBalance - g.reserve) * (g.percentage / 100),
+          g.targetAmount
+        );
+        const alloc = round2(Math.min(usable, desired));
+        month0Allocs.set(g.goalId, alloc);
+        m0AllocRecord[g.goalId] = alloc;
+        unallocatedCash = round2(Math.max(0, unallocatedCash - alloc));
+
+        if (alloc > 0) {
+          goalStartMonth.set(g.goalId, 0);
+        }
+
+        if (alloc >= g.targetAmount) {
+          fundedGoals.add(g.goalId);
+          goalStartMonth.set(g.goalId, 0);
+          goalFundingMonth.set(g.goalId, 0);
+          prefundedEvents.push(g.goalName);
+          prefundedDetails.push({
+            goalId: g.goalId,
+            goalName: g.goalName,
+            targetAmount: g.targetAmount,
+            monthsToFund: 0,
+            spendOnCompletion: g.spendOnCompletion,
+          });
+          if (g.spendOnCompletion) {
+            prefundedSpent = round2(prefundedSpent + g.targetAmount);
+          } else {
+            prefundedEarmarked = round2(prefundedEarmarked + g.targetAmount);
+          }
         }
       }
 
-      // Check if all goals are now funded
-      const remainingUnfunded = goalDefs.filter(g => !fundedGoals.has(g.goalId) && g.targetAmount > 0);
-      if (remainingUnfunded.length === 0 && !allGoalsFundedDetected) {
-        allGoalsFundedDetected = true;
-        stopMonth = Math.min(projectionMonths, month + 12);
+      // If any payoff goal happens to share this account, expose its Month-0 debt balance
+      for (const g of payoffGoals) {
+        month0Allocs.set(g.goalId, round2(Math.abs(currentBalance)));
+      }
+
+      const m0TotalAllocated = round2(
+        standardGoals.reduce((sum, g) => sum + (month0Allocs.get(g.goalId) ?? 0), 0)
+      );
+      const m0PostSpendBalance = round2(Math.max(0, physicalBalance - prefundedSpent));
+
+      points.push({
+        month: 0,
+        date: addMonthsYM(startYear, startMonth, 0),
+        accountBalance: round2(Math.max(0, currentBalance)),
+        totalAllocated: m0TotalAllocated,
+        goalAllocations: m0AllocRecord,
+        goalFunding: prefundedEvents,
+        fundingDetails: prefundedDetails,
+        reserveFloor: accountReserveFloor,
+        spendOutflow: prefundedSpent,
+        postSpendBalance: m0PostSpendBalance,
+        availableAfterFunding: round2(Math.max(0, m0PostSpendBalance - prefundedEarmarked)),
+      });
+
+      // Transition after Month 0 prefunded goals
+      physicalBalance = m0PostSpendBalance;
+      earmarkedTotal = round2(prefundedEarmarked);
+
+      const hasUnfundedStandard = () =>
+        standardGoals.some((g) => !fundedGoals.has(g.goalId) && g.targetAmount > 0);
+
+      let allGoalsFundedDetected = !hasUnfundedStandard();
+      let stopMonth = allGoalsFundedDetected ? Math.min(projectionMonths, 12) : projectionMonths;
+
+      for (let month = 1; month <= stopMonth; month++) {
+        const unfunded = standardGoals.filter((g) => !fundedGoals.has(g.goalId) && g.targetAmount > 0);
+        const retainedEarmarkedGoals = standardGoals.filter(
+          (g) => fundedGoals.has(g.goalId) && !g.spendOnCompletion
+        );
+
+        // Apply monthly investment compounding if any active or retained investment goal specifies a return rate
+        const activeAnnualReturn = [...unfunded, ...retainedEarmarkedGoals].reduce(
+          (max, g) => Math.max(max, g.expectedAnnualReturn),
+          0
+        );
+        if (activeAnnualReturn > 0 && physicalBalance > 0) {
+          const monthlyRate = Math.pow(1 + activeAnnualReturn / 100, 1 / 12) - 1;
+          physicalBalance = round2(physicalBalance * (1 + monthlyRate));
+        }
+
+        physicalBalance = round2(Math.max(0, physicalBalance + monthlyInflow));
+        const freeBalance = round2(Math.max(0, physicalBalance - earmarkedTotal));
+
+        let loopUnallocated = freeBalance;
+        let spentThisMonth = 0;
+        let earmarkedThisMonth = 0;
+        const fundingEvents: string[] = [];
+        const fundingDetails: ProjectionFundingDetail[] = [];
+        const monthAllocRecord: Record<string, number> = {};
+
+        // Retained earmarked goals remain at their target amounts
+        for (const rg of retainedEarmarkedGoals) {
+          monthAllocRecord[rg.goalId] = rg.targetAmount;
+        }
+
+        for (const g of unfunded) {
+          const usable = Math.max(0, loopUnallocated - g.reserve);
+          const desired = Math.min(
+            Math.max(0, freeBalance - g.reserve) * (g.percentage / 100),
+            g.targetAmount
+          );
+          const alloc = round2(Math.min(usable, desired));
+          monthAllocRecord[g.goalId] = alloc;
+          loopUnallocated = round2(Math.max(0, loopUnallocated - alloc));
+
+          if (alloc > 0 && !goalStartMonth.has(g.goalId)) {
+            goalStartMonth.set(g.goalId, Math.max(0, month - 1));
+          }
+
+          if (alloc >= g.targetAmount) {
+            fundedGoals.add(g.goalId);
+            if (!goalStartMonth.has(g.goalId)) {
+              goalStartMonth.set(g.goalId, Math.max(0, month - 1));
+            }
+            goalFundingMonth.set(g.goalId, month);
+            fundingEvents.push(g.goalName);
+            fundingDetails.push({
+              goalId: g.goalId,
+              goalName: g.goalName,
+              targetAmount: g.targetAmount,
+              monthsToFund: month,
+              spendOnCompletion: g.spendOnCompletion,
+            });
+            if (g.spendOnCompletion) {
+              spentThisMonth = round2(spentThisMonth + g.targetAmount);
+            } else {
+              earmarkedThisMonth = round2(earmarkedThisMonth + g.targetAmount);
+            }
+          }
+        }
+
+        const totalAllocThisMonth = round2(
+          Object.values(monthAllocRecord).reduce((sum, v) => sum + v, 0)
+        );
+        const postSpendBalance = round2(Math.max(0, physicalBalance - spentThisMonth));
+        const postEarmarked = round2(earmarkedTotal + earmarkedThisMonth);
+
+        // Record at the peak (before spend deduction) so markers align with the funding month
+        points.push({
+          month,
+          date: addMonthsYM(startYear, startMonth, month),
+          accountBalance: physicalBalance,
+          totalAllocated: totalAllocThisMonth,
+          goalAllocations: monthAllocRecord,
+          goalFunding: fundingEvents,
+          fundingDetails,
+          reserveFloor: accountReserveFloor,
+          spendOutflow: spentThisMonth,
+          postSpendBalance,
+          availableAfterFunding: round2(Math.max(0, postSpendBalance - postEarmarked)),
+        });
+
+        physicalBalance = postSpendBalance;
+        earmarkedTotal = postEarmarked;
+
+        if (!allGoalsFundedDetected && !hasUnfundedStandard()) {
+          allGoalsFundedDetected = true;
+          stopMonth = Math.min(projectionMonths, month + 6);
+        }
       }
     }
 
-    const goalProjections: GoalProjection[] = goalDefs.map(g => {
+    const goalProjections: GoalProjection[] = goalDefs.map((g) => {
       const fundMonth = goalFundingMonth.get(g.goalId);
-      const allocated = goalSavings.get(g.goalId) || 0;
+      const startMonthIdx = goalStartMonth.get(g.goalId);
+      const currentAlloc = month0Allocs.get(g.goalId) ?? 0;
       const isFunded = fundedGoals.has(g.goalId);
 
-      let fundDate: string | null = null;
-      if (fundMonth !== undefined && fundMonth > 0) {
-        const d = new Date(now);
-        d.setMonth(d.getMonth() + fundMonth);
-        fundDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      } else if (fundMonth === 0) {
-        fundDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-      }
+      const fundDate =
+        fundMonth !== undefined ? addMonthsYM(startYear, startMonth, fundMonth) : null;
 
       return {
         goalId: g.goalId,
         goalName: g.goalName,
+        type: g.type,
         linkedAccountId: accountId,
         accountName,
         targetAmount: g.targetAmount,
-        allocatedAmount: allocated,
+        allocatedAmount: currentAlloc,
+        initialAmount: g.initialAmount,
         percentage: g.percentage,
         reserve: g.reserve,
         sortOrder: g.sortOrder,
+        targetDate: g.targetDate,
+        spendOnCompletion: g.spendOnCompletion,
+        expectedAnnualReturn: g.expectedAnnualReturn,
+        monthlyContribution: g.monthlyContribution,
         projectedFundDate: fundDate,
+        fundingStartMonth: startMonthIdx !== undefined ? startMonthIdx : null,
         monthsToFund: fundMonth !== undefined ? fundMonth : null,
         isFunded,
         willFund: fundMonth !== undefined,
       };
     });
 
-    const fundedMonths = Array.from(goalFundingMonth.values()).filter(m => m > 0);
-    const maxFundMonth = fundedMonths.length > 0 ? Math.max(...fundedMonths) : null;
-    const allFundedBy = maxFundMonth !== null
-      ? (() => {
-          const d = new Date(now);
-          d.setMonth(d.getMonth() + maxFundMonth);
-          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-        })()
-      : null;
+    // allFundedBy is ONLY set when EVERY trackable goal on this account will fund
+    const trackableGoals = goalProjections.filter((g) => g.targetAmount > 0 || g.type === 'payoff');
+    let allFundedBy: string | null = null;
+    if (trackableGoals.length > 0 && trackableGoals.every((g) => g.willFund)) {
+      const maxMonth = trackableGoals.reduce(
+        (max, g) => Math.max(max, g.monthsToFund ?? 0),
+        0
+      );
+      allFundedBy = addMonthsYM(startYear, startMonth, maxMonth);
+    }
+
+    const totalCurrent = round2(
+      goalProjections.reduce((sum, g) => sum + g.allocatedAmount, 0)
+    );
 
     accountProjections.push({
       accountId,
       accountName,
       accountBalance: currentBalance,
       monthlyInflow,
+      calculatedMonthlyInflow,
+      inflowSource,
       goals: goalProjections,
       points,
       allFundedBy,
-      totalTarget: goalDefs.reduce((s, g) => s + g.targetAmount, 0),
-      totalCurrent: Array.from(goalSavings.values()).reduce((s, v) => s + (v as number), 0),
+      totalTarget: round2(goalDefs.reduce((sum, g) => sum + g.targetAmount, 0)),
+      totalCurrent,
     });
   }
 
+  // Simulate unlinked active goals using their currentAmount & planned monthlyContribution
+  const unlinkedGoals: GoalProjection[] = unlinkedRaw.map((g) => {
+    const targetAmount = Math.max(0, parseFloat(g.targetAmount) || 0);
+    const currentAmount = Math.max(0, parseFloat(g.currentAmount) || 0);
+    const initialAmount = Math.max(0, parseFloat(g.initialAmount ?? '0') || 0);
+    const monthlyContribution = Math.max(0, parseFloat(g.monthlyContribution ?? '0') || 0);
+    const expectedAnnualReturn = Math.max(0, parseFloat(g.expectedAnnualReturn ?? '0') || 0);
+    const spendOnCompletion = getEffectiveSpendOnCompletion({
+      type: g.type,
+      spendOnCompletion: g.spendOnCompletion,
+    });
+
+    let monthsToFund: number | null = null;
+    let isFunded = false;
+    let willFund = false;
+
+    if (g.type === 'payoff') {
+      if (currentAmount <= targetAmount) {
+        monthsToFund = 0;
+        isFunded = true;
+        willFund = true;
+      } else if (monthlyContribution > 0) {
+        const neededMonths = Math.ceil((currentAmount - targetAmount) / monthlyContribution);
+        if (neededMonths <= projectionMonths) {
+          monthsToFund = neededMonths;
+          willFund = true;
+        }
+      }
+    } else if (targetAmount > 0) {
+      if (currentAmount >= targetAmount) {
+        monthsToFund = 0;
+        isFunded = true;
+        willFund = true;
+      } else if (monthlyContribution > 0 || (expectedAnnualReturn > 0 && currentAmount > 0)) {
+        const monthlyRate = expectedAnnualReturn > 0 ? Math.pow(1 + expectedAnnualReturn / 100, 1 / 12) - 1 : 0;
+        let bal = currentAmount;
+        for (let m = 1; m <= projectionMonths; m++) {
+          bal = round2(bal * (1 + monthlyRate) + monthlyContribution);
+          if (bal >= targetAmount) {
+            monthsToFund = m;
+            willFund = true;
+            break;
+          }
+        }
+      }
+    }
+
+    const projectedFundDate =
+      monthsToFund !== null ? addMonthsYM(startYear, startMonth, monthsToFund) : null;
+
+    const fundingStartMonth =
+      isFunded || willFund || currentAmount > 0 || monthlyContribution > 0 ? 0 : null;
+
+    return {
+      goalId: g.id,
+      goalName: g.name,
+      type: g.type,
+      linkedAccountId: null,
+      accountName: null,
+      targetAmount,
+      allocatedAmount: currentAmount,
+      initialAmount,
+      percentage: 100,
+      reserve: 0,
+      sortOrder: g.sortOrder ?? 0,
+      targetDate: g.targetDate ? String(g.targetDate).split('T')[0] : null,
+      spendOnCompletion,
+      expectedAnnualReturn,
+      monthlyContribution,
+      projectedFundDate,
+      fundingStartMonth,
+      monthsToFund,
+      isFunded,
+      willFund,
+    };
+  });
+
   return {
     accounts: accountProjections,
+    unlinkedGoals,
     totalMonthlyInflow,
     lookbackMonths,
     projectionMonths,
