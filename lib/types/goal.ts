@@ -54,6 +54,7 @@ export interface GoalProjection {
   projectedFundDate: string | null;
   fundingStartMonth: number | null;
   monthsToFund: number | null;
+  dependsOnGoalId?: string | null;
   isFunded: boolean;
   willFund: boolean;
 }

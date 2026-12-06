@@ -146,7 +146,9 @@ describe('Goal Projections Service (goal-projections.ts)', () => {
       expect(goal.targetAmount).toBe(3000);
       expect(goal.allocatedAmount).toBe(1000);
       expect(goal.monthsToFund).toBe(4);
+      expect(goal.isFunded).toBe(false);
       expect(goal.willFund).toBe(true);
+      expect(goal.dependsOnGoalId).toBeNull();
       expect(goal.projectedFundDate).toBe('2026-11');
     });
 
@@ -270,8 +272,12 @@ describe('Goal Projections Service (goal-projections.ts)', () => {
       // Priority 2 then needs 2000 from 0 at 500/mo -> month 8 (total 8 months)
       expect(g1.fundingStartMonth).toBe(0);
       expect(g1.monthsToFund).toBe(4);
+      expect(g1.isFunded).toBe(false);
+      expect(g1.dependsOnGoalId).toBeNull();
       expect(g2.fundingStartMonth).toBe(4);
       expect(g2.monthsToFund).toBe(8);
+      expect(g2.isFunded).toBe(false);
+      expect(g2.dependsOnGoalId).toBe('g1');
       for (const pt of acc.points) {
         expect(pt.totalAllocated).toBeLessThanOrEqual(pt.accountBalance + 0.01);
       }
@@ -609,6 +615,106 @@ describe('Goal Projections Service (goal-projections.ts)', () => {
 
       expect(res.accounts[0].goals[0].targetAmount).toBe(0);
       expect(res.accounts[0].goals[0].monthsToFund).toBeNull();
+    });
+
+    it('chains sequential waterfall dependencies on same-month overflow and keeps parallel splits independent', async () => {
+      mockGoals.push(
+        {
+          id: 'seq_1',
+          userId: 'user_1',
+          name: 'First Priority',
+          type: 'savings',
+          linkedAccountId: 'acc_seq',
+          targetAmount: '500',
+          percentage: '100',
+          reserve: '0',
+          sortOrder: 1,
+          status: 'active',
+        },
+        {
+          id: 'seq_2',
+          userId: 'user_1',
+          name: 'Second Priority',
+          type: 'savings',
+          linkedAccountId: 'acc_seq',
+          targetAmount: '1500',
+          percentage: '100',
+          reserve: '0',
+          sortOrder: 2,
+          status: 'active',
+        },
+        {
+          id: 'par_1',
+          userId: 'user_1',
+          name: 'Split A',
+          type: 'savings',
+          linkedAccountId: 'acc_par',
+          targetAmount: '2000',
+          percentage: '50',
+          reserve: '0',
+          sortOrder: 1,
+          status: 'active',
+        },
+        {
+          id: 'par_2',
+          userId: 'user_1',
+          name: 'Split B',
+          type: 'savings',
+          linkedAccountId: 'acc_par',
+          targetAmount: '2000',
+          percentage: '50',
+          reserve: '0',
+          sortOrder: 2,
+          status: 'active',
+        }
+      );
+
+      mockAccounts.push(
+        {
+          id: 'acc_seq',
+          userId: 'user_1',
+          name: 'Sequential Account',
+          type: 'savings',
+          balance: '0',
+        },
+        {
+          id: 'acc_par',
+          userId: 'user_1',
+          name: 'Parallel Account',
+          type: 'savings',
+          balance: '1000',
+        }
+      );
+
+      const res = await computeGoalProjections('user_1', {
+        monthlyInflow: 1000,
+        projectionMonths: 24,
+      });
+
+      const seqAcct = res.accounts.find((a) => a.accountId === 'acc_seq')!;
+      const seq1 = seqAcct.goals.find((g) => g.goalId === 'seq_1')!;
+      const seq2 = seqAcct.goals.find((g) => g.goalId === 'seq_2')!;
+
+      // Month 1 ($1000 inflow): seq_1 funds $500 and leftover $500 overflows into seq_2 (completes Month 2)
+      expect(seq1.isFunded).toBe(false);
+      expect(seq1.willFund).toBe(true);
+      expect(seq1.monthsToFund).toBe(1);
+      expect(seq1.dependsOnGoalId).toBeNull();
+
+      expect(seq2.isFunded).toBe(false);
+      expect(seq2.willFund).toBe(true);
+      expect(seq2.fundingStartMonth).toBe(1);
+      expect(seq2.monthsToFund).toBe(2);
+      expect(seq2.dependsOnGoalId).toBe('seq_1');
+
+      const parAcct = res.accounts.find((a) => a.accountId === 'acc_par')!;
+      const par1 = parAcct.goals.find((g) => g.goalId === 'par_1')!;
+      const par2 = parAcct.goals.find((g) => g.goalId === 'par_2')!;
+
+      expect(par1.fundingStartMonth).toBe(0);
+      expect(par1.dependsOnGoalId).toBeNull();
+      expect(par2.fundingStartMonth).toBe(0);
+      expect(par2.dependsOnGoalId).toBeNull();
     });
   });
 });

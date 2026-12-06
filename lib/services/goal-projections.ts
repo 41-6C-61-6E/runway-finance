@@ -294,6 +294,7 @@ export async function computeGoalProjections(
 
     const fundedGoals = new Set<string>();
     const goalStartMonth = new Map<string, number>();
+    const goalFirstAllocMonth = new Map<string, number>();
     const goalFundingMonth = new Map<string, number>();
     const month0Allocs = new Map<string, number>();
     const points: ProjectionPoint[] = [];
@@ -421,6 +422,7 @@ export async function computeGoalProjections(
 
         if (alloc > 0) {
           goalStartMonth.set(g.goalId, 0);
+          goalFirstAllocMonth.set(g.goalId, 0);
         }
 
         if (alloc >= g.targetAmount) {
@@ -518,6 +520,10 @@ export async function computeGoalProjections(
           monthAllocRecord[g.goalId] = alloc;
           loopUnallocated = round2(Math.max(0, loopUnallocated - alloc));
 
+          if (alloc > 0 && !goalFirstAllocMonth.has(g.goalId)) {
+            goalFirstAllocMonth.set(g.goalId, month);
+          }
+
           if (alloc > 0 && !goalStartMonth.has(g.goalId)) {
             goalStartMonth.set(g.goalId, Math.max(0, month - 1));
           }
@@ -575,11 +581,48 @@ export async function computeGoalProjections(
       }
     }
 
+    const goalDependsOn = new Map<string, string | null>();
+    const trackableStandard = standardGoals.filter((g) => g.targetAmount > 0);
+    for (let idx = 1; idx < trackableStandard.length; idx++) {
+      const prev = trackableStandard[idx - 1];
+      const curr = trackableStandard[idx];
+      const currFundMonth = goalFundingMonth.get(curr.goalId);
+      const prevFundMonth = goalFundingMonth.get(prev.goalId);
+      const currM0Alloc = month0Allocs.get(curr.goalId) ?? 0;
+      const currFirstAlloc = goalFirstAllocMonth.get(curr.goalId);
+
+      const isSequentialDependency =
+        currFundMonth !== 0 &&
+        currM0Alloc === 0 &&
+        ((prevFundMonth !== undefined &&
+          (currFirstAlloc === undefined ||
+            currFirstAlloc > prevFundMonth ||
+            (prev.percentage >= 100 && currFirstAlloc === prevFundMonth))) ||
+          (prevFundMonth === undefined && currFirstAlloc === undefined));
+
+      if (isSequentialDependency) {
+        goalDependsOn.set(curr.goalId, prev.goalId);
+        if (prevFundMonth !== undefined) {
+          if (currFundMonth !== undefined && currFundMonth > prevFundMonth) {
+            goalStartMonth.set(curr.goalId, prevFundMonth);
+          } else if (currFundMonth === undefined && !goalStartMonth.has(curr.goalId)) {
+            goalStartMonth.set(curr.goalId, prevFundMonth);
+          } else if (
+            currFundMonth !== undefined &&
+            currFundMonth === prevFundMonth &&
+            prevFundMonth > 0
+          ) {
+            goalStartMonth.set(curr.goalId, Math.max(0, prevFundMonth - 1));
+          }
+        }
+      }
+    }
+
     const goalProjections: GoalProjection[] = goalDefs.map((g) => {
       const fundMonth = goalFundingMonth.get(g.goalId);
       const startMonthIdx = goalStartMonth.get(g.goalId);
       const currentAlloc = month0Allocs.get(g.goalId) ?? 0;
-      const isFunded = fundedGoals.has(g.goalId);
+      const isFunded = fundMonth === 0;
 
       const fundDate =
         fundMonth !== undefined ? addMonthsYM(startYear, startMonth, fundMonth) : null;
@@ -603,6 +646,7 @@ export async function computeGoalProjections(
         projectedFundDate: fundDate,
         fundingStartMonth: startMonthIdx !== undefined ? startMonthIdx : null,
         monthsToFund: fundMonth !== undefined ? fundMonth : null,
+        dependsOnGoalId: goalDependsOn.get(g.goalId) ?? null,
         isFunded,
         willFund: fundMonth !== undefined,
       };
@@ -710,6 +754,7 @@ export async function computeGoalProjections(
       projectedFundDate,
       fundingStartMonth,
       monthsToFund,
+      dependsOnGoalId: null,
       isFunded,
       willFund,
     };

@@ -42,6 +42,7 @@ const mockProjectionResult: ProjectionsResult = {
           projectedFundDate: '2027-02',
           fundingStartMonth: 0,
           monthsToFund: 2,
+          dependsOnGoalId: null,
           isFunded: false,
           willFund: true,
         },
@@ -64,6 +65,7 @@ const mockProjectionResult: ProjectionsResult = {
           projectedFundDate: '2027-04',
           fundingStartMonth: 2,
           monthsToFund: 4,
+          dependsOnGoalId: 'g_camper',
           isFunded: false,
           willFund: true,
         },
@@ -308,6 +310,15 @@ describe('MilestonesProjections Hybrid Gantt & Account Cashflow', () => {
 
     // Multi-goal waterfall priority header is present
     expect(screen.getAllByText(/Waterfall priority/i).length).toBeGreaterThan(0);
+
+    // Unified Gantt bars & cross-row dependency arrows render
+    expect(screen.getAllByTestId('gantt-bar').length).toBe(4);
+    expect(screen.getAllByTestId('gantt-dependency-arrow').length).toBe(1);
+    expect(screen.getAllByText(/After: Tacoma Camper Shell/i).length).toBeGreaterThan(0);
+
+    // Future-funded goals must NEVER be labeled "Funded now" or claim all goals are currently funded
+    expect(screen.queryByText('Funded now')).toBeNull();
+    expect(screen.queryByText('All active goals are currently funded')).toBeNull();
   });
 
   it('switches Gantt horizon presets (Auto, 1Y, 3Y, 5Y, 10Y) and updates inspector on row click', () => {
@@ -321,6 +332,10 @@ describe('MilestonesProjections Hybrid Gantt & Account Cashflow', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '10Y' }));
     expect(screen.getByRole('button', { name: '10Y' }).getAttribute('aria-pressed')).toBe('true');
+
+    // Click dependent goal row to verify dependency badge in inspector
+    fireEvent.click(screen.getByText('New Longboard'));
+    expect(screen.getByText('Spends on completion')).toBeTruthy();
 
     // Click FIRE Bridge Fund row to inspect it
     fireEvent.click(screen.getByText('FIRE Bridge Fund'));
