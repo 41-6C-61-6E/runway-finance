@@ -5,6 +5,7 @@ import { Switch } from "@/components/ui/switch";
 import { Select } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Repeat, Plus } from "lucide-react";
+import { formatSafeUTCDate } from "@/lib/utils/date";
 import type { Transaction, Category } from "./transaction-detail-drawer";
 
 export interface MatchingRecurringItem {
@@ -59,7 +60,7 @@ export function TransactionSplitView(props: SplitViewProps) {
                 </div>
                 <div className="flex justify-between items-baseline">
                   <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Date</span>
-                  <span className="text-sm text-foreground">{new Date(date).toLocaleDateString()}</span>
+                  <span className="text-sm text-foreground">{formatSafeUTCDate(date, { year: 'numeric', month: 'numeric', day: 'numeric' })}</span>
                 </div>
                 <div className="flex justify-between gap-x-4 items-start">
                   <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider shrink-0">Description</span>

@@ -38,6 +38,7 @@ export type FilterState = {
   type: string | null;
   startDate: string | null;
   endDate: string | null;
+  dateBasis: string | null;
   pending: string | null;
   ignored: string | null;
   reviewed: string | null;
@@ -79,6 +80,7 @@ function TransactionsContent() {
     type: searchParams.get('type') ?? null,
     startDate: searchParams.get('startDate') ?? null,
     endDate: searchParams.get('endDate') ?? null,
+    dateBasis: searchParams.get('dateBasis') ?? null,
     pending: searchParams.get('pending') ?? null,
     ignored: searchParams.get('ignored') ?? null,
     reviewed: searchParams.get('reviewed') ?? null,
@@ -318,6 +320,7 @@ useEffect(() => {
       type: preset.filters.type ?? null,
       startDate: preset.filters.startDate ?? null,
       endDate: preset.filters.endDate ?? null,
+      dateBasis: preset.filters.dateBasis ?? null,
       pending: preset.filters.pending ?? null,
       ignored: preset.filters.ignored ?? null,
       reviewed: preset.filters.reviewed ?? null,
@@ -402,6 +405,7 @@ useEffect(() => {
     if (filters.type) params.set('type', filters.type);
     if (filters.startDate) params.set('startDate', filters.startDate);
     if (filters.endDate) params.set('endDate', filters.endDate);
+    if (filters.dateBasis) params.set('dateBasis', filters.dateBasis);
     if (filters.pending) params.set('pending', filters.pending);
     if (filters.ignored) params.set('ignored', filters.ignored);
     if (filters.reviewed) params.set('reviewed', filters.reviewed);
@@ -462,6 +466,7 @@ useEffect(() => {
   const spType = searchParams.get('type');
   const spStartDate = searchParams.get('startDate');
   const spEndDate = searchParams.get('endDate');
+  const spDateBasis = searchParams.get('dateBasis');
   const spPending = searchParams.get('pending');
   const spIgnored = searchParams.get('ignored');
   const spReviewed = searchParams.get('reviewed');
@@ -487,6 +492,7 @@ useEffect(() => {
       const type = spType ?? null;
       const startDate = spStartDate ?? null;
       const endDate = spEndDate ?? null;
+      const dateBasis = spDateBasis ?? null;
       const pending = spPending ?? null;
       const ignored = spIgnored ?? null;
       const reviewed = spReviewed ?? null;
@@ -510,6 +516,7 @@ useEffect(() => {
         prev.type === type &&
         prev.startDate === startDate &&
         prev.endDate === endDate &&
+        prev.dateBasis === dateBasis &&
         prev.pending === pending &&
         prev.ignored === ignored &&
         prev.reviewed === reviewed &&
@@ -521,9 +528,9 @@ useEffect(() => {
       ) {
         return prev;
       }
-      return { ...prev, accountId, accountIds, accountTypes, categoryId, categoryIds, excludeCategoryIds, excludeTagIds, tagId, tagIds, accountTagIds, search, type, startDate, endDate, pending, ignored, reviewed, minAmount, maxAmount, categorizedByAi, sort, order };
+      return { ...prev, accountId, accountIds, accountTypes, categoryId, categoryIds, excludeCategoryIds, excludeTagIds, tagId, tagIds, accountTagIds, search, type, startDate, endDate, dateBasis, pending, ignored, reviewed, minAmount, maxAmount, categorizedByAi, sort, order };
     });
-    }, [spAccountId, spAccountIds, spAccountTypes, spCategoryId, spCategoryIds, spExcludeCategoryIds, spExcludeTagIds, spTagId, spTagIds, spAccountTagIds, spSearch, spType, spStartDate, spEndDate, spPending, spIgnored, spReviewed, spMinAmount, spMaxAmount, spCategorizedByAi, spSort, spOrder]);
+    }, [spAccountId, spAccountIds, spAccountTypes, spCategoryId, spCategoryIds, spExcludeCategoryIds, spExcludeTagIds, spTagId, spTagIds, spAccountTagIds, spSearch, spType, spStartDate, spEndDate, spDateBasis, spPending, spIgnored, spReviewed, spMinAmount, spMaxAmount, spCategorizedByAi, spSort, spOrder]);
 
   const updateFilter = useCallback((key: keyof FilterState, value: string | null) => {
     setFilters((prev) => ({ ...prev, [key]: value }));
@@ -545,6 +552,7 @@ useEffect(() => {
       type: null,
       startDate: null,
       endDate: null,
+      dateBasis: null,
       pending: null,
       ignored: null,
       reviewed: null,

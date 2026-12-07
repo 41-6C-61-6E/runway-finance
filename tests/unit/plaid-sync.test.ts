@@ -4,6 +4,8 @@ import { plaidConnections, accounts, syncLogs, transactions, userSettings, holdi
 
 let lastTableOrOperation: any = null;
 let insertedHoldings: any[] = [];
+let insertedTransactions: any[] = [];
+let conflictConfigs: any[] = [];
 
 class MockDbQueryBuilder {
   select(...args: any[]) {
@@ -31,11 +33,16 @@ class MockDbQueryBuilder {
   values(data: any) {
     if (lastTableOrOperation === holdings) {
       insertedHoldings.push(data);
+    } else if (lastTableOrOperation === transactions) {
+      insertedTransactions.push(data);
     }
     return this;
   }
 
   onConflictDoUpdate(config: any) {
+    if (lastTableOrOperation === transactions) {
+      conflictConfigs.push(config);
+    }
     return this;
   }
 
@@ -129,6 +136,8 @@ describe('Plaid Sync Service', () => {
     vi.clearAllMocks();
     lastTableOrOperation = null;
     insertedHoldings = [];
+    insertedTransactions = [];
+    conflictConfigs = [];
   });
 
   it('syncs investment transactions when investment accounts are present', async () => {
@@ -275,5 +284,55 @@ describe('Plaid Sync Service', () => {
     expect(holding.value).toBe('enc_2253.75'); // 1502.5 + 751.25 = 2253.75
     expect(holding.costBasis).toBe('enc_1800'); // 1200 + 600 = 1800
     expect(holding.price).toBe('enc_150.25'); // institutionPrice
+  });
+
+  it('prefers authorized_date for transaction date, stores settlement date in postedDate, and preserves dateOverridden on conflict', async () => {
+    const mockPlaidClient = {
+      transactionsSync: vi.fn().mockResolvedValue({
+        data: {
+          added: [
+            {
+              transaction_id: 'rent_tx_1',
+              account_id: 'acct_brokerage',
+              date: '2026-03-02', // settled on Mar 2
+              authorized_date: '2026-02-28', // authorized Feb 28
+              amount: 2400,
+              name: 'RENT PAYMENT',
+              original_description: 'RENT PAYMENT',
+              pending: false,
+            },
+          ],
+          modified: [],
+          removed: [],
+          next_cursor: 'cursor_rent',
+          has_more: false,
+          accounts: [
+            {
+              account_id: 'acct_brokerage',
+              name: 'Checking Account',
+              type: 'depository',
+              subtype: 'checking',
+              balances: { current: 5000 },
+            },
+          ],
+        },
+      }),
+      investmentsHoldingsGet: vi.fn().mockResolvedValue({ data: { holdings: [], securities: [] } }),
+      investmentsTransactionsGet: vi.fn().mockResolvedValue({
+        data: { investment_transactions: [], total_investment_transactions: 0 },
+      }),
+    };
+
+    (getPlaidClient as any).mockResolvedValue(mockPlaidClient);
+
+    const result = await syncPlaidConnection(mockConnectionId, mockUserId);
+    expect(result.status).toBe('success');
+    expect(insertedTransactions.length).toBe(1);
+    expect(insertedTransactions[0].date).toBe('2026-02-28');
+    expect(insertedTransactions[0].postedDate).toBe('2026-03-02');
+    expect(conflictConfigs.length).toBe(1);
+    expect(conflictConfigs[0].set).toHaveProperty('date');
+    expect(conflictConfigs[0].set).not.toHaveProperty('accountingMonth');
+    expect(conflictConfigs[0].set).not.toHaveProperty('dateOverridden');
   });
 });

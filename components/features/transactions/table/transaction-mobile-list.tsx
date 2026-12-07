@@ -7,6 +7,7 @@ import { ListRow } from '@/components/ui/list-row';
 import { Select } from '@/components/ui/select';
 import AiCategorizeButton from '@/components/features/transactions/ai-categorize-button';
 import { formatAmount } from '@/lib/utils/format';
+import { formatYearMonthLabel } from '@/lib/utils/date';
 import { cn } from '@/lib/utils';
 import { COLUMN_LABELS } from './column-constants';
 import { MobileCategoryPickerSheet } from './category-picker';
@@ -290,6 +291,14 @@ export function TransactionMobileList({
                 <span className="truncate" title={tx.accountName || undefined}>
                   {tx.accountName || '—'}
                 </span>
+                {tx.accountingMonth && tx.accountingMonth !== getDateKey(tx.date).slice(0, 7) && (
+                  <span
+                    className="text-micro px-1.5 py-0.5 rounded bg-primary/10 text-primary font-medium shrink-0 whitespace-nowrap"
+                    title={`Counted in ${formatYearMonthLabel(tx.accountingMonth, 'long')} for Cash Flows & Budgets`}
+                  >
+                    &rarr; {formatYearMonthLabel(tx.accountingMonth, 'short')}
+                  </span>
+                )}
                 {!isGroupedByDate && (
                   <>
                     <span

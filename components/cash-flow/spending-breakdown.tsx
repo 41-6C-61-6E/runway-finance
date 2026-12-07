@@ -16,6 +16,7 @@ import { usePersistentState } from '@/lib/hooks/use-persistent-state';
 import { useDateWindow } from '@/lib/hooks/use-date-window';
 import { DateWindowNav } from '@/components/charts/date-window-nav';
 import { buildTransactionsLink } from '@/lib/utils/deep-links';
+import { isMonthAlignedRange } from '@/lib/utils/date';
 
 import { usePrivacyMode } from '@/components/privacy-mode-provider';
 import { SegPill } from '@/components/ui/seg-pill';
@@ -180,12 +181,14 @@ export function SpendingBreakdown() {
   };
 
   const handleClick = (categoryId: string) => {
+    const dateBasis = isMonthAlignedRange(dateRange.start, dateRange.end) ? 'accounting' : undefined;
     if (categoryId.includes(',')) {
       router.push(
         buildTransactionsLink({
           categoryIds: categoryId,
           startDate: dateRange.start,
           endDate: dateRange.end,
+          dateBasis,
           type: 'expense',
           pending: false,
           ignored: false,
@@ -197,6 +200,7 @@ export function SpendingBreakdown() {
           categoryId,
           startDate: dateRange.start,
           endDate: dateRange.end,
+          dateBasis,
           type: 'expense',
           pending: false,
           ignored: false,

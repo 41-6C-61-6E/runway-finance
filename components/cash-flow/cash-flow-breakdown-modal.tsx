@@ -4,7 +4,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { ArrowRightLeft, ChevronDown, ExternalLink, Info, Receipt } from "lucide-react";
 import { formatCurrency } from "@/lib/utils/format";
 import { formatChartXAxisDate } from "@/lib/utils/chart-format";
-import { formatSafeUTCDate } from "@/lib/utils/date";
+import { formatSafeUTCDate, formatYearMonthLabel } from "@/lib/utils/date";
 import { buildCashFlowLink, buildTransactionsLink } from "@/lib/utils/deep-links";
 
 interface CashFlowBreakdownModalProps {
@@ -88,7 +88,14 @@ export function CashFlowBreakdownModal({ selectedPoint, timeframe, onClose }: Ca
                             >
                               <div className="flex flex-col">
                                 <span className="font-medium text-foreground">{tx.description}</span>
-                                <span className="text-[10px] text-muted-foreground">{tx.accountName} • {formatSafeUTCDate(tx.date, { month: 'short', day: 'numeric' })}</span>
+                                <span className="text-[10px] text-muted-foreground">
+                                  {tx.accountName} • {formatSafeUTCDate(tx.date, { month: 'short', day: 'numeric' })}
+                                  {tx.accountingMonth && tx.accountingMonth !== tx.date?.slice(0, 7) && (
+                                    <span className="ml-1.5 text-primary font-medium">
+                                      • Counted in {formatYearMonthLabel(tx.accountingMonth, 'short')}
+                                    </span>
+                                  )}
+                                </span>
                               </div>
                               <span className="font-mono font-medium text-primary">
                                 +{formatCurrency(Math.abs(tx.amount))}
@@ -134,7 +141,14 @@ export function CashFlowBreakdownModal({ selectedPoint, timeframe, onClose }: Ca
                             >
                               <div className="flex flex-col">
                                 <span className="font-medium text-foreground">{tx.description}</span>
-                                <span className="text-[10px] text-muted-foreground">{tx.accountName} • {formatSafeUTCDate(tx.date, { month: 'short', day: 'numeric' })}</span>
+                                <span className="text-[10px] text-muted-foreground">
+                                  {tx.accountName} • {formatSafeUTCDate(tx.date, { month: 'short', day: 'numeric' })}
+                                  {tx.accountingMonth && tx.accountingMonth !== tx.date?.slice(0, 7) && (
+                                    <span className="ml-1.5 text-primary font-medium">
+                                      • Counted in {formatYearMonthLabel(tx.accountingMonth, 'short')}
+                                    </span>
+                                  )}
+                                </span>
                               </div>
                               <span className="font-mono font-medium text-destructive">
                                 -{formatCurrency(Math.abs(tx.amount))}
@@ -167,7 +181,7 @@ export function CashFlowBreakdownModal({ selectedPoint, timeframe, onClose }: Ca
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <Link
-                  href={buildTransactionsLink({ startDate: monthStart, endDate: monthEnd, pending: false, ignored: false })}
+                  href={buildTransactionsLink({ startDate: monthStart, endDate: monthEnd, dateBasis: 'accounting', pending: false, ignored: false })}
                   onClick={onClose}
                   className="flex items-center justify-center gap-1.5 w-full text-xs font-semibold text-primary hover:text-primary/80 bg-primary/5 hover:bg-primary/10 border border-primary/10 rounded-lg py-2 transition-colors"
                 >

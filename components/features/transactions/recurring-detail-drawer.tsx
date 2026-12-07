@@ -1,7 +1,12 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { useQueryClient } from '@tanstack/react-query';
+import { invalidateAfterTransactionChange } from '@/lib/query-invalidation';
+import { apiFetch } from '@/lib/utils/api-client';
+import { formatSafeUTCDate, formatYearMonthLabel } from '@/lib/utils/date';
+import type { MonthBoundaryDrift } from '@/lib/finance/recurring-month-alignment';
 import {
   Sheet,
   SheetContent,
@@ -49,6 +54,7 @@ import { Select } from '@/components/ui/select';
 interface HistoryTx {
   id: string;
   date: string;
+  accountingMonth?: string | null;
   amount: number;
   description: string;
   payee: string | null;
@@ -76,6 +82,7 @@ export default function RecurringDetailDrawer({
   categories,
 }: RecurringDetailDrawerProps) {
   const { privacyMode } = usePrivacyMode();
+  const queryClient = useQueryClient();
 
   const [customName, setCustomName] = useState('');
   const [expectedAmount, setExpectedAmount] = useState<number | string>('');
@@ -83,15 +90,44 @@ export default function RecurringDetailDrawer({
   const [frequency, setFrequency] = useState<FrequencyType>('monthly');
   const [isPaused, setIsPaused] = useState(false);
   const [isConfirmed, setIsConfirmed] = useState(false);
+  const [alignMonthlyBilling, setAlignMonthlyBilling] = useState(false);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [aligning, setAligning] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
   const [history, setHistory] = useState<HistoryTx[]>([]);
   const [sparkline, setSparkline] = useState<SparklinePoint[]>([]);
   const [totalSpentLifetime, setTotalSpentLifetime] = useState(0);
+  const [monthBoundaryDrifts, setMonthBoundaryDrifts] = useState<MonthBoundaryDrift[]>([]);
   const [loadingDetail, setLoadingDetail] = useState(false);
+
+  const loadDetail = useCallback(async (recurringId: string) => {
+    setLoadingDetail(true);
+    try {
+      const data = await apiFetch<{
+        history?: HistoryTx[];
+        sparkline?: SparklinePoint[];
+        totalSpentLifetime?: number;
+        monthBoundaryDrifts?: MonthBoundaryDrift[];
+        alignMonthlyBilling?: boolean;
+      }>(`/api/recurring/${recurringId}`);
+      if (data) {
+        setHistory(data.history || []);
+        setSparkline(data.sparkline || []);
+        setTotalSpentLifetime(data.totalSpentLifetime || 0);
+        setMonthBoundaryDrifts(data.monthBoundaryDrifts || []);
+        if (typeof data.alignMonthlyBilling === 'boolean') {
+          setAlignMonthlyBilling(data.alignMonthlyBilling);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load recurring item detail:', err);
+    } finally {
+      setLoadingDetail(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (item && open) {
@@ -101,27 +137,11 @@ export default function RecurringDetailDrawer({
       setFrequency(item.frequency);
       setIsPaused(item.isPaused);
       setIsConfirmed(item.isConfirmed);
+      setAlignMonthlyBilling(item.alignMonthlyBilling ?? false);
       setNotes(item.notes || '');
-
-      // Fetch detail history
-      setLoadingDetail(true);
-      fetch(`/api/recurring/${item.id}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (data) {
-            setHistory(data.history || []);
-            setSparkline(data.sparkline || []);
-            setTotalSpentLifetime(data.totalSpentLifetime || 0);
-          }
-        })
-        .catch((err) => {
-          console.error('Failed to load recurring item detail:', err);
-        })
-        .finally(() => {
-          setLoadingDetail(false);
-        });
+      void loadDetail(item.id);
     }
-  }, [item, open]);
+  }, [item, open, loadDetail]);
 
   if (!item) return null;
 
@@ -136,6 +156,7 @@ export default function RecurringDetailDrawer({
         frequency,
         isPaused,
         isConfirmed,
+        alignMonthlyBilling,
         notes: notes.trim() || null,
         averageAmount: !isNaN(parsedAmount) && parsedAmount > 0 ? parsedAmount : undefined,
         ...extraUpdates,
@@ -149,6 +170,7 @@ export default function RecurringDetailDrawer({
 
       if (!res.ok) throw new Error('Failed to update recurring transaction');
 
+      invalidateAfterTransactionChange(queryClient);
       toast.success('Subscription details saved');
       onSuccess();
       onClose();
@@ -449,6 +471,21 @@ export default function RecurringDetailDrawer({
               />
             </div>
 
+            {/* Align Monthly Billing Switch */}
+            {frequency === 'monthly' && (
+              <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-card border">
+                <div className="space-y-0.5">
+                  <span className="text-xs font-semibold text-foreground block">
+                    Align to 1 per month in Flows
+                  </span>
+                  <span className="text-caption text-muted-foreground block">
+                    Assign early/late month-boundary postings (±5 days) to the empty adjacent month in Cash Flows &amp; Budgets.
+                  </span>
+                </div>
+                <Switch checked={alignMonthlyBilling} onCheckedChange={setAlignMonthlyBilling} />
+              </div>
+            )}
+
             {/* Pause Tracking Switch */}
             <div className="flex items-center justify-between p-3 rounded-xl bg-card border">
               <div className="space-y-0.5">
@@ -462,6 +499,64 @@ export default function RecurringDetailDrawer({
               <Switch checked={isPaused} onCheckedChange={setIsPaused} />
             </div>
           </div>
+
+          {/* ── Month-Boundary Drift Alert ── */}
+          {frequency === 'monthly' && monthBoundaryDrifts.length > 0 && (
+            <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {monthBoundaryDrifts.length} month-boundary posting{monthBoundaryDrifts.length === 1 ? '' : 's'} detected
+                    </span>
+                  </div>
+                  <p className="text-caption text-muted-foreground">
+                    These postings landed just before or after month-end, causing double/empty months in Cash Flows.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={aligning}
+                  onClick={async () => {
+                    setAligning(true);
+                    try {
+                      const res = await apiFetch<{ updatedCount: number }>('/api/recurring/align-months', {
+                        method: 'POST',
+                        body: JSON.stringify({ recurringId: item.id, enableAutoAlign: true }),
+                      });
+                      setAlignMonthlyBilling(true);
+                      invalidateAfterTransactionChange(queryClient);
+                      await loadDetail(item.id);
+                      onSuccess();
+                      toast.success(
+                        `Aligned ${res.updatedCount} posting${res.updatedCount === 1 ? '' : 's'} for Cash Flows`
+                      );
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : 'Failed to align months');
+                    } finally {
+                      setAligning(false);
+                    }
+                  }}
+                  className="text-xs h-7 px-2.5 shrink-0 font-semibold"
+                >
+                  {aligning ? 'Fixing...' : 'Fix all in Flows'}
+                </Button>
+              </div>
+              <div className="space-y-1 text-caption text-foreground/80">
+                {monthBoundaryDrifts.slice(0, 4).map((d) => (
+                  <div key={d.transactionId} className="flex items-center justify-between gap-2">
+                    <span>
+                      {formatSafeUTCDate(d.transactionDate, { month: 'short', day: 'numeric', year: 'numeric' })} &rarr;{' '}
+                      <strong>{formatYearMonthLabel(d.suggestedMonth, 'short')}</strong>
+                    </span>
+                    <span className="text-muted-foreground">{d.reason}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* ── Transaction History Stream ── */}
           <div className="space-y-2.5">
@@ -484,19 +579,67 @@ export default function RecurringDetailDrawer({
               </div>
             ) : (
               <div className="divide-y border rounded-xl overflow-hidden bg-card">
-                {history.map((tx) => (
-                  <div key={tx.id} className="p-3 flex items-center justify-between gap-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="font-medium text-foreground truncate">
-                        {tx.payee || tx.description}
+                {history.map((tx) => {
+                  const drift = monthBoundaryDrifts.find((d) => d.transactionId === tx.id);
+                  const isShifted = tx.accountingMonth && tx.accountingMonth !== tx.date.slice(0, 7);
+                  return (
+                    <div key={tx.id} className="p-3 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="font-medium text-foreground truncate">
+                          {tx.payee || tx.description}
+                        </div>
+                        <div className="text-[10px] text-muted-foreground flex items-center gap-1.5 flex-wrap mt-0.5">
+                          <span>
+                            {formatSafeUTCDate(tx.date, { month: 'short', day: 'numeric', year: 'numeric' })}
+                          </span>
+                          {isShifted && tx.accountingMonth && (
+                            <span className="text-micro px-1.5 py-0.5 rounded bg-primary/10 text-primary font-medium">
+                              Flows: {formatYearMonthLabel(tx.accountingMonth, 'short')}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-[10px] text-muted-foreground">{tx.date}</div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {drift && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={aligning}
+                            onClick={async () => {
+                              setAligning(true);
+                              try {
+                                await apiFetch('/api/recurring/align-months', {
+                                  method: 'POST',
+                                  body: JSON.stringify({
+                                    recurringId: item.id,
+                                    transactionIds: [tx.id],
+                                  }),
+                                });
+                                invalidateAfterTransactionChange(queryClient);
+                                await loadDetail(item.id);
+                                onSuccess();
+                                toast.success(
+                                  `Counted in ${formatYearMonthLabel(drift.suggestedMonth, 'short')} for Cash Flows`
+                                );
+                              } catch (err) {
+                                toast.error(err instanceof Error ? err.message : 'Failed to align transaction');
+                              } finally {
+                                setAligning(false);
+                              }
+                            }}
+                            className="h-6 px-2 text-micro font-medium"
+                          >
+                            Count in {formatYearMonthLabel(drift.suggestedMonth, 'short')}
+                          </Button>
+                        )}
+                        <div className={cn('font-mono font-semibold', privacyMode && 'blur-xs select-none')}>
+                          {formatCurrency(tx.amount)}
+                        </div>
+                      </div>
                     </div>
-                    <div className={cn('font-mono font-semibold', privacyMode && 'blur-xs select-none')}>
-                      {formatCurrency(tx.amount)}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

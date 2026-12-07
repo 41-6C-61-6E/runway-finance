@@ -61,8 +61,8 @@ interface SavingsRatePoint {
     hsa: Array<{ description: string; date: string; amount: number; accountName: string }>;
     brokerage: Array<{ description: string; date: string; amount: number; accountName: string }>;
     savingsAccount: Array<{ description: string; date: string; amount: number; accountName: string }>;
-    income: Array<{ description: string; date: string; amount: number; accountName: string }>;
-    expenses: Array<{ description: string; date: string; amount: number; accountName: string }>;
+    income: Array<{ description: string; date: string; amount: number; accountName: string; accountingMonth?: string | null }>;
+    expenses: Array<{ description: string; date: string; amount: number; accountName: string; accountingMonth?: string | null }>;
   };
 }
 

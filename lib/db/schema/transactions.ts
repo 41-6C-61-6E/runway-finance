@@ -45,6 +45,8 @@ export const transactions = pgTable(
     externalId: text('external_id').notNull(),
     date: date('date').notNull(),
     postedDate: date('posted_date'),
+    dateOverridden: boolean('date_overridden').notNull().default(false),
+    accountingMonth: text('accounting_month'),
     amount: text('amount').notNull(),
     description: text('description').notNull(),
     payee: text('payee'),
@@ -71,6 +73,7 @@ export const transactions = pgTable(
     index('transactions_user_category_idx').on(t.userId, t.categoryId),
     index('transactions_user_deleted_idx').on(t.userId, t.deleted),
     index('transactions_user_del_date_idx').on(t.userId, t.deleted, t.date),
+    index('transactions_user_accounting_month_idx').on(t.userId, t.accountingMonth),
   ]
 );
 

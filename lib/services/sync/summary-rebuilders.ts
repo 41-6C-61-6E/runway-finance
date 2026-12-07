@@ -14,6 +14,7 @@ import { getUserTransactionsFromCache } from "@/lib/services/search-cache";
 import { invalidateUserServerCache } from "@/lib/server-cache";
 import { formatToCents } from "@/lib/utils/format";
 import { toCashFlowAmount } from "@/lib/utils/account-scope";
+import { getEffectiveYearMonth } from "@/lib/utils/date";
 import { logger } from "@/lib/logger";
 
 const LOG_TAG = "[sync]";
@@ -147,10 +148,7 @@ export async function updateMonthlyCashFlowSummaries(userId: string, dek: Uint8A
     }
     if (excluded) continue;
 
-    const dateStr = String(tx.date || '');
-    const yearMonth = /^\d{4}-\d{2}/.test(dateStr)
-      ? dateStr.substring(0, 7)
-      : new Date().toISOString().substring(0, 7);
+    const yearMonth = getEffectiveYearMonth(tx);
     const rawAmount = parseFloat(tx.amount);
     if (isNaN(rawAmount)) continue;
 
@@ -291,10 +289,7 @@ export async function updateCategorySpendingSummaries(userId: string, dek: Uint8
     }
     if (excluded) continue;
 
-    const dateStr = String(tx.date || '');
-    const yearMonth = /^\d{4}-\d{2}/.test(dateStr)
-      ? dateStr.substring(0, 7)
-      : new Date().toISOString().substring(0, 7);
+    const yearMonth = getEffectiveYearMonth(tx);
     const catId = tx.categoryId.toString();
     const accountId = tx.accountId.toString();
 
@@ -354,6 +349,8 @@ export async function updateCategorySpendingSummaries(userId: string, dek: Uint8
           target: [categorySpendingSummary.userId, categorySpendingSummary.categoryId, categorySpendingSummary.accountId, categorySpendingSummary.yearMonth],
           set: {
             amount: sql`excluded.amount`,
+            transactionCount: sql`excluded.transaction_count`,
+            updatedAt: new Date(),
           },
         });
     }
@@ -436,7 +433,7 @@ export async function updateCategoryIncomeSummaries(userId: string, dek: Uint8Ar
     }
     if (excluded) continue;
 
-  const yearMonth = tx.date.substring(0, 7);
+  const yearMonth = getEffectiveYearMonth(tx);
   const catId = tx.categoryId.toString();
   const accountId = tx.accountId.toString();
 

@@ -52,6 +52,33 @@ const UNCATEGORIZED_CATEGORY_IDS = new Set([
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function buildTransactionDateConditions(
+  startDate?: string,
+  endDate?: string,
+  dateBasis?: "transaction" | "accounting" | string,
+) {
+  if (!startDate && !endDate) return [];
+  if (dateBasis === "accounting") {
+    const startYm = startDate ? startDate.slice(0, 7) : undefined;
+    const endYm = endDate ? endDate.slice(0, 7) : undefined;
+    const accountingBounds = [
+      isNotNull(transactions.accountingMonth),
+      ...(startYm ? [gte(transactions.accountingMonth, startYm)] : []),
+      ...(endYm ? [lte(transactions.accountingMonth, endYm)] : []),
+    ];
+    const fallbackBounds = [
+      isNull(transactions.accountingMonth),
+      ...(startDate ? [gte(transactions.date, startDate)] : []),
+      ...(endDate ? [lte(transactions.date, endDate)] : []),
+    ];
+    return [or(and(...accountingBounds), and(...fallbackBounds))!];
+  }
+  const conditions = [];
+  if (startDate) conditions.push(gte(transactions.date, startDate));
+  if (endDate) conditions.push(lte(transactions.date, endDate));
+  return conditions;
+}
+
 function parseCommaSeparatedIds(value?: string) {
   return value
     ? value
@@ -287,6 +314,7 @@ export async function GET(request: Request) {
     accountGroup: searchParams.get("accountGroup") ?? undefined,
     startDate: searchParams.get("startDate") ?? undefined,
     endDate: searchParams.get("endDate") ?? undefined,
+    dateBasis: searchParams.get("dateBasis") ?? undefined,
     categoryId: searchParams.get("categoryId") ?? undefined,
     categoryIds: searchParams.get("categoryIds") ?? undefined,
     excludeCategoryIds: searchParams.get("excludeCategoryIds") ?? undefined,
@@ -435,12 +463,13 @@ export async function GET(request: Request) {
       whereConditions.push(inArray(sql`lower(${accounts.type})`, types));
     }
   }
-  if (filters.startDate) {
-    whereConditions.push(gte(transactions.date, filters.startDate));
-  }
-  if (filters.endDate) {
-    whereConditions.push(lte(transactions.date, filters.endDate));
-  }
+  whereConditions.push(
+    ...buildTransactionDateConditions(
+      filters.startDate,
+      filters.endDate,
+      filters.dateBasis,
+    ),
+  );
   if (filters.pending !== undefined) {
     whereConditions.push(eq(transactions.pending, filters.pending));
   }
@@ -1226,6 +1255,7 @@ export async function PATCH(request: Request) {
   if (patch.tagIds !== undefined) patchedFields.push("tagIds");
   if (patch.reviewed !== undefined) patchedFields.push("reviewed");
   if (patch.ignored !== undefined) patchedFields.push("ignored");
+  if (patch.accountingMonth !== undefined) patchedFields.push("accountingMonth");
   logger.info("Patching transactions", {
     selectAllMatching: !!selectAllMatching,
     idsCount: ids?.length,
@@ -1239,6 +1269,7 @@ export async function PATCH(request: Request) {
   }
   if (patch.reviewed !== undefined) updateData.reviewed = patch.reviewed;
   if (patch.ignored !== undefined) updateData.ignored = patch.ignored;
+  if (patch.accountingMonth !== undefined) updateData.accountingMonth = patch.accountingMonth;
 
   let updated;
 
@@ -1301,12 +1332,13 @@ export async function PATCH(request: Request) {
         whereConditions.push(inArray(accounts.type, types));
       }
     }
-    if (filterFields.startDate) {
-      whereConditions.push(gte(transactions.date, filterFields.startDate));
-    }
-    if (filterFields.endDate) {
-      whereConditions.push(lte(transactions.date, filterFields.endDate));
-    }
+    whereConditions.push(
+      ...buildTransactionDateConditions(
+        filterFields.startDate,
+        filterFields.endDate,
+        filterFields.dateBasis,
+      ),
+    );
     if (filterFields.pending !== undefined) {
       whereConditions.push(
         eq(transactions.pending, filterFields.pending === "true"),
@@ -1504,7 +1536,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { accountId, date, amount, description, payee, memo, notes, categoryId, tagIds, pending } = parsed.data;
+  const { accountId, date, accountingMonth, amount, description, payee, memo, notes, categoryId, tagIds, pending } = parsed.data;
 
   logger.info("Creating transaction", { userId, accountId, date });
 
@@ -1529,6 +1561,7 @@ export async function POST(request: Request) {
     accountId,
     externalId,
     date,
+    accountingMonth: accountingMonth ?? null,
     amount,
     description: sanitizeText(description, 500),
     payee: payee ? sanitizeText(payee, 200) : null,
@@ -1667,12 +1700,13 @@ export async function DELETE(request: Request) {
         whereConditions.push(inArray(accounts.type, types));
       }
     }
-    if (filterFields.startDate) {
-      whereConditions.push(gte(transactions.date, filterFields.startDate));
-    }
-    if (filterFields.endDate) {
-      whereConditions.push(lte(transactions.date, filterFields.endDate));
-    }
+    whereConditions.push(
+      ...buildTransactionDateConditions(
+        filterFields.startDate,
+        filterFields.endDate,
+        filterFields.dateBasis,
+      ),
+    );
     if (filterFields.pending !== undefined) {
       whereConditions.push(
         eq(transactions.pending, filterFields.pending === "true"),

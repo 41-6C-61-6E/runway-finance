@@ -7,6 +7,7 @@ import { getTypesByGroup, ACCOUNT_GROUP_MAP } from '@/lib/constants/account-type
 import { Spinner } from '@/components/ui/loading-spinner';
 import { ActionButton } from '@/components/ui/action-button';
 import { ALL_COLUMNS, COLUMN_LABELS } from './table/column-constants';
+import { formatSafeUTCDate, toDateString } from '@/lib/utils/date';
 
 type FilterState = {
   accountId: string | null;
@@ -23,6 +24,7 @@ type FilterState = {
   type: string | null;
   startDate: string | null;
   endDate: string | null;
+  dateBasis?: string | null;
   pending: string | null;
   ignored?: string | null;
   reviewed: string | null;
@@ -206,14 +208,14 @@ export default function FilterBar({
       const start = filters.startDate;
       const end = filters.endDate;
       const now = new Date();
-      const today = now.toISOString().split('T')[0];
-      
-      const thisMonthFirst = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0];
-      const lastMonthFirst = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString().split('T')[0];
-      const lastMonthLast = new Date(now.getFullYear(), now.getMonth(), 0).toISOString().split('T')[0];
-      const last3mFirst = new Date(now.getFullYear(), now.getMonth() - 3, 1).toISOString().split('T')[0];
-      const last6mFirst = new Date(now.getFullYear(), now.getMonth() - 6, 1).toISOString().split('T')[0];
-      const thisYearFirst = new Date(now.getFullYear(), 0, 1).toISOString().split('T')[0];
+      const today = toDateString(now);
+
+      const thisMonthFirst = toDateString(new Date(now.getFullYear(), now.getMonth(), 1));
+      const lastMonthFirst = toDateString(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+      const lastMonthLast = toDateString(new Date(now.getFullYear(), now.getMonth(), 0));
+      const last3mFirst = toDateString(new Date(now.getFullYear(), now.getMonth() - 3, 1));
+      const last6mFirst = toDateString(new Date(now.getFullYear(), now.getMonth() - 6, 1));
+      const thisYearFirst = toDateString(new Date(now.getFullYear(), 0, 1));
 
       if (start === thisMonthFirst && end === today) {
         setDatePreset('this-month');
@@ -262,41 +264,42 @@ export default function FilterBar({
   const applyDatePreset = (preset: string) => {
     setDatePreset(preset);
     const now = new Date();
-    const today = now.toISOString().split('T')[0];
+    const today = toDateString(now);
     let start = '';
     let end = today;
 
     switch (preset) {
       case 'this-month': {
         const first = new Date(now.getFullYear(), now.getMonth(), 1);
-        start = first.toISOString().split('T')[0];
+        start = toDateString(first);
         break;
       }
       case 'last-month': {
         const first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
         const last = new Date(now.getFullYear(), now.getMonth(), 0);
-        start = first.toISOString().split('T')[0];
-        end = last.toISOString().split('T')[0];
+        start = toDateString(first);
+        end = toDateString(last);
         break;
       }
       case 'last-3m': {
         const first = new Date(now.getFullYear(), now.getMonth() - 3, 1);
-        start = first.toISOString().split('T')[0];
+        start = toDateString(first);
         break;
       }
       case 'last-6m': {
         const first = new Date(now.getFullYear(), now.getMonth() - 6, 1);
-        start = first.toISOString().split('T')[0];
+        start = toDateString(first);
         break;
       }
       case 'this-year': {
         const first = new Date(now.getFullYear(), 0, 1);
-        start = first.toISOString().split('T')[0];
+        start = toDateString(first);
         break;
       }
       case 'all':
         onChange('startDate', null);
         onChange('endDate', null);
+        onChange('dateBasis', null);
         return;
       case 'custom':
         return;
@@ -304,6 +307,7 @@ export default function FilterBar({
 
     onChange('startDate', start || null);
     onChange('endDate', end || null);
+    onChange('dateBasis', null);
   };
 
   const parents = categories.filter((c) => !c.parentId || c.parentId === null);
@@ -380,8 +384,8 @@ export default function FilterBar({
     const pills: string[] = [];
     if (datePreset !== 'all') {
       if (datePreset === 'custom') {
-        const start = filters.startDate ? new Date(filters.startDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
-        const end = filters.endDate ? new Date(filters.endDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+        const start = filters.startDate ? formatSafeUTCDate(filters.startDate, { month: 'short', day: 'numeric' }) : '';
+        const end = filters.endDate ? formatSafeUTCDate(filters.endDate, { month: 'short', day: 'numeric' }) : '';
         pills.push(start && end ? `${start}–${end}` : 'Custom Date');
       } else {
         const label = datePreset === 'this-month' ? 'This Month' :
@@ -390,6 +394,9 @@ export default function FilterBar({
                       datePreset === 'last-6m' ? 'Last 6M' :
                       datePreset === 'this-year' ? 'This Year' : datePreset;
         pills.push(label);
+      }
+      if (filters.dateBasis === 'accounting') {
+        pills.push('Cash-flow month');
       }
     }
     if (selectedAccountTypes.length > 0) pills.push(`Types (${selectedAccountTypes.length})`);
@@ -633,6 +640,7 @@ export default function FilterBar({
                   onClick={() => {
                     onChange('startDate', customStartDate || null);
                     onChange('endDate', customEndDate || null);
+                    onChange('dateBasis', null);
                   }}
                   className="h-8 px-2.5 bg-primary text-primary-foreground text-xs font-medium rounded-lg hover:opacity-90 transition-opacity cursor-pointer"
                 >

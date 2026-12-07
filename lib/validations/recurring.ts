@@ -27,6 +27,7 @@ export const RecurringPatchSchema = z.object({
   isConfirmed: z.boolean().optional(),
   isDismissed: z.boolean().optional(),
   isPaused: z.boolean().optional(),
+  alignMonthlyBilling: z.boolean().optional(),
   customName: z.string().max(200).nullable().optional(),
   notes: z.string().max(1000).nullable().optional(),
 });
@@ -48,6 +49,7 @@ export const RecurringCreateSchema = z.object({
   customName: z.string().max(200).nullable().optional(),
   notes: z.string().max(1000).nullable().optional(),
   isConfirmed: z.boolean().default(true),
+  alignMonthlyBilling: z.boolean().default(false),
 });
 
 export const RecurringUpcomingSchema = z.object({
@@ -68,4 +70,10 @@ export const RecurringMergeSchema = z.object({
 export const RecurringBulkActionSchema = z.object({
   action: z.enum(['confirm', 'dismiss', 'undismiss', 'pause', 'resume', 'delete', 'dismiss_all_pending', 'reset_unconfirmed']),
   ids: z.array(z.string().uuid()).max(1000).optional(), // M-5: bound bulk work
+});
+
+export const RecurringAlignMonthsSchema = z.object({
+  recurringId: z.string().uuid().optional(),
+  transactionIds: z.array(z.string().uuid()).max(500).optional(),
+  enableAutoAlign: z.boolean().optional(),
 });

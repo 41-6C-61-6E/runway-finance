@@ -3,6 +3,7 @@ import { monthlyCashFlow, accounts, categories, transactions } from '@/lib/db/sc
 import { eq, and, or, gte, inArray, ne } from 'drizzle-orm';
 import { decryptField } from '@/lib/crypto';
 import { toCashFlowAmount } from '@/lib/utils/account-scope';
+import { getEffectiveYearMonth } from '@/lib/utils/date';
 import { logger } from '@/lib/logger';
 import type { FinanceContext } from './context';
 
@@ -113,6 +114,7 @@ export async function getCashFlowSummary(ctx: FinanceContext): Promise<CashFlowS
       const allTransactions = await db
         .select({
           date: transactions.date,
+          accountingMonth: transactions.accountingMonth,
           amount: transactions.amount,
           categoryId: transactions.categoryId,
           accountId: transactions.accountId,
@@ -125,7 +127,10 @@ export async function getCashFlowSummary(ctx: FinanceContext): Promise<CashFlowS
             eq(transactions.pending, false),
             eq(transactions.ignored, false),
             eq(transactions.isImported, false),
-            gte(transactions.date, `${previousMonth}-01`)
+            or(
+              gte(transactions.date, `${previousMonth}-01`),
+              gte(transactions.accountingMonth, previousMonth)
+            )
           )
         );
 
@@ -152,10 +157,7 @@ export async function getCashFlowSummary(ctx: FinanceContext): Promise<CashFlowS
         }
         if (excluded) continue;
 
-        const dateStr = String(tx.date || '');
-        const ym = /^\d{4}-\d{2}/.test(dateStr)
-          ? dateStr.substring(0, 7)
-          : new Date().toISOString().substring(0, 7);
+        const ym = getEffectiveYearMonth(tx);
         const amount = toCashFlowAmount(rawAmount, accountTypeById.get(tx.accountId.toString()));
 
         if (category?.categoryType === 'transfer') continue;
@@ -279,7 +281,10 @@ export async function getMonthlyCashFlow(ctx: FinanceContext, months: number = 1
         eq(transactions.pending, false),
         eq(transactions.ignored, false),
         eq(transactions.isImported, false),
-        gte(transactions.date, startDateStr),
+        or(
+          gte(transactions.date, startDateStr),
+          gte(transactions.accountingMonth, startYearMonth)
+        ),
       ];
       if (!isPaystubEnabled) {
         conditions.push(ne(transactions.source, 'paystub'));
@@ -288,6 +293,7 @@ export async function getMonthlyCashFlow(ctx: FinanceContext, months: number = 1
       const allTransactions = await db
         .select({
           date: transactions.date,
+          accountingMonth: transactions.accountingMonth,
           amount: transactions.amount,
           categoryId: transactions.categoryId,
           accountId: transactions.accountId,
@@ -300,6 +306,7 @@ export async function getMonthlyCashFlow(ctx: FinanceContext, months: number = 1
           const amount = parseFloat(await decryptField(tx.amount, ctx.dek)) || 0;
           return {
             date: tx.date,
+            accountingMonth: tx.accountingMonth,
             amount,
             categoryId: tx.categoryId,
             accountId: tx.accountId,
@@ -318,10 +325,7 @@ export async function getMonthlyCashFlow(ctx: FinanceContext, months: number = 1
         }
         if (excluded) continue;
 
-        const dateStr = String(tx.date || '');
-        const ym = /^\d{4}-\d{2}/.test(dateStr)
-          ? dateStr.substring(0, 7)
-          : new Date().toISOString().substring(0, 7);
+        const ym = getEffectiveYearMonth(tx);
         const amount = toCashFlowAmount(tx.amount, accountTypeById.get(tx.accountId.toString()));
 
         if (!monthlyData[ym]) {

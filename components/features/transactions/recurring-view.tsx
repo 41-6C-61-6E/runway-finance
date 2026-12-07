@@ -1,7 +1,11 @@
 'use client';
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { invalidateAfterTransactionChange } from '@/lib/query-invalidation';
+import { apiFetch } from '@/lib/utils/api-client';
 import { usePersistentState } from '@/lib/hooks/use-persistent-state';
+import type { RecurringDriftGroup } from '@/lib/services/recurring-detection';
 import { useSearchParams } from 'next/navigation';
 import {
   Repeat,
@@ -58,8 +62,14 @@ const SORT_LABELS: Record<string, string> = {
 };
 
 export default function RecurringView({ onSelectTransaction }: RecurringViewProps) {
+  const queryClient = useQueryClient();
   const [items, setItems] = useState<RecurringItem[]>([]);
   const [summary, setSummary] = useState<any>(null);
+  const [driftSummary, setDriftSummary] = useState<{ items: RecurringDriftGroup[]; totalCount: number }>({
+    items: [],
+    totalCount: 0,
+  });
+  const [aligningAll, setAligningAll] = useState(false);
 
   // Notification deep-linking: honor ?search=<name> from notification urlPath
   const searchParams = useSearchParams();
@@ -134,18 +144,51 @@ export default function RecurringView({ onSelectTransaction }: RecurringViewProp
   const fetchRecurring = useCallback(async (opts?: { silent?: boolean }) => {
     if (!opts?.silent) setLoading(true);
     try {
-      const res = await fetch('/api/recurring?includeDismissed=true&status=all');
-      if (res.ok) {
-        const data = await res.json();
+      const [recRes, driftsRes] = await Promise.all([
+        fetch('/api/recurring?includeDismissed=true&status=all'),
+        apiFetch<{ items: RecurringDriftGroup[]; totalCount: number }>('/api/recurring/align-months').catch(
+          () => ({ items: [], totalCount: 0 })
+        ),
+      ]);
+      if (recRes.ok) {
+        const data = await recRes.json();
         setItems(data.items || []);
         setSummary(data.summary || null);
       }
+      setDriftSummary(driftsRes);
     } catch (err) {
       console.error('Failed to load recurring data:', err);
     } finally {
       if (!opts?.silent) setLoading(false);
     }
   }, []);
+
+  const driftCountByRecurringId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const group of driftSummary.items) {
+      map.set(group.recurringId, group.drifts.length);
+    }
+    return map;
+  }, [driftSummary]);
+
+  const handleAlignAllDrifts = async () => {
+    setAligningAll(true);
+    try {
+      const res = await apiFetch<{ updatedCount: number }>('/api/recurring/align-months', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      invalidateAfterTransactionChange(queryClient);
+      toast.success(
+        `Aligned ${res.updatedCount} month-boundary posting${res.updatedCount === 1 ? '' : 's'} for Cash Flows`
+      );
+      await refreshRecurring();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to align recurring months');
+    } finally {
+      setAligningAll(false);
+    }
+  };
 
   useEffect(() => {
     fetchRecurring();
@@ -544,6 +587,39 @@ export default function RecurringView({ onSelectTransaction }: RecurringViewProp
         onSuccess={refreshRecurring}
       />
 
+      {/* ── Month-Boundary Drift Banner ── */}
+      {driftSummary.totalCount > 0 && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-amber-500/5 border border-amber-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <AlertCircle className="w-4 h-4" />
+            </div>
+            <div>
+              <h4 className="font-bold text-sm text-foreground">
+                {driftSummary.totalCount} monthly bill posting{driftSummary.totalCount === 1 ? '' : 's'} landed in an adjacent month (
+                {driftSummary.items
+                  .slice(0, 2)
+                  .map((g) => g.displayName)
+                  .join(', ')}
+                {driftSummary.items.length > 2 ? ` +${driftSummary.items.length - 2} more` : ''})
+              </h4>
+              <p className="text-xs text-muted-foreground">
+                Early or late postings can cause double charges in one month and zero in the next in Cash Flows &amp; Budgets.
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            disabled={aligningAll}
+            onClick={handleAlignAllDrifts}
+            className="text-xs h-8 px-3 font-semibold shrink-0"
+          >
+            {aligningAll ? 'Fixing...' : 'Fix all in Flows'}
+          </Button>
+        </div>
+      )}
+
       {/* ── Needs Review Quick Action Banner ── */}
       {needsReviewItems.length > 0 && activeFilter === 'needs_review' && (
         <div className="p-4 sm:p-5 rounded-2xl bg-amber-500/[0.04] border border-amber-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
@@ -720,6 +796,7 @@ export default function RecurringView({ onSelectTransaction }: RecurringViewProp
                             onUpdate={handleUpdate}
                             onDelete={handleDelete}
                             onMergeRequest={(i) => setMergeModalItem(i)}
+                            driftCount={driftCountByRecurringId.get(item.id) || 0}
                           />
                         ))}
                       </div>
@@ -769,6 +846,7 @@ export default function RecurringView({ onSelectTransaction }: RecurringViewProp
                             onUpdate={handleUpdate}
                             onDelete={handleDelete}
                             onMergeRequest={(i) => setMergeModalItem(i)}
+                            driftCount={driftCountByRecurringId.get(item.id) || 0}
                           />
                         ))}
                       </div>
@@ -827,6 +905,7 @@ export default function RecurringView({ onSelectTransaction }: RecurringViewProp
                     onUpdate={handleUpdate}
                     onDelete={handleDelete}
                     onMergeRequest={(i) => setMergeModalItem(i)}
+                    driftCount={driftCountByRecurringId.get(item.id) || 0}
                   />
                 ))}
               </div>

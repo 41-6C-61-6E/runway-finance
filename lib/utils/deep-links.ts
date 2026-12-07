@@ -20,6 +20,7 @@ export interface TransactionsLinkOptions {
   type?: 'income' | 'expense';
   startDate?: string;
   endDate?: string;
+  dateBasis?: 'transaction' | 'accounting';
   pending?: boolean;
   ignored?: boolean;
   view?: 'recurring' | 'calendar';
@@ -123,6 +124,7 @@ export function buildTransactionsLink(opts: TransactionsLinkOptions): string {
   if (opts.type) params.set('type', opts.type);
   if (opts.startDate) params.set('startDate', opts.startDate);
   if (opts.endDate) params.set('endDate', opts.endDate);
+  if (opts.dateBasis) params.set('dateBasis', opts.dateBasis);
   if (opts.pending !== undefined) params.set('pending', String(opts.pending));
   if (opts.ignored !== undefined) params.set('ignored', String(opts.ignored));
 

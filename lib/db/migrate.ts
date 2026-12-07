@@ -659,6 +659,14 @@ async function runSelfHealingChecks(client: any): Promise<void> {
       await client.query(`CREATE INDEX IF NOT EXISTS recurring_txn_user_account_idx ON recurring_transactions (user_id, account_id)`);
       await client.query(`CREATE INDEX IF NOT EXISTS recurring_txn_next_date_idx ON recurring_transactions (user_id, next_expected_date)`);
     }
+
+    // 14. Ensure month-alignment and date-override columns exist
+    await client.query(`
+      ALTER TABLE transactions ADD COLUMN IF NOT EXISTS date_overridden BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE transactions ADD COLUMN IF NOT EXISTS accounting_month TEXT;
+      CREATE INDEX IF NOT EXISTS transactions_user_accounting_month_idx ON transactions (user_id, accounting_month);
+      ALTER TABLE recurring_transactions ADD COLUMN IF NOT EXISTS align_monthly_billing BOOLEAN NOT NULL DEFAULT false;
+    `);
   } catch (err) {
     logger.error('[migrate] Self-healing checks failed', { error: err instanceof Error ? err.message : String(err) });
     // Don't crash startup on self-healing check failure, but log it

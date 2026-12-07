@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+const yearMonthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Expected YYYY-MM");
+
 export const TransactionFilterSchema = z.object({
   accountId: z.string().uuid().optional(),
   accountIds: z.string().optional(),
@@ -7,6 +9,7 @@ export const TransactionFilterSchema = z.object({
   accountGroup: z.string().optional(),
   startDate: z.string().optional(),
   endDate: z.string().optional(),
+  dateBasis: z.enum(["transaction", "accounting"]).optional(),
   categoryId: z
     .union([
       z.string().uuid(),
@@ -87,12 +90,14 @@ export const PatchTransactionSchema = z.object({
   amount: z.string().optional(),
   date: z.string().optional(),
   postedDate: z.string().nullable().optional(),
+  accountingMonth: yearMonthSchema.nullable().optional(),
   pending: z.boolean().optional(),
 });
 
 export const CreateTransactionSchema = z.object({
   accountId: z.string().uuid(),
   date: z.string().min(1),
+  accountingMonth: yearMonthSchema.nullable().optional(),
   amount: z.string().min(1),
   description: z.string().max(500).min(1),
   payee: z.string().max(200).optional(),
@@ -122,12 +127,14 @@ export const BulkPatchTransactionSchema = z.object({
     tagIds: z.array(z.string().uuid()).max(100).optional(), // M-5: cap to bound per-row work
     reviewed: z.boolean().optional(),
     ignored: z.boolean().optional(),
+    accountingMonth: yearMonthSchema.nullable().optional(),
   }),
   selectAllMatching: z.boolean().optional(),
   search: z.string().max(200).optional(),
   type: z.string().optional(),
   startDate: z.string().optional(),
   endDate: z.string().optional(),
+  dateBasis: z.enum(["transaction", "accounting"]).optional(),
   accountId: z.string().optional(),
   accountIds: z.string().optional(),
   accountTypes: z.string().optional(),
@@ -151,6 +158,7 @@ export const BulkDeleteTransactionSchema = z.object({
   type: z.string().optional(),
   startDate: z.string().optional(),
   endDate: z.string().optional(),
+  dateBasis: z.enum(["transaction", "accounting"]).optional(),
   accountId: z.string().optional(),
   accountIds: z.string().optional(),
   accountTypes: z.string().optional(),

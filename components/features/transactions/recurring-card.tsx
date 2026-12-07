@@ -51,6 +51,7 @@ export interface RecurringItem {
   isConfirmed: boolean;
   isDismissed: boolean;
   isPaused: boolean;
+  alignMonthlyBilling?: boolean;
   occurrenceCount: number;
   confidence: number;
   createdAt: string;
@@ -65,6 +66,7 @@ interface RecurringCardProps {
   onUpdate: (id: string, updates: Partial<RecurringItem>) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onMergeRequest?: (item: RecurringItem) => void;
+  driftCount?: number;
 }
 
 export function formatFrequencyLabel(freq: FrequencyType): string {
@@ -145,6 +147,7 @@ export default function RecurringCard({
   onUpdate,
   onDelete,
   onMergeRequest,
+  driftCount = 0,
 }: RecurringCardProps) {
   const { privacyMode } = usePrivacyMode();
   const [loadingAction, setLoadingAction] = useState(false);
@@ -292,6 +295,14 @@ export default function RecurringCard({
 
           {/* Top Right: Status Badge & Quick Action Buttons */}
           <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+            {driftCount > 0 && (
+              <span
+                className="px-1.5 py-0.5 rounded text-micro font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 shrink-0"
+                title="Month-boundary posting drift detected — click to align for Cash Flows"
+              >
+                {driftCount} month drift
+              </span>
+            )}
             {getStatusBadge(item)}
 
             <TooltipProvider delayDuration={150}>

@@ -12,6 +12,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatCurrency } from '@/lib/utils/format';
+import { formatYearMonthLabel } from '@/lib/utils/date';
 import { cn } from '@/lib/utils';
 import type { CalendarCell } from './calendar-cells';
 import type { UpcomingBill } from '@/lib/services/recurring-detection';
@@ -191,11 +192,16 @@ export function DayActivityPanel({
                             <Split className="w-3 h-3 text-muted-foreground/70" />
                           )}
                         </div>
-                        <div className="text-[11px] text-muted-foreground flex items-center gap-1.5 mt-0.5">
+                        <div className="text-[11px] text-muted-foreground flex items-center gap-1.5 mt-0.5 flex-wrap">
                           <span className="truncate">{tx.category?.name || 'Uncategorized'}</span>
                           {tx.accountName && <span>•</span>}
                           {tx.accountName && (
                             <span className="truncate max-w-[120px]">{tx.accountName}</span>
+                          )}
+                          {tx.accountingMonth && tx.accountingMonth !== tx.date?.slice(0, 7) && (
+                            <span className="text-micro px-1.5 py-0.2 rounded bg-primary/10 text-primary font-medium">
+                              Flows: {formatYearMonthLabel(tx.accountingMonth, 'short')}
+                            </span>
                           )}
                         </div>
                       </div>

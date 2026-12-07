@@ -18,6 +18,7 @@ export interface CachedTransaction {
   categoryId: string | null;
   accountId: string;
   date: string;
+  accountingMonth?: string | null;
   ignored: boolean;
   source: string | null;
   parentId: string | null;
@@ -150,6 +151,7 @@ export async function hydrateUserSearchCache(userId: string, dek: Uint8Array): P
           categoryId: transactions.categoryId,
           accountId: transactions.accountId,
           date: transactions.date,
+          accountingMonth: transactions.accountingMonth,
           ignored: transactions.ignored,
           pending: transactions.pending,
           source: transactions.source,
@@ -211,6 +213,7 @@ export async function hydrateUserSearchCache(userId: string, dek: Uint8Array): P
               categoryId: row.categoryId,
               accountId: row.accountId,
               date: row.date,
+              ...(row.accountingMonth ? { accountingMonth: row.accountingMonth } : {}),
               ignored: row.ignored ?? false,
               pending: row.pending ?? false,
               source: row.source,

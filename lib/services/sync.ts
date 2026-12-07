@@ -13,6 +13,7 @@ import { fetchAccounts, SimpleFINError } from '@/lib/simplefin';
 import { logger } from '@/lib/logger';
 import { toCashFlowAmount, computeNetWorthTotals, computeCategoryBreakdown } from '@/lib/utils/account-scope';
 import { parseProviderBalance, resolveEffectiveBalance } from '@/lib/utils/balance-source';
+import { formatInTimezone } from '@/lib/utils/date';
 
 import { isSimilarDescription } from '@/lib/utils/description-matching';
 
@@ -153,6 +154,13 @@ export async function syncConnection(connectionId: string, userId: string, dekOv
     // Ensure compound categories exist for this user
     await ensureCompoundCategories(userId, dek);
     await ensureEmployerContributions(userId, dek);
+
+    const [syncUserSettings] = await getDb()
+      .select({ timezone: userSettings.timezone })
+      .from(userSettings)
+      .where(eq(userSettings.userId, userId))
+      .limit(1);
+    const userTimezone = syncUserSettings?.timezone || 'America/New_York';
 
     const now = new Date();
     const startDate = connection.lastSyncAt
@@ -417,9 +425,9 @@ export async function syncConnection(connectionId: string, userId: string, dekOv
 
           const transactionTimestamp = sfTx.transacted_at ?? sfTx.posted;
           const dateMs = transactionTimestamp > 0 ? transactionTimestamp * 1000 : now.getTime();
-          const txDate = new Date(dateMs).toISOString().split('T')[0];
+          const txDate = formatInTimezone(new Date(dateMs), userTimezone);
           const txPostedDate = sfTx.posted > 0
-            ? new Date(sfTx.posted * 1000).toISOString().split('T')[0]
+            ? formatInTimezone(new Date(sfTx.posted * 1000), userTimezone)
             : null;
 
           // Encrypt sensitive fields before storing
@@ -465,7 +473,7 @@ export async function syncConnection(connectionId: string, userId: string, dekOv
             .onConflictDoUpdate({
               target: [transactions.accountId, transactions.externalId],
               set: {
-                date: txData.date,
+                date: sql`CASE WHEN ${transactions.dateOverridden} THEN ${transactions.date} ELSE ${txData.date} END`,
                 amount: txData.amount,
                 pending: sfTx.pending ?? false,
                 description: txData.description,

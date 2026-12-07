@@ -6,6 +6,8 @@ export interface TransactionBase {
   categoryName?: string | null;
   amount: number | string;
   date: string;
+  dateOverridden?: boolean;
+  accountingMonth?: string | null;
   description: string;
   payee?: string | null;
   notes?: string | null;

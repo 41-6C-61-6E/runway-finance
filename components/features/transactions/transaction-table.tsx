@@ -26,6 +26,7 @@ import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip
 import { getAccountGroupKey } from "@/lib/constants/account-types";
 import { apiFetch } from "@/lib/utils/api-client";
 import { formatAmount as formatCurrencyAmount } from "@/lib/utils/format";
+import { formatSafeUTCDate, formatYearMonthLabel } from "@/lib/utils/date";
 import { toast } from "sonner";
 import {
   Search,
@@ -859,11 +860,29 @@ export default function TransactionTable({
         accessorKey: "date",
         header: ({ column }) => <SortableHeader column={column} title="Date" />,
         cell: ({ row }) => {
+          const tx = row.original;
+          const dateVal = row.getValue("date") as string;
+          const shiftedMonth =
+            tx.accountingMonth && tx.accountingMonth !== dateVal.slice(0, 7)
+              ? tx.accountingMonth
+              : null;
           return (
-            <div className="whitespace-nowrap flex items-center">
+            <div className="whitespace-nowrap flex items-center gap-1.5">
               <span className="text-foreground text-sm">
-                {new Date(row.getValue("date")).toLocaleDateString()}
+                {formatSafeUTCDate(dateVal, {
+                  year: "numeric",
+                  month: "numeric",
+                  day: "numeric",
+                })}
               </span>
+              {shiftedMonth && (
+                <span
+                  className="text-micro px-1.5 py-0.5 rounded bg-primary/10 text-primary font-medium"
+                  title={`Counted in ${formatYearMonthLabel(shiftedMonth, "long")} for Cash Flows & Budgets`}
+                >
+                  &rarr; {formatYearMonthLabel(shiftedMonth, "short")}
+                </span>
+              )}
             </div>
           );
         },
@@ -878,7 +897,13 @@ export default function TransactionTable({
           const val = row.getValue("postedDate") as string | null;
           return (
             <span className="text-sm text-muted-foreground whitespace-nowrap">
-              {val ? new Date(val).toLocaleDateString() : "—"}
+              {val
+                ? formatSafeUTCDate(val, {
+                    year: "numeric",
+                    month: "numeric",
+                    day: "numeric",
+                  })
+                : "—"}
             </span>
           );
         },
@@ -1279,7 +1304,7 @@ export default function TransactionTable({
                   const tx = row.original;
                   const isPending = tx.pending;
                   const { text: formattedAmount } = formatAmount(tx.amount);
-                  const formattedDate = new Date(tx.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+                  const formattedDate = formatSafeUTCDate(tx.date, { month: 'short', day: 'numeric' });
                   const txTags = tx.tags ?? [];
                   const isCatOpen = openCategoryTx === tx.id;
 
@@ -1308,6 +1333,14 @@ export default function TransactionTable({
                         <span className="text-xs text-muted-foreground whitespace-nowrap">
                           {formattedDate}
                         </span>
+                        {tx.accountingMonth && tx.accountingMonth !== tx.date.slice(0, 7) && (
+                          <span
+                            className="text-micro px-1 py-0.5 rounded bg-primary/10 text-primary font-medium whitespace-nowrap"
+                            title={`Counted in ${formatYearMonthLabel(tx.accountingMonth, "long")} for Cash Flows & Budgets`}
+                          >
+                            &rarr; {formatYearMonthLabel(tx.accountingMonth, "short")}
+                          </span>
+                        )}
                       </div>
                       {/* Row 1, Col 2 (Mobile) / Col 2 (Desktop): Description + pending dot + search spyglass + tags */}
                       <div className="flex items-center gap-1 min-w-0 overflow-hidden md:order-2">

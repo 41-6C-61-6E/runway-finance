@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { decryptRows } from '@/lib/crypto';
 import { getUserTransactionsFromCache } from '@/lib/services/search-cache';
 import { toCashFlowAmount, isCashFlowRelevantAccount, isReportableAccount } from '@/lib/utils/account-scope';
+import { getEffectiveYearMonth } from '@/lib/utils/date';
 import type { FinanceContext } from './context';
 
 export interface SavingsRateOptions {
@@ -34,8 +35,8 @@ export interface SavingsRateMonthPoint {
     hsa: Array<{ description: string; date: string; amount: number; accountName: string }>;
     brokerage: Array<{ description: string; date: string; amount: number; accountName: string }>;
     savingsAccount: Array<{ description: string; date: string; amount: number; accountName: string }>;
-    income: Array<{ description: string; date: string; amount: number; accountName: string }>;
-    expenses: Array<{ description: string; date: string; amount: number; accountName: string }>;
+    income: Array<{ description: string; date: string; amount: number; accountName: string; accountingMonth?: string | null }>;
+    expenses: Array<{ description: string; date: string; amount: number; accountName: string; accountingMonth?: string | null }>;
   };
 }
 
@@ -118,8 +119,8 @@ export async function getSavingsRate(
         hsa: Array<{ description: string; date: string; amount: number; accountName: string }>;
         brokerage: Array<{ description: string; date: string; amount: number; accountName: string }>;
         savingsAccount: Array<{ description: string; date: string; amount: number; accountName: string }>;
-        income: Array<{ description: string; date: string; amount: number; accountName: string }>;
-        expenses: Array<{ description: string; date: string; amount: number; accountName: string }>;
+        income: Array<{ description: string; date: string; amount: number; accountName: string; accountingMonth?: string | null }>;
+        expenses: Array<{ description: string; date: string; amount: number; accountName: string; accountingMonth?: string | null }>;
       };
     }
   > = {};
@@ -130,13 +131,15 @@ export async function getSavingsRate(
     description: string,
     date: string,
     amount: number,
-    accountName: string
+    accountName: string,
+    accountingMonth?: string | null
   ) => {
     stats.details[bucket].push({
       description: description || 'Transfer',
       date,
       amount: Math.round(amount * 100) / 100,
       accountName: accountName || 'Unknown Account',
+      ...(accountingMonth ? { accountingMonth } : {}),
     });
   };
 
@@ -145,7 +148,7 @@ export async function getSavingsRate(
     if (!activeAccountIds.has(tx.accountId)) continue;
     if (!isPaystubEnabled && tx.source === 'paystub') continue;
 
-    const yearMonth = tx.date.substring(0, 7);
+    const yearMonth = getEffectiveYearMonth(tx);
     if (yearMonth < startYearMonth) continue;
 
     const amount = parseFloat(tx.amount);
@@ -194,27 +197,27 @@ export async function getSavingsRate(
         const absAmt = Math.abs(amount);
         stats.income += absAmt;
         stats.expenses += absAmt;
-        addDetail(stats, 'income', tx.description, tx.date, absAmt, acc?.name || 'Account');
-        addDetail(stats, 'expenses', tx.description, tx.date, absAmt, acc?.name || 'Account');
+        addDetail(stats, 'income', tx.description, tx.date, absAmt, acc?.name || 'Account', tx.accountingMonth);
+        addDetail(stats, 'expenses', tx.description, tx.date, absAmt, acc?.name || 'Account', tx.accountingMonth);
       } else if (cfAmount > 0) {
         if (tx.source === 'paystub') {
           stats.hasPaystubEarnings = true;
         }
         if (category && !category.isIncome && cfAmount <= 0) {
           stats.expenses -= cfAmount;
-          addDetail(stats, 'expenses', tx.description, tx.date, -cfAmount, acc?.name || 'Account');
+          addDetail(stats, 'expenses', tx.description, tx.date, -cfAmount, acc?.name || 'Account', tx.accountingMonth);
         } else {
           stats.income += cfAmount;
-          addDetail(stats, 'income', tx.description, tx.date, cfAmount, acc?.name || 'Account');
+          addDetail(stats, 'income', tx.description, tx.date, cfAmount, acc?.name || 'Account', tx.accountingMonth);
         }
       } else if (cfAmount < 0) {
         const absAmt = Math.abs(cfAmount);
         if (category && category.isIncome) {
           stats.income -= absAmt;
-          addDetail(stats, 'income', tx.description, tx.date, -absAmt, acc?.name || 'Account');
+          addDetail(stats, 'income', tx.description, tx.date, -absAmt, acc?.name || 'Account', tx.accountingMonth);
         } else {
           stats.expenses += absAmt;
-          addDetail(stats, 'expenses', tx.description, tx.date, absAmt, acc?.name || 'Account');
+          addDetail(stats, 'expenses', tx.description, tx.date, absAmt, acc?.name || 'Account', tx.accountingMonth);
         }
       }
     }

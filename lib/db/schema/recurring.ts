@@ -38,6 +38,7 @@ export const recurringTransactions = pgTable(
     isConfirmed: boolean('is_confirmed').notNull().default(false),
     isDismissed: boolean('is_dismissed').notNull().default(false),
     isPaused: boolean('is_paused').notNull().default(false),
+    alignMonthlyBilling: boolean('align_monthly_billing').notNull().default(false),
     customName: text('custom_name'), // Encrypted user-provided display name
     notes: text('notes'), // Encrypted notes
 

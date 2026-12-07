@@ -3,15 +3,29 @@ import { auth } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { logger } from '@/lib/logger';
 import { categorySpendingSummary, categoryIncomeSummary, categories, transactions, accounts, userSettings } from '@/lib/db/schema';
-import { eq, and, or, gte, lte, sql, inArray, isNull, ne } from 'drizzle-orm';
+import { eq, and, or, gte, lte, sql, inArray, isNull, isNotNull, ne } from 'drizzle-orm';
 import { getSessionDEK } from '@/lib/crypto-context';
 import { decryptField, decryptRows } from '@/lib/crypto';
+import { isMonthAlignedRange } from '@/lib/utils/date';
 
-function isMonthAligned(startStr: string, endStr: string): boolean {
-  if (!startStr.endsWith('-01')) return false;
-  const [ey, em, ed] = endStr.split('-').map(Number);
-  const lastDay = new Date(ey, em, 0).getDate();
-  return ed === lastDay;
+function buildDateRangeCondition(start: string, end: string) {
+  if (isMonthAlignedRange(start, end)) {
+    const startYm = start.slice(0, 7);
+    const endYm = end.slice(0, 7);
+    return or(
+      and(
+        isNotNull(transactions.accountingMonth),
+        gte(transactions.accountingMonth, startYm),
+        lte(transactions.accountingMonth, endYm)
+      ),
+      and(
+        isNull(transactions.accountingMonth),
+        gte(transactions.date, start),
+        lte(transactions.date, end)
+      )
+    )!;
+  }
+  return and(gte(transactions.date, start), lte(transactions.date, end))!;
 }
 
 export async function GET(request: Request) {
@@ -189,8 +203,7 @@ export async function GET(request: Request) {
     async function fetchTransactionsAggregated(start: string, end: string, accountIds: string[], isIncome?: boolean): Promise<any[]> {
     const conditions = [
       eq(transactions.userId, userId),
-      gte(transactions.date, start),
-      lte(transactions.date, end),
+      buildDateRangeCondition(start, end),
       eq(transactions.pending, false),
       eq(transactions.ignored, false),
       eq(transactions.deleted, false),
@@ -324,8 +337,7 @@ export async function GET(request: Request) {
   }> {
     const conditions = [
       eq(transactions.userId, userId),
-      gte(transactions.date, start),
-      lte(transactions.date, end),
+      buildDateRangeCondition(start, end),
       isNull(transactions.categoryId),
       eq(transactions.pending, false),
       eq(transactions.ignored, false),
@@ -382,7 +394,7 @@ export async function GET(request: Request) {
       let incomeTotal = 0;
       let incomeCount = 0;
 
-      const aligned = isMonthAligned(startDate!, endDate!);
+      const aligned = isMonthAlignedRange(startDate!, endDate!);
       const useSummary = isImportTransactionsEnabled && aligned;
 
       if (!useSummary) {

@@ -25,6 +25,7 @@ export type TransactionSplit = {
 export type Transaction = {
   id: string;
   date: string;
+  accountingMonth?: string | null;
   description: string;
   payee: string | null;
   amount: string;

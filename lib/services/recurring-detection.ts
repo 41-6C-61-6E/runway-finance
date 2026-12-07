@@ -1,9 +1,20 @@
 import { getDb } from '@/lib/db';
 import { recurringTransactions, transactions, categories, accounts, userSettings, transactionTags } from '@/lib/db/schema';
-import { eq, and, sql, desc, gte, inArray } from 'drizzle-orm';
+import { eq, and, sql, desc, gte, inArray, isNull } from 'drizzle-orm';
 import { decryptRows, encryptRow } from '@/lib/crypto';
 import { logger } from '@/lib/logger';
-import { getUserTransactionsFromCache } from '@/lib/services/search-cache';
+import { getUserTransactionsFromCache, invalidateUserSearchCache } from '@/lib/services/search-cache';
+import { invalidateUserServerCache } from '@/lib/server-cache';
+import {
+  updateCategorySpendingSummaries,
+  updateCategoryIncomeSummaries,
+  updateMonthlyCashFlowSummaries,
+} from '@/lib/services/sync/summary-rebuilders';
+import {
+  detectMonthBoundaryDrifts,
+  type DriftCandidateTx,
+  type MonthBoundaryDrift,
+} from '@/lib/finance/recurring-month-alignment';
 
 import {
   type FrequencyType,
@@ -713,6 +724,10 @@ export async function detectRecurringTransactions(
     updated: updatedCount,
   });
 
+  await applyRecurringMonthAlignment(userId, dek, { autoOnly: true }).catch((err) => {
+    logger.warn(`${LOG_TAG} Auto month-boundary alignment failed (non-fatal):`, err);
+  });
+
   return {
     created: createdCount,
     updated: updatedCount,
@@ -747,6 +762,7 @@ export interface RecurringItem {
   isConfirmed: boolean;
   isDismissed: boolean;
   isPaused: boolean;
+  alignMonthlyBilling?: boolean;
   occurrenceCount: number;
   confidence: number;
   createdAt: Date;
@@ -904,6 +920,7 @@ export async function getRecurringTransactions(
       isConfirmed: item.isConfirmed,
       isDismissed: item.isDismissed,
       isPaused: item.isPaused,
+      alignMonthlyBilling: item.alignMonthlyBilling ?? false,
       occurrenceCount: item.occurrenceCount,
       confidence: item.confidence,
       createdAt: item.createdAt,
@@ -966,11 +983,28 @@ export async function getRecurringTransactionById(id: string, userId: string, de
   const history = matchedTxs.slice(0, 24).map((tx) => ({
     id: tx.id,
     date: typeof tx.date === 'string' ? tx.date.split('T')[0] : new Date(tx.date).toISOString().split('T')[0],
+    accountingMonth: tx.accountingMonth ?? null,
     amount: Math.abs(parseFloat(tx.amount || '0') || 0),
     description: tx.description,
     payee: tx.payee,
     pending: tx.pending,
   }));
+
+  const monthBoundaryDrifts: MonthBoundaryDrift[] =
+    decrypted.frequency === 'monthly'
+      ? detectMonthBoundaryDrifts(
+          matchedTxs
+            .filter((tx) => !tx.pending)
+            .map((tx): DriftCandidateTx => ({
+              id: tx.id,
+              date: typeof tx.date === 'string' ? tx.date.split('T')[0] : new Date(tx.date).toISOString().split('T')[0],
+              accountingMonth: tx.accountingMonth ?? null,
+              amount: Math.abs(parseFloat(tx.amount || '0') || 0),
+              description: tx.description,
+              payee: tx.payee,
+            }))
+        )
+      : [];
 
   // Sparkline data (chronological)
   const sparkline = [...history].reverse().map((h) => ({
@@ -982,11 +1016,13 @@ export async function getRecurringTransactionById(id: string, userId: string, de
 
   return {
     ...decrypted,
+    alignMonthlyBilling: decrypted.alignMonthlyBilling ?? false,
     averageAmount: Math.abs(parseFloat(decrypted.averageAmount || '0') || 0),
     lastAmount: Math.abs(parseFloat(decrypted.lastAmount || '0') || 0),
     history,
     sparkline,
     totalSpentLifetime: Math.round(totalSpentLifetime * 100) / 100,
+    monthBoundaryDrifts,
   };
 }
 
@@ -1011,6 +1047,7 @@ export async function updateRecurringTransaction(
     isConfirmed?: boolean;
     isDismissed?: boolean;
     isPaused?: boolean;
+    alignMonthlyBilling?: boolean;
     customName?: string | null;
     notes?: string | null;
   }
@@ -1034,6 +1071,7 @@ export async function updateRecurringTransaction(
   if (updates.isConfirmed !== undefined) updateData.isConfirmed = updates.isConfirmed;
   if (updates.isDismissed !== undefined) updateData.isDismissed = updates.isDismissed;
   if (updates.isPaused !== undefined) updateData.isPaused = updates.isPaused;
+  if (updates.alignMonthlyBilling !== undefined) updateData.alignMonthlyBilling = updates.alignMonthlyBilling;
   if (updates.customName !== undefined) updateData.customName = updates.customName;
   if (updates.notes !== undefined) updateData.notes = updates.notes;
 
@@ -1046,6 +1084,11 @@ export async function updateRecurringTransaction(
     .returning();
 
   if (!updated) return null;
+  if (updates.alignMonthlyBilling === true) {
+    await applyRecurringMonthAlignment(userId, dek, { recurringId: id, autoOnly: true }).catch((err) => {
+      logger.warn(`${LOG_TAG} Auto month-boundary alignment on update failed (non-fatal):`, err);
+    });
+  }
   const [decrypted] = await decryptRows('recurring_transactions', [updated], dek);
   return decrypted;
 }
@@ -1514,6 +1557,7 @@ export async function createManualRecurring(
     customName?: string | null;
     notes?: string | null;
     isConfirmed?: boolean;
+    alignMonthlyBilling?: boolean;
   }
 ) {
   const db = getDb();
@@ -1535,6 +1579,7 @@ export async function createManualRecurring(
     isConfirmed: data.isConfirmed ?? true,
     isDismissed: false,
     isPaused: false,
+    alignMonthlyBilling: data.alignMonthlyBilling ?? false,
     customName: data.customName || null,
     notes: data.notes || null,
     occurrenceCount: 1,
@@ -1655,5 +1700,223 @@ export async function mergeRecurringTransactions(
 
   const [decryptedMerged] = await decryptRows('recurring_transactions', [updatedTargetRow], dek);
   return { success: true, mergedItem: decryptedMerged };
+}
+
+export interface RecurringDriftGroup {
+  recurringId: string;
+  displayName: string;
+  categoryName: string | null;
+  categoryColor: string;
+  alignMonthlyBilling: boolean;
+  drifts: MonthBoundaryDrift[];
+}
+
+/**
+ * Finds month-boundary posting collisions across active monthly recurring rules.
+ */
+export async function getRecurringMonthDrifts(
+  userId: string,
+  dek: Uint8Array,
+  options?: { recurringId?: string; month?: string; autoOnly?: boolean }
+): Promise<{ items: RecurringDriftGroup[]; totalCount: number }> {
+  const db = getDb();
+
+  const ruleConditions = [
+    eq(recurringTransactions.userId, userId),
+    eq(recurringTransactions.isDismissed, false),
+    eq(recurringTransactions.isPaused, false),
+    eq(recurringTransactions.frequency, 'monthly'),
+  ];
+  if (options?.recurringId) {
+    ruleConditions.push(eq(recurringTransactions.id, options.recurringId));
+  }
+  if (options?.autoOnly) {
+    ruleConditions.push(eq(recurringTransactions.alignMonthlyBilling, true));
+  }
+
+  const ruleRows = await db
+    .select()
+    .from(recurringTransactions)
+    .where(and(...ruleConditions));
+
+  if (ruleRows.length === 0) {
+    return { items: [], totalCount: 0 };
+  }
+
+  const decryptedRules = await decryptRows('recurring_transactions', ruleRows, dek);
+
+  const userCats = await db.select().from(categories).where(eq(categories.userId, userId));
+  const decryptedCats = await decryptRows('categories', userCats, dek);
+  const catMap = new Map(decryptedCats.map((c) => [c.id, c]));
+
+  const floorDate = new Date();
+  floorDate.setMonth(floorDate.getMonth() - 24);
+  const floorStr = floorDate.toISOString().split('T')[0];
+
+  const txRows = await db
+    .select({
+      id: transactions.id,
+      accountId: transactions.accountId,
+      date: transactions.date,
+      accountingMonth: transactions.accountingMonth,
+      amount: transactions.amount,
+      description: transactions.description,
+      payee: transactions.payee,
+      pending: transactions.pending,
+    })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.deleted, false),
+        eq(transactions.ignored, false),
+        eq(transactions.pending, false),
+        gte(transactions.date, floorStr)
+      )
+    );
+
+  const decryptedTxns = await decryptRows('transactions', txRows, dek);
+
+  const groups: RecurringDriftGroup[] = [];
+  let totalCount = 0;
+
+  for (const rule of decryptedRules) {
+    const pattern = rule.matchPattern || rule.merchantName || '';
+    if (!pattern) continue;
+
+    const candidates: DriftCandidateTx[] = [];
+    for (const tx of decryptedTxns) {
+      if (rule.accountId && tx.accountId !== rule.accountId) continue;
+      const desc = tx.payee || tx.description || '';
+      if (!patternMatches(desc, pattern)) continue;
+      const dateStr =
+        typeof tx.date === 'string'
+          ? tx.date.split('T')[0]
+          : new Date(tx.date).toISOString().split('T')[0];
+      candidates.push({
+        id: tx.id,
+        date: dateStr,
+        accountingMonth: tx.accountingMonth ?? null,
+        amount: Math.abs(parseFloat(tx.amount || '0') || 0),
+        description: tx.description || '',
+        payee: tx.payee ?? null,
+      });
+    }
+
+    let drifts = detectMonthBoundaryDrifts(candidates);
+    if (options?.month) {
+      drifts = drifts.filter(
+        (d) => d.currentMonth === options.month || d.suggestedMonth === options.month
+      );
+    }
+
+    if (drifts.length > 0) {
+      const cat = rule.categoryId ? catMap.get(rule.categoryId) : undefined;
+      groups.push({
+        recurringId: rule.id,
+        displayName: rule.customName || rule.merchantName,
+        categoryName: cat?.name || null,
+        categoryColor: cat?.color || '#6366f1',
+        alignMonthlyBilling: rule.alignMonthlyBilling ?? false,
+        drifts,
+      });
+      totalCount += drifts.length;
+    }
+  }
+
+  return { items: groups, totalCount };
+}
+
+/**
+ * Applies `accountingMonth` overrides for detected month-boundary recurring drifts
+ * and rebuilds Cash Flow summaries when changes are persisted.
+ */
+export async function applyRecurringMonthAlignment(
+  userId: string,
+  dek: Uint8Array,
+  options?: {
+    recurringId?: string;
+    transactionIds?: string[];
+    enableAutoAlign?: boolean;
+    autoOnly?: boolean;
+  }
+): Promise<{
+  updatedCount: number;
+  updatedTransactions: Array<{ transactionId: string; accountingMonth: string }>;
+}> {
+  const db = getDb();
+
+  if (options?.enableAutoAlign && options.recurringId) {
+    await db
+      .update(recurringTransactions)
+      .set({ alignMonthlyBilling: true, updatedAt: new Date() })
+      .where(
+        and(
+          eq(recurringTransactions.id, options.recurringId),
+          eq(recurringTransactions.userId, userId)
+        )
+      );
+  }
+
+  const { items } = await getRecurringMonthDrifts(userId, dek, {
+    recurringId: options?.recurringId,
+    autoOnly: options?.autoOnly,
+  });
+
+  const allowedTxIds =
+    options?.transactionIds && options.transactionIds.length > 0
+      ? new Set(options.transactionIds)
+      : null;
+
+  const seenTxIds = new Set<string>();
+  const targetDrifts: MonthBoundaryDrift[] = [];
+  for (const group of items) {
+    for (const drift of group.drifts) {
+      if (allowedTxIds && !allowedTxIds.has(drift.transactionId)) continue;
+      if (seenTxIds.has(drift.transactionId)) continue;
+      seenTxIds.add(drift.transactionId);
+      targetDrifts.push(drift);
+    }
+  }
+
+  const updatedTransactions: Array<{ transactionId: string; accountingMonth: string }> = [];
+  for (const drift of targetDrifts) {
+    const conditions = [
+      eq(transactions.id, drift.transactionId),
+      eq(transactions.userId, userId),
+      eq(transactions.deleted, false),
+    ];
+    if (options?.autoOnly) {
+      conditions.push(isNull(transactions.accountingMonth));
+    }
+
+    const updated = await db
+      .update(transactions)
+      .set({ accountingMonth: drift.suggestedMonth, updatedAt: new Date() })
+      .where(and(...conditions))
+      .returning({ id: transactions.id });
+
+    if (updated.length > 0) {
+      updatedTransactions.push({
+        transactionId: drift.transactionId,
+        accountingMonth: drift.suggestedMonth,
+      });
+    }
+  }
+
+  if (updatedTransactions.length > 0) {
+    invalidateUserSearchCache(userId);
+    invalidateUserServerCache(userId);
+    await Promise.all([
+      updateCategorySpendingSummaries(userId, dek),
+      updateCategoryIncomeSummaries(userId, dek),
+      updateMonthlyCashFlowSummaries(userId, dek),
+    ]);
+  }
+
+  return {
+    updatedCount: updatedTransactions.length,
+    updatedTransactions,
+  };
 }
 

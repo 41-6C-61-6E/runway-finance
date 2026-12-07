@@ -124,6 +124,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     amount,
     date,
     postedDate,
+    accountingMonth,
     pending,
     tagIds,
   } = parsed.data;
@@ -153,6 +154,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   if (amount !== undefined) changedFields.push('amount');
   if (date !== undefined) changedFields.push('date');
   if (postedDate !== undefined) changedFields.push('postedDate');
+  if (accountingMonth !== undefined) changedFields.push('accountingMonth');
   if (pending !== undefined) changedFields.push('pending');
   logger.info('Updating transaction', { transactionId: id, changedFields });
 
@@ -221,8 +223,14 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   if (ignored !== undefined) updateData.ignored = ignored;
   if (description !== undefined) updateData.description = sanitizeText(description, 500);
   if (amount !== undefined) updateData.amount = amount;
-  if (date !== undefined) updateData.date = date;
+  if (date !== undefined) {
+    updateData.date = date;
+    if (date !== existing.date) {
+      updateData.dateOverridden = true;
+    }
+  }
   if (postedDate !== undefined) updateData.postedDate = postedDate;
+  if (accountingMonth !== undefined) updateData.accountingMonth = accountingMonth;
   if (pending !== undefined) updateData.pending = pending;
 
   let updated: any;
@@ -253,6 +261,13 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       .where(eq(transactions.id, id))
       .returning();
     updated = res;
+
+    if (accountingMonth !== undefined) {
+      await tx
+        .update(transactions)
+        .set({ accountingMonth, updatedAt: new Date() })
+        .where(and(eq(transactions.parentId, id), eq(transactions.deleted, false)));
+    }
 
     // Replace tags if provided (scoped to user's tags to prevent IDOR)
     if (tagIds !== undefined) {

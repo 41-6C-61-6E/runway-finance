@@ -121,6 +121,7 @@ export const API_ROUTES = {
     merge: '/api/recurring/merge',
     preview: '/api/recurring/preview',
     upcoming: '/api/recurring/upcoming',
+    alignMonths: '/api/recurring/align-months',
   },
 
   paystubs: {

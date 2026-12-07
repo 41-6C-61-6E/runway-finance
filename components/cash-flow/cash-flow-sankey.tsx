@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { formatCurrency } from '@/lib/utils/format';
 import { formatPlainPercent } from '@/lib/utils/format';
 import { buildTransactionsLink } from '@/lib/utils/deep-links';
+import { isMonthAlignedRange } from '@/lib/utils/date';
 import { SankeyLabel, computeLabelGutter } from '@/components/charts/sankey/sankey-label';
 import { SankeyCustomNode } from '@/components/charts/sankey/sankey-nodes';
 import { SankeyCustomLink } from '@/components/charts/sankey/sankey-links';
@@ -566,6 +567,7 @@ export function CashFlowSankey() {
       buildTransactionsLink({
         startDate: dateRange.start,
         endDate: dateRange.end,
+        dateBasis: isMonthAlignedRange(dateRange.start, dateRange.end) ? 'accounting' : undefined,
         categoryIds,
         type: flowType,
         pending: false,

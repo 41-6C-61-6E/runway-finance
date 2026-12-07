@@ -612,12 +612,15 @@ export async function syncPlaidConnection(
       const appAmount = String(-pt.amount);
       const isPending = pt.pending ?? false;
 
+      const txDate = pt.authorized_date || pt.date;
+      const txPostedDate = pt.date || null;
+
       const txData = {
         userId: userId,
         accountId,
         externalId: pt.transaction_id,
-        date: pt.date,
-        postedDate: pt.authorized_date || null,
+        date: txDate,
+        postedDate: txPostedDate,
         amount: await encryptField(appAmount, dek),
         description: await encryptField(
           pt.original_description || pt.name || 'Plaid Transaction',
@@ -659,11 +662,11 @@ export async function syncPlaidConnection(
         .onConflictDoUpdate({
           target: [transactions.accountId, transactions.externalId],
           set: {
-            date: txData.date,
+            date: sql`CASE WHEN ${transactions.dateOverridden} THEN ${transactions.date} ELSE ${txData.date} END`,
             amount: txData.amount,
             pending: isPending,
             description: txData.description,
-            postedDate: pt.authorized_date || null,
+            postedDate: txPostedDate,
             updatedAt: new Date(),
           },
         });
@@ -682,7 +685,7 @@ export async function syncPlaidConnection(
           payee: pt.merchant_name || null,
           memo: pt.payment_meta?.reference_number || null,
           amount: appAmount,
-          date: pt.date,
+          date: txDate,
         }).catch((e) => {
           logger.error('[plaid-sync] Failed to run custom transaction alert checks:', e);
         });

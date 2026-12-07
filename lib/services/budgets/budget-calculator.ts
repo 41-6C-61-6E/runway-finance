@@ -10,11 +10,29 @@ import {
   transactionTags,
   userSettings,
 } from '@/lib/db/schema';
-import { eq, and, or, isNull, sql, inArray, gte, lt, lte } from 'drizzle-orm';
+import { eq, and, or, isNull, isNotNull, sql, inArray, gte, lt, lte } from 'drizzle-orm';
 import { logger } from '@/lib/logger';
 import { decryptField, decryptRows } from '@/lib/crypto';
 import { formatToCents } from '@/lib/services/account-history';
 import { ensureCategoryDiscretionaryColumn } from '@/lib/db/seed-categories';
+import { getEffectiveYearMonth, isValidYearMonth } from '@/lib/utils/date';
+
+function buildBudgetDateCondition(startDate: string, endDate: string) {
+  const startYm = startDate.slice(0, 7);
+  const endYm = endDate.slice(0, 7);
+  return or(
+    and(
+      isNotNull(transactions.accountingMonth),
+      gte(transactions.accountingMonth, startYm),
+      lt(transactions.accountingMonth, endYm)
+    ),
+    and(
+      isNull(transactions.accountingMonth),
+      gte(transactions.date, startDate),
+      lt(transactions.date, endDate)
+    )
+  )!;
+}
 
 function sanitizePeriodKey(periodType: string, periodKey: string | null | undefined, now: Date): { yearMonth: string; start: Date; next: Date } {
   const currentY = now.getFullYear();
@@ -542,8 +560,7 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
     // Fetch all active period transactions
     const txConditions = [
       eq(transactions.userId, userId),
-      gte(transactions.date, bounds.startDate),
-      lt(transactions.date, bounds.endDate),
+      buildBudgetDateCondition(bounds.startDate, bounds.endDate),
       eq(transactions.deleted, false),
       eq(transactions.ignored, false),
     ];
@@ -555,6 +572,7 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
       .select({
         id: transactions.id,
         date: transactions.date,
+        accountingMonth: transactions.accountingMonth,
         categoryId: transactions.categoryId,
         amount: transactions.amount,
         accountId: transactions.accountId,
@@ -565,11 +583,15 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
 
     const budgetActualsMap = new Map<string, number>();
     const unbudgetedActualsMap = new Map<string, number>();
+    const boundsStartYm = bounds.startDate.slice(0, 7);
+    const boundsEndYm = bounds.endDate.slice(0, 7);
 
     for (const row of txRows) {
       if (!row.categoryId) continue;
       if (row.ignored) continue;
-      if (row.date) {
+      if (isValidYearMonth(row.accountingMonth)) {
+        if (row.accountingMonth < boundsStartYm || row.accountingMonth >= boundsEndYm) continue;
+      } else if (row.date) {
         const txDateStr = typeof row.date === 'string' ? row.date : ((row.date as unknown) instanceof Date ? (row.date as Date).toISOString().split('T')[0] : String(row.date));
         if (txDateStr < bounds.startDate || txDateStr >= bounds.endDate) continue;
       }
@@ -683,8 +705,7 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
 
           const envTxConditions = [
             eq(transactions.userId, userId),
-            gte(transactions.date, envStart),
-            lt(transactions.date, stopDate),
+            buildBudgetDateCondition(envStart, stopDate),
             eq(transactions.deleted, false),
             eq(transactions.ignored, false),
             inArray(transactions.categoryId, envelopeCategoryIds),
@@ -697,6 +718,7 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
             .select({
               id: transactions.id,
               date: transactions.date,
+              accountingMonth: transactions.accountingMonth,
               amount: transactions.amount,
               accountId: transactions.accountId,
               categoryId: transactions.categoryId,
@@ -704,13 +726,19 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
             .from(transactions)
             .where(and(...envTxConditions));
 
+          const envStartYm = envStart.slice(0, 7);
+          const stopEndYm = stopDate.slice(0, 7);
           let spent = 0;
           for (const tx of envTxRows) {
             if (tx.accountId && excludedAccountIds.has(tx.accountId)) continue;
             if (excludedTransactionIds.has(tx.id)) continue;
             if (tx.categoryId && excludedCategoryIds.has(tx.categoryId)) continue;
-            const txDateStr = typeof tx.date === 'string' ? tx.date : ((tx.date as unknown) instanceof Date ? (tx.date as Date).toISOString().split('T')[0] : String(tx.date));
-            if (txDateStr < envStart || txDateStr >= stopDate) continue;
+            if (isValidYearMonth(tx.accountingMonth)) {
+              if (tx.accountingMonth < envStartYm || tx.accountingMonth >= stopEndYm) continue;
+            } else {
+              const txDateStr = typeof tx.date === 'string' ? tx.date : ((tx.date as unknown) instanceof Date ? (tx.date as Date).toISOString().split('T')[0] : String(tx.date));
+              if (txDateStr < envStart || txDateStr >= stopDate) continue;
+            }
             const decrypted = await decryptField(String(tx.amount), dek);
             const amt = parseFloat(decrypted);
             if (isNaN(amt)) continue;
@@ -771,8 +799,7 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
 
             const priorTxConditions = [
               eq(transactions.userId, userId),
-              gte(transactions.date, earliestMonthStart),
-              lt(transactions.date, bounds.startDate),
+              buildBudgetDateCondition(earliestMonthStart, bounds.startDate),
               eq(transactions.deleted, false),
               eq(transactions.ignored, false),
               inArray(transactions.categoryId, priorCoveredCatIds),
@@ -785,6 +812,7 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
               .select({
                 id: transactions.id,
                 date: transactions.date,
+                accountingMonth: transactions.accountingMonth,
                 amount: transactions.amount,
                 accountId: transactions.accountId,
                 categoryId: transactions.categoryId,
@@ -803,8 +831,7 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
               const amt = parseFloat(decrypted);
               if (isNaN(amt)) continue;
 
-              const txDateStr = typeof tx.date === 'string' ? tx.date : ((tx.date as unknown) instanceof Date ? (tx.date as Date).toISOString().split('T')[0] : String(tx.date));
-              const txYm = txDateStr.substring(0, 7);
+              const txYm = getEffectiveYearMonth(tx);
               // For expense categories, purchases are negative in DB (-amount is spending)
               const netSpend = -amt;
               priorMonthlyActuals.set(txYm, (priorMonthlyActuals.get(txYm) || 0) + netSpend);

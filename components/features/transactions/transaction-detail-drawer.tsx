@@ -12,6 +12,7 @@ import AiCategorizeButton from '@/components/features/transactions/ai-categorize
 import { MarkAsRecurringModal } from './mark-as-recurring-modal';
 import { ConfirmDeleteDialog } from '@/components/ui/confirm-delete-dialog';
 import { ClickOutsideBackdrop } from '@/components/ui/modal-overlay';
+import { formatYearMonthLabel, isValidYearMonth, shiftYearMonth } from '@/lib/utils/date';
 
 
 
@@ -19,6 +20,7 @@ export type Transaction = {
   id: string;
   date: string;
   postedDate: string | null;
+  accountingMonth?: string | null;
   description: string;
   payee: string | null;
   memo: string | null;
@@ -115,6 +117,7 @@ export default function TransactionDetailDrawer({ transaction, open, onClose, on
   const [amount, setAmount] = useState(transaction?.amount != null ? String(transaction.amount) : '');
   const [date, setDate] = useState(transaction?.date ?? new Date().toISOString().split('T')[0]);
   const [postedDate, setPostedDate] = useState(transaction?.postedDate ?? '');
+  const [accountingMonth, setAccountingMonth] = useState(transaction?.accountingMonth ?? '');
   const [pending, setPending] = useState(transaction?.pending ?? false);
 
   // Create mode fields
@@ -160,6 +163,7 @@ export default function TransactionDetailDrawer({ transaction, open, onClose, on
     setAmount(transaction?.amount != null ? String(transaction.amount) : '');
     setDate(transaction?.date ?? new Date().toISOString().split('T')[0]);
     setPostedDate(transaction?.postedDate ?? '');
+    setAccountingMonth(transaction?.accountingMonth ?? '');
     setPending(transaction?.pending ?? false);
     setAccountId(transaction?.accountId ?? '');
     setIsCreatingCategory(false);
@@ -293,6 +297,7 @@ export default function TransactionDetailDrawer({ transaction, open, onClose, on
           body: JSON.stringify({
             accountId,
             date,
+            accountingMonth: accountingMonth || null,
             amount: cleanAmount,
             description,
             payee: payee || undefined,
@@ -327,6 +332,7 @@ export default function TransactionDetailDrawer({ transaction, open, onClose, on
             amount: cleanAmount || undefined,
             date: date || undefined,
             postedDate: postedDate || null,
+            accountingMonth: accountingMonth || null,
             pending,
           }),
         });
@@ -350,7 +356,7 @@ export default function TransactionDetailDrawer({ transaction, open, onClose, on
     } finally {
       setSaving(false);
     }
-  }, [mode, transaction, accountId, date, amount, description, payee, memo, notes, categoryId, tagIds, pending, reviewed, postedDate, onSuccess, onClose]);
+  }, [mode, transaction, accountId, date, accountingMonth, amount, description, payee, memo, notes, categoryId, tagIds, pending, reviewed, postedDate, onSuccess, onClose]);
 
   const handleDelete = useCallback(async () => {
     setDeleting(true);
@@ -521,6 +527,67 @@ export default function TransactionDetailDrawer({ transaction, open, onClose, on
                 onChange={(e) => setPostedDate(e.target.value)}
                 className="w-full px-2 py-1.5 bg-background border border-input rounded-lg text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring"
               />
+            </div>
+            <div className="col-span-2">
+              <label className="block text-xs text-muted-foreground mb-1">Cash Flow / Budget Month</label>
+              {(() => {
+                const rawYm = (date || '').slice(0, 7);
+                const baseYm = isValidYearMonth(rawYm) ? rawYm : '';
+                const offsets = [-3, -2, -1, 1, 2, 3];
+                const monthOptions: { value: string; label: string }[] = [];
+                if (baseYm) {
+                  for (const offset of offsets) {
+                    const ym = shiftYearMonth(baseYm, offset);
+                    if (!ym) continue;
+                    const prefix =
+                      offset === -1
+                        ? 'Previous month — '
+                        : offset === 1
+                          ? 'Next month — '
+                          : '';
+                    monthOptions.push({
+                      value: ym,
+                      label: `${prefix}${formatYearMonthLabel(ym, 'short')}`,
+                    });
+                  }
+                }
+                if (
+                  accountingMonth &&
+                  isValidYearMonth(accountingMonth) &&
+                  accountingMonth !== baseYm &&
+                  !monthOptions.some((o) => o.value === accountingMonth)
+                ) {
+                  monthOptions.unshift({
+                    value: accountingMonth,
+                    label: formatYearMonthLabel(accountingMonth, 'short'),
+                  });
+                }
+                return (
+                  <>
+                    <Select
+                      value={accountingMonth}
+                      onChange={(e) => setAccountingMonth(e.target.value)}
+                      className="text-sm"
+                    >
+                      <option value="">
+                        {baseYm
+                          ? `Auto (from Date — ${formatYearMonthLabel(baseYm, 'short')})`
+                          : 'Auto (from Date)'}
+                      </option>
+                      {monthOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </Select>
+                    {accountingMonth && isValidYearMonth(accountingMonth) && accountingMonth !== baseYm && (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Bank date stays {date}; counted in {formatYearMonthLabel(accountingMonth, 'long')} for Cash Flows &amp; Budgets.
+                      </p>
+                    )}
+                  </>
+                );
+              })()}
             </div>
             {mode === 'edit' && transaction && (
               <div>

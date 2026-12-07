@@ -3,6 +3,10 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { invalidateAfterTransactionChange } from '@/lib/query-invalidation';
+import { apiFetch } from '@/lib/utils/api-client';
+import { formatYearMonthLabel } from '@/lib/utils/date';
+import { toast } from 'sonner';
+import type { RecurringDriftGroup } from '@/lib/services/recurring-detection';
 import { usePersistentState } from '@/lib/hooks/use-persistent-state';
 import {
   CalendarClock,
@@ -81,8 +85,30 @@ export function UpcomingBills() {
   // Month navigation helpers
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
+  const viewedYearMonth = `${year}-${String(month + 1).padStart(2, '0')}`;
   const monthName = currentDate.toLocaleString('default', { month: 'long', year: 'numeric' });
   const todayStr = useMemo(() => localDateStr(new Date()), []);
+
+  const [monthDrifts, setMonthDrifts] = useState<{ items: RecurringDriftGroup[]; totalCount: number }>({
+    items: [],
+    totalCount: 0,
+  });
+  const [aligningMonth, setAligningMonth] = useState(false);
+
+  const fetchMonthDrifts = useCallback(async () => {
+    try {
+      const data = await apiFetch<{ items: RecurringDriftGroup[]; totalCount: number }>(
+        `/api/recurring/align-months?month=${viewedYearMonth}`
+      );
+      setMonthDrifts(data);
+    } catch {
+      setMonthDrifts({ items: [], totalCount: 0 });
+    }
+  }, [viewedYearMonth]);
+
+  useEffect(() => {
+    void fetchMonthDrifts();
+  }, [fetchMonthDrifts]);
 
   const handlePrevMonth = () => {
     setCurrentDate(new Date(year, month - 1, 1));
@@ -227,6 +253,7 @@ export function UpcomingBills() {
 
   const handleRecurringDrawerSuccess = () => {
     fetchUpcoming();
+    void fetchMonthDrifts();
   };
 
   // Open transaction detail drawer
@@ -249,6 +276,38 @@ export function UpcomingBills() {
   const handleTxDrawerSuccess = () => {
     invalidateAfterTransactionChange(queryClient);
     fetchUpcoming();
+    void fetchMonthDrifts();
+  };
+
+  const handleAlignMonthDrifts = async () => {
+    const txIds = monthDrifts.items.flatMap((g) => g.drifts.map((d) => d.transactionId));
+    if (txIds.length === 0) return;
+    setAligningMonth(true);
+    try {
+      const res = await apiFetch<{ updatedCount: number }>('/api/recurring/align-months', {
+        method: 'POST',
+        body: JSON.stringify({ transactionIds: txIds }),
+      });
+      invalidateAfterTransactionChange(queryClient);
+      toast.success(
+        `Aligned ${res.updatedCount} posting${res.updatedCount === 1 ? '' : 's'} for Cash Flows`
+      );
+      await fetchMonthDrifts();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to align postings');
+    } finally {
+      setAligningMonth(false);
+    }
+  };
+
+  const handleEditDriftRule = async (recurringId: string) => {
+    try {
+      const item = await apiFetch<RecurringItem>(`/api/recurring/${recurringId}`);
+      setSelectedRecurringItem(item);
+      setDetailDrawerOpen(true);
+    } catch {
+      toast.error('Failed to open recurring rule');
+    }
   };
 
   // Group bills chronologically for Timeline view
@@ -459,6 +518,45 @@ export function UpcomingBills() {
           >
             Retry
           </Button>
+        </div>
+      )}
+
+      {/* ── Month-boundary drift notice for viewed calendar month ── */}
+      {viewMode === 'calendar' && monthDrifts.totalCount > 0 && (
+        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+          <div className="space-y-0.5 min-w-0">
+            <div className="font-semibold text-amber-800 dark:text-amber-300">
+              Month-boundary billing drift in {formatYearMonthLabel(viewedYearMonth, 'long')} ({monthDrifts.items.map((g) => g.displayName).join(', ')})
+            </div>
+            <p className="text-muted-foreground">
+              {monthDrifts.items
+                .flatMap((g) => g.drifts.map((d) => `${g.displayName}: ${d.reason}`))
+                .slice(0, 2)
+                .join(' • ')}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {monthDrifts.items.length === 1 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => handleEditDriftRule(monthDrifts.items[0].recurringId)}
+                className="h-7 px-2.5 text-xs"
+              >
+                Edit Rule
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              disabled={aligningMonth}
+              onClick={handleAlignMonthDrifts}
+              className="h-7 px-2.5 text-xs font-semibold"
+            >
+              {aligningMonth ? 'Aligning...' : 'Align for Flows'}
+            </Button>
+          </div>
         </div>
       )}
 

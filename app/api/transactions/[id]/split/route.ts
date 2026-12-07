@@ -181,6 +181,7 @@ export async function POST(
           externalId: `${parentTx.externalId}_split_${i}`,
           date: parentTx.date,
           postedDate: parentTx.postedDate,
+          accountingMonth: parentTx.accountingMonth,
           amount: childAmountStr,
           description: split.description?.trim() || parentDesc,
           payee: parentPayee,
