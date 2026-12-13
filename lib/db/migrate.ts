@@ -398,49 +398,6 @@ async function runSelfHealingChecks(client: any): Promise<void> {
       }
     }
 
-    // Mark unapplied migrations as applied if their artifacts already exist.
-    // The self-heal above may create tables/columns that later migrations expect
-    // to create, causing "already exists" failures that block subsequent migrations.
-    const drizzleDir = path.join(process.cwd(), 'drizzle');
-    const markerJournalPath = path.join(drizzleDir, 'meta', '_journal.json');
-    const pendingTags = await client.query(`SELECT tag FROM drizzle.__drizzle_migrations`);
-    const appliedTagsMap = new Set(pendingTags.rows.map(r => r.tag));
-    if (fs.existsSync(markerJournalPath)) {
-      const markerJournal = JSON.parse(fs.readFileSync(markerJournalPath, 'utf-8'));
-      const migrationArtifacts = [
-        { tag: '0059_add_push_notifications_infrastructure', check: `SELECT table_name FROM information_schema.tables WHERE table_name = 'push_subscriptions'` },
-        { tag: '0060_add_notifications_limiter_and_milestones', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'user_settings' AND column_name = 'budget_alert_threshold'` },
-        { tag: '0061_add_custom_alert_rules', check: `SELECT table_name FROM information_schema.tables WHERE table_name = 'custom_alert_rules'` },
-        { tag: '0062_lame_starjammers', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'custom_alert_rules' AND column_name = 'condition_operator'` },
-        { tag: '0069_kind_sabretooth', check: `SELECT table_name FROM information_schema.tables WHERE table_name = 'plan_accounts'` },
-        { tag: '0070_regular_aqueduct', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'plans' AND column_name = 'spouse_name'` },
-        { tag: '0071_famous_runaways', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'plan_flows' AND column_name = 'salary_source'` },
-        { tag: '0072_account_contributions', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'plans' AND column_name = 'primary_salary'` },
-        { tag: '0073_loving_sinister_six', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'plans' AND column_name = 'primary_salary_year'` },
-        { tag: '0074_add_allow_penalty_withdrawals', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'plan_settings' AND column_name = 'allow_penalty_withdrawals'` },
-        { tag: '0075_naive_secret_warriors', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'user_settings' AND column_name = 'weekly_net_worth_alert_day'` },
-        { tag: '0088_rate_limits', check: `SELECT table_name FROM information_schema.tables WHERE table_name = 'rate_limits'` },
-        { tag: '0104_add_equity_grants', check: `SELECT table_name FROM information_schema.tables WHERE table_name = 'equity_grants'` },
-      ];
-      for (const { tag, check } of migrationArtifacts) {
-        if (appliedTagsMap.has(tag)) continue;
-        const result = await client.query(check);
-        if (result.rows.length > 0) {
-          const entry = markerJournal.entries.find(e => e.tag === tag);
-          if (!entry) continue;
-          const sqlPath = path.join(drizzleDir, entry.tag + '.sql');
-          if (!fs.existsSync(sqlPath)) continue;
-          const sql = fs.readFileSync(sqlPath, 'utf-8');
-          const hash = crypto.createHash('sha256').update(sql).digest('hex');
-          await client.query(
-            'INSERT INTO drizzle.__drizzle_migrations (tag, hash, created_at) VALUES ($1, $2, $3)',
-            [tag, hash, entry.when || Date.now()]
-          );
-          logger.info(`[migrate] [self-heal] Marked migration ${tag} as applied (artifacts already exist)`);
-        }
-      }
-    }
-
     // 9a. Add unique constraint on sent_notifications(user_id, key) for dedup safety
     const uniqueKeyCheck = await client.query(`
       SELECT constraint_name FROM information_schema.table_constraints
@@ -667,6 +624,59 @@ async function runSelfHealingChecks(client: any): Promise<void> {
       CREATE INDEX IF NOT EXISTS transactions_user_accounting_month_idx ON transactions (user_id, accounting_month);
       ALTER TABLE recurring_transactions ADD COLUMN IF NOT EXISTS align_monthly_billing BOOLEAN NOT NULL DEFAULT false;
     `);
+
+    // 15. Ensure net_worth_snapshots.currency and plan_settings Roth/IRMAA columns exist (migration 0109)
+    await client.query(`
+      ALTER TABLE net_worth_snapshots ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'USD';
+      ALTER TABLE plan_settings ADD COLUMN IF NOT EXISTS enable_roth_conversions BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE plan_settings ADD COLUMN IF NOT EXISTS roth_conversion_target_ceiling TEXT NOT NULL DEFAULT 'top_of_12';
+      ALTER TABLE plan_settings ADD COLUMN IF NOT EXISTS avoid_irmaa_cliffs BOOLEAN NOT NULL DEFAULT false;
+    `);
+
+    // Mark unapplied migrations as applied if their artifacts already exist.
+    // Runs after all self-heal steps above so late self-healed columns (e.g. 0108, 0109)
+    // are recognized and recorded without blocking subsequent startup migrations.
+    const drizzleDir = path.join(process.cwd(), 'drizzle');
+    const markerJournalPath = path.join(drizzleDir, 'meta', '_journal.json');
+    const pendingTags = await client.query(`SELECT tag FROM drizzle.__drizzle_migrations`);
+    const appliedTagsMap = new Set(pendingTags.rows.map((r: { tag: string }) => r.tag));
+    if (fs.existsSync(markerJournalPath)) {
+      const markerJournal = JSON.parse(fs.readFileSync(markerJournalPath, 'utf-8'));
+      const migrationArtifacts = [
+        { tag: '0059_add_push_notifications_infrastructure', check: `SELECT table_name FROM information_schema.tables WHERE table_name = 'push_subscriptions'` },
+        { tag: '0060_add_notifications_limiter_and_milestones', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'user_settings' AND column_name = 'budget_alert_threshold'` },
+        { tag: '0061_add_custom_alert_rules', check: `SELECT table_name FROM information_schema.tables WHERE table_name = 'custom_alert_rules'` },
+        { tag: '0062_lame_starjammers', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'custom_alert_rules' AND column_name = 'condition_operator'` },
+        { tag: '0069_kind_sabretooth', check: `SELECT table_name FROM information_schema.tables WHERE table_name = 'plan_accounts'` },
+        { tag: '0070_regular_aqueduct', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'plans' AND column_name = 'spouse_name'` },
+        { tag: '0071_famous_runaways', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'plan_flows' AND column_name = 'salary_source'` },
+        { tag: '0072_account_contributions', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'plans' AND column_name = 'primary_salary'` },
+        { tag: '0073_loving_sinister_six', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'plans' AND column_name = 'primary_salary_year'` },
+        { tag: '0074_add_allow_penalty_withdrawals', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'plan_settings' AND column_name = 'allow_penalty_withdrawals'` },
+        { tag: '0075_naive_secret_warriors', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'user_settings' AND column_name = 'weekly_net_worth_alert_day'` },
+        { tag: '0088_rate_limits', check: `SELECT table_name FROM information_schema.tables WHERE table_name = 'rate_limits'` },
+        { tag: '0104_add_equity_grants', check: `SELECT table_name FROM information_schema.tables WHERE table_name = 'equity_grants'` },
+        { tag: '0108_living_captain_midlands', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'transactions' AND column_name = 'date_overridden'` },
+        { tag: '0109_boring_virginia_dare', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'plan_settings' AND column_name = 'enable_roth_conversions'` },
+      ];
+      for (const { tag, check } of migrationArtifacts) {
+        if (appliedTagsMap.has(tag)) continue;
+        const result = await client.query(check);
+        if (result.rows.length > 0) {
+          const entry = markerJournal.entries.find((e: { tag: string }) => e.tag === tag);
+          if (!entry) continue;
+          const sqlPath = path.join(drizzleDir, entry.tag + '.sql');
+          if (!fs.existsSync(sqlPath)) continue;
+          const sql = fs.readFileSync(sqlPath, 'utf-8');
+          const hash = crypto.createHash('sha256').update(sql).digest('hex');
+          await client.query(
+            'INSERT INTO drizzle.__drizzle_migrations (tag, hash, created_at) VALUES ($1, $2, $3)',
+            [tag, hash, entry.when || Date.now()]
+          );
+          logger.info(`[migrate] [self-heal] Marked migration ${tag} as applied (artifacts already exist)`);
+        }
+      }
+    }
   } catch (err) {
     logger.error('[migrate] Self-healing checks failed', { error: err instanceof Error ? err.message : String(err) });
     // Don't crash startup on self-healing check failure, but log it

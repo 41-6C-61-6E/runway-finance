@@ -76,6 +76,7 @@ export default function PlansPage() {
       }
 
       if (planRes.ok) {
+        setPlanError(null);
         const pList = await planRes.json();
         setPlansList(pList);
         if (pList.length > 0) {
@@ -83,9 +84,18 @@ export default function PlansPage() {
           const defaultP = pList.find((p: any) => p.isDefault) || pList[0];
           setSelectedPlanId((prev) => (prev && pList.some((p: any) => p.id === prev) ? prev : defaultP.id));
         }
+      } else {
+        const errPayload = await planRes.json().catch(() => null);
+        setPlanError(
+          errPayload?.error ||
+            'Unable to load your retirement plans. Your existing plans were not deleted — please retry or check server logs.'
+        );
       }
     } catch (err) {
       console.error('Failed to load plans data', err);
+      setPlanError(
+        'Unable to load your retirement plans. Your existing plans were not deleted — please retry or check server logs.'
+      );
     } finally {
       setLoading(false);
     }
@@ -296,6 +306,37 @@ export default function PlansPage() {
             <div className="flex flex-col items-center gap-3">
               <div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
               <p className="text-sm text-muted-foreground font-medium">Loading retirement plans...</p>
+            </div>
+          </div>
+        </PageContent>
+      </div>
+    );
+  }
+
+  // API failure while loading plans — show retry state instead of empty wizard CTA
+  if (plansList.length === 0 && planError) {
+    return (
+      <div className="min-h-screen w-full pb-12">
+        <PageHeader title="FIRE" icon={Flame} />
+        <PageContent>
+          <div className="flex items-center justify-center py-24">
+            <div className="flex flex-col items-center gap-4 max-w-md text-center">
+              <div className="w-16 h-16 rounded-2xl bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+                <Flame className="w-8 h-8" />
+              </div>
+              <h2 className="text-lg font-bold text-foreground">Could Not Load Retirement Plans</h2>
+              <p className="text-sm text-muted-foreground">{planError}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setLoading(true);
+                  setPlanError(null);
+                  fetchPlansAndAccounts();
+                }}
+                className="flex items-center gap-2 bg-primary text-primary-foreground hover:bg-primary/90 px-6 py-3 rounded-xl text-sm font-bold shadow-lg transition-all hover:shadow-xl hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
+              >
+                Retry
+              </button>
             </div>
           </div>
         </PageContent>

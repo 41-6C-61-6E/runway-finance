@@ -41,6 +41,39 @@ function parseNumOr(val: unknown, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+type RothConversionTargetCeiling =
+  | 'top_of_10'
+  | 'top_of_12'
+  | 'top_of_22'
+  | 'top_of_24'
+  | 'top_of_32'
+  | 'irmaa_tier1';
+
+const VALID_ROTH_CEILINGS = new Set<string>([
+  'top_of_10',
+  'top_of_12',
+  'top_of_22',
+  'top_of_24',
+  'top_of_32',
+  'irmaa_tier1',
+]);
+
+const SHORT_ROTH_CEILING_MAP: Record<string, RothConversionTargetCeiling> = {
+  '10': 'top_of_10',
+  '12': 'top_of_12',
+  '22': 'top_of_22',
+  '24': 'top_of_24',
+  '32': 'top_of_32',
+};
+
+function normalizeRothCeiling(raw: unknown): RothConversionTargetCeiling {
+  const str = String(raw ?? '').trim();
+  if (VALID_ROTH_CEILINGS.has(str)) {
+    return str as RothConversionTargetCeiling;
+  }
+  return SHORT_ROTH_CEILING_MAP[str] ?? 'top_of_12';
+}
+
 export async function loadEnginePlan(
   ctx: FinanceContext,
   planId?: string,
@@ -283,7 +316,7 @@ export async function loadEnginePlan(
       charitableGiving: parseNumOr(decSettings?.charitableGiving, 0.0),
       withdrawalMethod: sAny?.withdrawalMethod || decPlan.withdrawalMethod || 'textbook',
       enableRothConversions: Boolean(sAny?.enableRothConversions),
-      rothConversionTargetCeiling: sAny?.rothConversionTargetCeiling || 'top_of_12',
+      rothConversionTargetCeiling: normalizeRothCeiling(sAny?.rothConversionTargetCeiling),
       avoidIrmaaCliffs: sAny?.avoidIrmaaCliffs !== false,
       allowPenaltyWithdrawals: sAny?.allowPenaltyWithdrawals !== false,
     },
