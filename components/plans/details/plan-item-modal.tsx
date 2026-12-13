@@ -122,14 +122,19 @@ export function PlanItemModal({
                   onChange={(e) => incomeForm.setIncType(e.target.value)}
                   className="rounded-xl border-slate-700 bg-slate-800 px-3 text-xs"
                 >
-                  <option value="salary">Salary / Wages</option>
-                  <option value="side_business">Business / 1099</option>
+                  <option value="side_business">Side Job / Business / 1099</option>
                   <option value="pension">Pension</option>
                   <option value="annuity">Annuity</option>
                   <option value="rental">Rental Income</option>
                   <option value="inheritance">Inheritance / Windfall</option>
                   <option value="other">Other Income</option>
+                  {incomeForm.incType === 'salary' && (
+                    <option value="salary">Legacy Salary Event (Use Profile)</option>
+                  )}
                 </Select>
+                <p className="text-micro text-slate-400 mt-1">
+                  Core W-2 salary and annual raise % are configured under Settings → Profile.
+                </p>
               </div>
               <div>
                 <label className="text-xs font-semibold text-slate-300">Owner</label>

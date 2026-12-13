@@ -1,14 +1,15 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Landmark, Building2, Zap, HelpCircle, Eye, EyeOff,
-  CheckSquare, Square, ChevronDown, ChevronRight,
+  CheckSquare, Square, ChevronDown, ChevronRight, RefreshCw, Plus,
 } from 'lucide-react';
 import { CollapsibleCardHeader } from '@/components/ui/collapsible-card-header';
 import { TooltipProvider, Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { Select } from '@/components/ui/select';
 import { formatCurrency } from '@/lib/utils/format';
+import { isFireEligibleAccount, isReportableAccount } from '@/lib/utils/account-scope';
 import {
   safeString,
   PlanAccountItem,
@@ -24,6 +25,7 @@ import {
 export interface PlanAccountsSectionProps {
   planAccounts: PlanAccountItem[];
   includedAccounts: PlanAccountItem[];
+  availableAccounts?: PlanAccountItem[];
   showExcludedAccounts: boolean;
   setShowExcludedAccounts: (v: boolean) => void;
   isAccountsCollapsed: boolean;
@@ -35,11 +37,14 @@ export interface PlanAccountsSectionProps {
   plan: PlanData;
   handleToggleAccount: (accId: string, currentIncluded: boolean) => Promise<void>;
   handleUpdateContribution: (accId: string, updates: Record<string, any>) => Promise<void>;
+  onAddLiveAccounts?: (liveAccountIds: string[]) => Promise<void>;
+  onSyncAccounts?: (opts: { updateBalances?: boolean; addAllNew?: boolean }) => Promise<void>;
 }
 
 export function PlanAccountsSection({
   planAccounts,
   includedAccounts,
+  availableAccounts = [],
   showExcludedAccounts,
   setShowExcludedAccounts,
   isAccountsCollapsed,
@@ -51,7 +56,12 @@ export function PlanAccountsSection({
   plan,
   handleToggleAccount,
   handleUpdateContribution,
+  onAddLiveAccounts,
+  onSyncAccounts,
 }: PlanAccountsSectionProps) {
+  const [syncingAccounts, setSyncingAccounts] = useState(false);
+  const [addingAccountId, setAddingAccountId] = useState<string | null>(null);
+
   const excludedAccountsCount = planAccounts.length - includedAccounts.length;
   const visibleAccounts = showExcludedAccounts ? planAccounts : includedAccounts;
   const primarySalary = parseFloat(plan?.primarySalary) || 0;
@@ -59,6 +69,61 @@ export function PlanAccountsSection({
   const combinedSalary = primarySalary + spouseSalary;
   const getContributionAmount = (acc: PlanAccountItem) => getContributionAmountHelper(acc, plan);
   const getMatchAmount = (acc: PlanAccountItem) => getMatchAmountHelper(acc, plan);
+
+  const eligibleLiveAccounts = availableAccounts.filter(
+    (acc) => isReportableAccount(acc as any) && isFireEligibleAccount(acc)
+  );
+  const planAccByNormName = new Map<string, PlanAccountItem>();
+  for (const pAcc of planAccounts) {
+    const key = safeString(pAcc.name).trim().toLowerCase();
+    if (key && !planAccByNormName.has(key)) {
+      planAccByNormName.set(key, pAcc);
+    }
+  }
+
+  const unlinkedLiveAccounts = eligibleLiveAccounts.filter((liveAcc) => {
+    const key = safeString(liveAcc.name).trim().toLowerCase();
+    return key.length > 0 && !planAccByNormName.has(key);
+  });
+
+  const staleBalanceMatches = eligibleLiveAccounts.filter((liveAcc) => {
+    const key = safeString(liveAcc.name).trim().toLowerCase();
+    const matchedPlanAcc = key ? planAccByNormName.get(key) : undefined;
+    if (!matchedPlanAcc) return false;
+    const liveBal = parseFloat(String(liveAcc.balance)) || 0;
+    const planBal = parseFloat(String(matchedPlanAcc.balance)) || 0;
+    return Math.abs(liveBal - planBal) >= 1;
+  });
+
+  const handleSyncBalancesClick = async () => {
+    if (!onSyncAccounts || syncingAccounts) return;
+    setSyncingAccounts(true);
+    try {
+      await onSyncAccounts({ updateBalances: true, addAllNew: false });
+    } finally {
+      setSyncingAccounts(false);
+    }
+  };
+
+  const handleAddSingleAccount = async (accId: string) => {
+    if (!onAddLiveAccounts || addingAccountId) return;
+    setAddingAccountId(accId);
+    try {
+      await onAddLiveAccounts([accId]);
+    } finally {
+      setAddingAccountId(null);
+    }
+  };
+
+  const handleAddAllNew = async () => {
+    if (!onAddLiveAccounts || syncingAccounts || unlinkedLiveAccounts.length === 0) return;
+    setSyncingAccounts(true);
+    try {
+      await onAddLiveAccounts(unlinkedLiveAccounts.map((a) => safeString(a.id)).filter(Boolean));
+    } finally {
+      setSyncingAccounts(false);
+    }
+  };
 
   return (
               <div className="@container relative bg-muted hover:bg-muted/85 rounded-xl border border-border transition-all duration-200 p-4 sm:p-5 shadow-sm space-y-4">
@@ -70,30 +135,122 @@ export function PlanAccountsSection({
               icon={Landmark}
               className="px-0 py-0"
               actions={
-                excludedAccountsCount > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowExcludedAccounts(!showExcludedAccounts)}
-                    className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border border-border bg-background/80 text-muted-foreground hover:text-foreground transition-all cursor-pointer shadow-2xs"
-                  >
-                    {showExcludedAccounts ? (
-                      <>
-                        <EyeOff className="w-3.5 h-3.5 text-amber-500" />
-                        <span>Hide Excluded ({excludedAccountsCount})</span>
-                      </>
-                    ) : (
-                      <>
-                        <Eye className="w-3.5 h-3.5 text-primary" />
-                        <span>Show Excluded ({excludedAccountsCount})</span>
-                      </>
-                    )}
-                  </button>
-                ) : null
+                <div className="flex items-center gap-2 flex-wrap">
+                  {staleBalanceMatches.length > 0 && onSyncAccounts && (
+                    <button
+                      type="button"
+                      onClick={handleSyncBalancesClick}
+                      disabled={syncingAccounts}
+                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20 transition-all cursor-pointer shadow-2xs disabled:opacity-50"
+                      title="Update plan account balances from your live accounts without changing contribution rules"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncingAccounts ? 'animate-spin' : ''}`} />
+                      <span>{syncingAccounts ? 'Syncing...' : 'Sync Balances'}</span>
+                    </button>
+                  )}
+                  {excludedAccountsCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowExcludedAccounts(!showExcludedAccounts)}
+                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border border-border bg-background/80 text-muted-foreground hover:text-foreground transition-all cursor-pointer shadow-2xs"
+                    >
+                      {showExcludedAccounts ? (
+                        <>
+                          <EyeOff className="w-3.5 h-3.5 text-amber-500" />
+                          <span>Hide Excluded ({excludedAccountsCount})</span>
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="w-3.5 h-3.5 text-primary" />
+                          <span>Show Excluded ({excludedAccountsCount})</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
               }
             />
 
             {!isAccountsCollapsed && (
               <div className="space-y-3 pt-1">
+                {/* Live Account Updates Available Panel */}
+                {(unlinkedLiveAccounts.length > 0 || staleBalanceMatches.length > 0) && (
+                  <div className="rounded-xl border border-primary/25 bg-primary/5 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 text-xs font-bold text-foreground">
+                        <RefreshCw className="w-3.5 h-3.5 text-primary shrink-0" />
+                        <span>Live Account Updates Available</span>
+                      </div>
+                      {unlinkedLiveAccounts.length > 1 && onAddLiveAccounts && (
+                        <button
+                          type="button"
+                          onClick={handleAddAllNew}
+                          disabled={syncingAccounts}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-primary text-primary-foreground hover:bg-primary/90 transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>Add All ({unlinkedLiveAccounts.length})</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {unlinkedLiveAccounts.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="text-xs text-muted-foreground">
+                          {unlinkedLiveAccounts.length} new investable account{unlinkedLiveAccounts.length === 1 ? '' : 's'} found in your finances that {unlinkedLiveAccounts.length === 1 ? 'is' : 'are'} not yet in this plan:
+                        </p>
+                        <div className="space-y-1.5">
+                          {unlinkedLiveAccounts.map((liveAcc) => {
+                            const liveId = safeString(liveAcc.id);
+                            const isAdding = addingAccountId === liveId;
+                            return (
+                              <div
+                                key={liveId}
+                                className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2"
+                              >
+                                <div className="min-w-0">
+                                  <span className="text-xs font-bold text-foreground block truncate">
+                                    {safeString(liveAcc.name, 'Account')}
+                                  </span>
+                                  <span className="text-micro uppercase font-semibold text-muted-foreground">
+                                    {getAccountTypeLabel(liveAcc.type)} • {formatCurrency(parseFloat(String(liveAcc.balance)) || 0)}
+                                  </span>
+                                </div>
+                                {onAddLiveAccounts && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAddSingleAccount(liveId)}
+                                    disabled={isAdding || syncingAccounts}
+                                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 hover:bg-emerald-500/25 transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                    <span>{isAdding ? 'Adding...' : 'Add to Plan'}</span>
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {staleBalanceMatches.length > 0 && onSyncAccounts && (
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-xs">
+                        <span className="text-muted-foreground">
+                          {staleBalanceMatches.length} plan account balance{staleBalanceMatches.length === 1 ? '' : 's'} differ from live account balances.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleSyncBalancesClick}
+                          disabled={syncingAccounts}
+                          className="font-bold text-blue-600 dark:text-blue-400 hover:underline shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          {syncingAccounts ? 'Syncing...' : 'Sync Balances'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {/* Salary Reminder Banner */}
                 {combinedSalary <= 0 && (
                   <div className="flex items-center gap-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-600 dark:text-amber-400">

@@ -34,9 +34,9 @@ export function HistoricalMarketData() {
             <thead className="bg-muted/40 text-muted-foreground font-semibold border-b border-border sticky top-0 bg-card">
               <tr>
                 <th className="p-2.5">Year</th>
-                <th className="p-2.5">S&P 500 Price Growth</th>
+                <th className="p-2.5">S&P 500 Total Return</th>
                 <th className="p-2.5">S&P 500 Dividend Yield</th>
-                <th className="p-2.5">US Bond Growth</th>
+                <th className="p-2.5">US Bond Total Return</th>
                 <th className="p-2.5">US Bond Yield</th>
                 <th className="p-2.5">CPI Inflation</th>
               </tr>

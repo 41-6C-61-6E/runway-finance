@@ -4,8 +4,8 @@ import { useState, useMemo, useEffect, useDeferredValue } from 'react';
 import { usePersistentState } from '@/lib/hooks/use-persistent-state';
 import { formatCurrency } from '@/lib/utils/format';
 import { formatCompactCurrency, formatPlainPercent } from '@/lib/utils/format';
-import { runRetirementSimulation, EnginePlan } from '@/lib/services/retirement-engine';
-import { runMonteCarloSimulation } from '@/lib/services/monte-carlo';
+import { runRetirementSimulation, EnginePlan, getAccountCategory } from '@/lib/services/retirement-engine';
+import { runMonteCarloSimulation, MonteCarloOptions } from '@/lib/services/monte-carlo';
 import { DEFAULT_2026_RULES } from '@/lib/constants/retirement-defaults';
 import { isFireEligibleAccount } from '@/lib/utils/account-scope';
 import { buildEnginePlan } from '@/lib/utils/build-engine-plan';
@@ -111,6 +111,21 @@ export function ProjectionTab({
   desktopHeader,
   subHeader,
 }: ProjectionTabProps) {
+  const computeDefaultReturnRate = (p: any): number => {
+    const accs = Array.isArray(p?.accounts)
+      ? p.accounts.filter((a: any) => a.isIncluded !== false && isFireEligibleAccount(a) && getAccountCategory(a.type) !== 'cash')
+      : [];
+    const totalBal = accs.reduce((sum: number, a: any) => sum + (parseFloat(a.balance) || 0), 0);
+    if (totalBal <= 0) return 7.0;
+    const weighted = accs.reduce((sum: number, a: any) => {
+      const bal = parseFloat(a.balance) || 0;
+      const g = Number.isFinite(parseFloat(a.expectedGrowthRate)) ? parseFloat(a.expectedGrowthRate) : 5.5;
+      const y = Number.isFinite(parseFloat(a.dividendYield)) ? parseFloat(a.dividendYield) : 1.5;
+      return sum + bal * (g + y);
+    }, 0);
+    return Math.round((weighted / totalBal) * 10) / 10;
+  };
+
   const [showYearlyTable, setShowYearlyTable] = usePersistentState<boolean>(
     'finance:plans:projection:showYearlyTable',
     false
@@ -118,9 +133,17 @@ export function ProjectionTab({
   const [showDrawdownDetails, setShowDrawdownDetails] = useState(true);
   const [localRetirementAge, setLocalRetirementAge] = useState(Number(plan?.retirementAge) || 60);
   const [localSpouseRetirementAge, setLocalSpouseRetirementAge] = useState(Number(plan?.spouseRetirementAge) || 60);
-  const [localReturnRate, setLocalReturnRate] = useState(7);
-  const [localInflationRate, setLocalInflationRate] = useState(3.0);
+  const [localReturnRate, setLocalReturnRate] = useState(() => computeDefaultReturnRate(plan));
+  const [localInflationRate, setLocalInflationRate] = useState(() => {
+    const parsed = parseFloat(plan?.settings?.fixedInflationRate);
+    return Number.isFinite(parsed) ? parsed : 3.0;
+  });
   const [localExpenseModifier, setLocalExpenseModifier] = useState(0);
+
+  // Monte Carlo options state (persistent across renders; deterministic seed avoids jitter on Dollar Mode toggle)
+  const [mcModel, setMcModel] = useState<MonteCarloOptions['model']>('historical_bootstrap');
+  const [mcEquityAllocation, setMcEquityAllocation] = useState(80);
+  const [mcSeed, setMcSeed] = useState(42);
 
   // UX Toggles: Dollar Mode, View Mode
   const [internalDollarMode, setInternalDollarMode] = useState<'real' | 'nominal'>('real');
@@ -166,7 +189,7 @@ export function ProjectionTab({
   const [isWhatIfCollapsed, setIsWhatIfCollapsed] = useCardCollapsed('fire_what_if');
   const [isYearlyTableCollapsed, setIsYearlyTableCollapsed] = useCardCollapsed('fire_yearly_table');
 
-  // Sync local retirement age state when plan changes
+  // Sync local retirement age, return rate, and inflation rate state when plan changes
   useEffect(() => {
     if (plan?.retirementAge) {
       setLocalRetirementAge(Number(plan.retirementAge));
@@ -174,7 +197,10 @@ export function ProjectionTab({
     if (plan?.spouseRetirementAge) {
       setLocalSpouseRetirementAge(Number(plan.spouseRetirementAge));
     }
-  }, [plan?.retirementAge, plan?.spouseRetirementAge]);
+    setLocalReturnRate(computeDefaultReturnRate(plan));
+    const parsedInf = parseFloat(plan?.settings?.fixedInflationRate);
+    setLocalInflationRate(Number.isFinite(parsedInf) ? parsedInf : 3.0);
+  }, [plan?.id, plan?.retirementAge, plan?.spouseRetirementAge, plan?.settings?.fixedInflationRate]);
 
   const birthYear = Number(plan?.primaryBirthYear) || 1985;
   const currentYear = new Date().getFullYear();
@@ -229,11 +255,14 @@ export function ProjectionTab({
     if (viewMode !== 'monte_carlo' || !enginePlanObj) return null;
     return runMonteCarloSimulation(enginePlanObj, {
       numberOfTrials: 250,
-      model: 'historical_bootstrap',
+      model: mcModel,
+      equityAllocation: mcEquityAllocation,
+      meanAnnualReturn: deferredReturnRate / 100,
+      seed: mcSeed,
       adjustForInflation: dollarMode === 'real',
       fixedInflationRate: deferredInflationRate,
     });
-  }, [viewMode, enginePlanObj, dollarMode, deferredInflationRate]);
+  }, [viewMode, enginePlanObj, dollarMode, deferredInflationRate, mcModel, mcEquityAllocation, deferredReturnRate, mcSeed]);
 
   const yearlySimResults = useMemo(() => simulation?.yearlyResults || [], [simulation]);
 
@@ -341,7 +370,7 @@ export function ProjectionTab({
   const chartData = useMemo(() => {
     if (yearlySimResults.length > 0) {
       return yearlySimResults.map((y: any, idx: number) => {
-        const discountFactor = dollarMode === 'real' ? Math.pow(1 + (localInflationRate / 100), idx) : 1;
+        const discountFactor = dollarMode === 'real' ? Math.pow(1 + (deferredInflationRate / 100), idx) : 1;
 
         const cashD = Math.round((y.drawdownsByType?.cash || 0) / discountFactor);
         const taxD = Math.round((y.drawdownsByType?.taxable || 0) / discountFactor);
@@ -398,7 +427,7 @@ export function ProjectionTab({
         const othInc = Math.round((y.otherIncome || 0) / discountFactor);
         const totExpenses = Math.round(y.totalExpenses / discountFactor);
         const totSources = salInc + ssInc + penInc + othInc + actualDrawdowns;
-        const shortfall = totExpenses > totSources ? totExpenses - totSources : 0;
+        const shortfall = Math.round((y.shortfall || 0) / discountFactor);
 
         return {
           year: y.year,
@@ -418,7 +447,10 @@ export function ProjectionTab({
           accountBalances: rawAccountBalances,
           filteredAccountBalances,
           income: Math.round(y.grossIncome / discountFactor),
-          expenses: y.primaryAge >= localRetirementAge ? totExpenses : null,
+          nominalIncome: Math.round(y.grossIncome),
+          nominalSalaryIncome: Math.round(y.salaryIncome || 0),
+          expenses: totExpenses,
+          retirementExpenses: y.primaryAge >= localRetirementAge ? totExpenses : null,
           isRetired: y.primaryAge >= localRetirementAge,
           salaryIncome: salInc,
           ssIncome: ssInc,
@@ -439,6 +471,10 @@ export function ProjectionTab({
           totalWithdrawalRate: Math.round(totalWithdrawalRate * 10) / 10,
           rothConversionAmount: Math.round((y.rothConversionAmount || 0) / discountFactor),
           magi: Math.round((y.magi || 0) / discountFactor),
+          ficaTax: Math.round((y.ficaTax || 0) / discountFactor),
+          ordinaryTax: Math.round((y.ordinaryTax || 0) / discountFactor),
+          capGainsTax: Math.round((y.capGainsTax || 0) / discountFactor),
+          stateTax: Math.round((y.stateTax || 0) / discountFactor),
           taxesPaid: Math.round((y.taxesPaid || 0) / discountFactor),
           effectiveTaxRate: y.effectiveTaxRate || 0,
           niitTax: Math.round((y.niitTax || 0) / discountFactor),
@@ -456,7 +492,7 @@ export function ProjectionTab({
       });
     }
     return [];
-  }, [yearlySimResults, localRetirementAge, milestoneMap, dollarMode, localInflationRate, activeAssetCategories]);
+  }, [yearlySimResults, localRetirementAge, milestoneMap, dollarMode, deferredInflationRate, activeAssetCategories]);
 
   // Monte Carlo chart data format
   const monteCarloChartData = useMemo(() => {
@@ -465,27 +501,40 @@ export function ProjectionTab({
     return p.years.map((year, idx) => ({
       year,
       age: currentAge + idx,
+      isRetired: currentAge + idx >= localRetirementAge,
+      earlyPenaltyTax: chartData[idx]?.earlyPenaltyTax ?? 0,
       p10: Math.round(p.p10[idx]),
       p25: Math.round(p.p25[idx]),
       p50: Math.round(p.p50[idx]),
       p75: Math.round(p.p75[idx]),
       p90: Math.round(p.p90[idx]),
     }));
-  }, [monteCarloOutput, currentAge]);
+  }, [monteCarloOutput, currentAge, localRetirementAge, chartData]);
 
-  // Fix FIRE Target: Sum ALL expense events, not just the first one
+  // Fix FIRE Target: Sum ALL expense events (annualized if monthly), not just the first one
   const totalAnnualExpensesFromPlan = useMemo(() => {
     if (!plan?.events || plan.events.length === 0) return 42500;
     const expenseEvents = plan.events.filter((e: any) => e.category === 'expense');
     if (expenseEvents.length === 0) return 42500;
-    const rawSum = expenseEvents.reduce((sum: number, e: any) => sum + (parseFloat(e.amount) || 0), 0);
+    const rawSum = expenseEvents.reduce((sum: number, e: any) => {
+      const amt = parseFloat(e.amount) || 0;
+      const mult = e.frequency === 'monthly' ? 12 : 1;
+      return sum + amt * mult;
+    }, 0);
     return rawSum * (1 + localExpenseModifier / 100);
   }, [plan?.events, localExpenseModifier]);
 
   const fireNumber = totalAnnualExpensesFromPlan * (plan?.fiTargetMultiplier || 25);
   const fireProgress = fireNumber > 0 ? Math.min(100, (currentNetWorth / fireNumber) * 100) : 0;
   const isPlanDepleted = simulation?.depletionAge !== undefined || simulation?.success === false;
-  const yearsToFire = !isPlanDepleted ? chartData.findIndex((d) => d.netWorth >= fireNumber) : -1;
+  // Compare Real (Today's Dollars) net worth to Today's-dollar fireNumber so Years to FI is invariant to Real/Nominal display mode
+  const infRateDecimal = deferredInflationRate / 100;
+  const yearsToFire = !isPlanDepleted
+    ? yearlySimResults.findIndex((y, idx) => {
+        const realPortfolio = (y.netWorth || 0) / Math.pow(1 + infRateDecimal, idx);
+        return realPortfolio >= fireNumber;
+      })
+    : -1;
   const yearsToFireDisplay = isPlanDepleted ? 'Depletes' : (yearsToFire >= 0 ? yearsToFire : '—');
   // Use discretionary withdrawal rate for peak withdrawal rate risk assessment
   const peakWithdrawalRate = Math.max(0, ...chartData.filter((d) => d.isRetired).map((d) => d.withdrawalRate));
@@ -557,6 +606,7 @@ export function ProjectionTab({
         planHealth={planHealth}
         localRetirementAge={localRetirementAge}
         milestoneCallouts={milestoneCallouts}
+        dollarMode={dollarMode}
       />
     </div>
   );
@@ -585,7 +635,17 @@ export function ProjectionTab({
           isCollapsed={isMainChartCollapsed}
           onToggle={setIsMainChartCollapsed}
           icon={TrendingUp}
-          title={viewMode === 'monte_carlo' ? 'Monte Carlo Portfolio Trajectory (250 Bootstrap Trials)' : 'Portfolio Trajectory'}
+          title={
+            viewMode === 'monte_carlo'
+              ? `Monte Carlo Portfolio Trajectory (250 ${
+                  mcModel === 'historical_sequence'
+                    ? 'Sequence'
+                    : mcModel === 'normal_distribution'
+                    ? 'Normal'
+                    : 'Bootstrap'
+                } Trials)`
+              : 'Portfolio Trajectory'
+          }
           description={`Age ${currentAge} → ${plan?.lifeExpectancyAge || 100} • ${dollarMode === 'real' ? "Real (Inflation-Adjusted Today's Dollars)" : 'Nominal Dollars'}`}
           actions={
             <div className="flex items-center gap-2 sm:gap-3">
@@ -601,6 +661,11 @@ export function ProjectionTab({
                 onToggleDollarMode={setDollarMode}
                 viewMode={viewMode}
                 onToggleViewMode={setViewMode}
+                mcModel={mcModel}
+                onChangeMcModel={setMcModel}
+                mcEquityAllocation={mcEquityAllocation}
+                onChangeMcEquityAllocation={setMcEquityAllocation}
+                onReseedMc={() => setMcSeed((s) => s + 1)}
               />
             </div>
           }
@@ -935,6 +1000,8 @@ export function ProjectionTab({
         setIsYearlyTableCollapsed={setIsYearlyTableCollapsed}
         localRetirementAge={localRetirementAge}
         setSelectedYearDetail={setSelectedYearDetail}
+        dollarMode={dollarMode}
+        onToggleDollarMode={setDollarMode}
       />
     </div>
   );
@@ -953,6 +1020,7 @@ export function ProjectionTab({
       <YearDetailModal
         isOpen={Boolean(selectedYearDetail)}
         yearData={selectedYearDetail}
+        dollarMode={dollarMode}
         onClose={() => setSelectedYearDetail(null)}
       />
     </>

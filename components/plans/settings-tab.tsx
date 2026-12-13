@@ -48,12 +48,13 @@ import { PlanDetailsTab } from './plan-details-tab';
 
 interface SettingsTabProps {
   plan: any;
+  availableAccounts?: any[];
   onUpdatePlan: (updates: any) => void;
   desktopHeader?: React.ReactNode;
   subHeader?: React.ReactNode;
 }
 
-export function SettingsTab({ plan, onUpdatePlan, desktopHeader, subHeader }: SettingsTabProps) {
+export function SettingsTab({ plan, availableAccounts = [], onUpdatePlan, desktopHeader, subHeader }: SettingsTabProps) {
   const [subTab, setSubTab] = useState<
     'milestones' | 'details' | 'rates_estate' | 'engine_rules'
   >('milestones');
@@ -258,7 +259,7 @@ export function SettingsTab({ plan, onUpdatePlan, desktopHeader, subHeader }: Se
 
       {/* Sub-Tab: Plan Details */}
       {subTab === 'details' && (
-        <PlanDetailsTab plan={plan} onUpdatePlan={onUpdatePlan} />
+        <PlanDetailsTab plan={plan} availableAccounts={availableAccounts} onUpdatePlan={onUpdatePlan} />
       )}
 
       {/* Sub-Tab: Milestones & Profile */}
@@ -305,9 +306,12 @@ export function SettingsTab({ plan, onUpdatePlan, desktopHeader, subHeader }: Se
                       type="number"
                       value={birthYear}
                       onChange={(e) => {
-                        const val = parseInt(e.target.value, 10);
-                        setBirthYear(val);
-                        onUpdatePlan({ primaryBirthYear: val });
+                        const raw = e.target.value;
+                        const val = parseInt(raw, 10);
+                        setBirthYear(raw === '' ? '' : val);
+                        if (Number.isFinite(val) && val >= 1900) {
+                          onUpdatePlan({ primaryBirthYear: val });
+                        }
                       }}
                       className="w-full bg-background border border-border rounded-lg px-3 py-2 font-mono text-foreground focus:ring-1 focus:ring-primary"
                     />
@@ -319,9 +323,12 @@ export function SettingsTab({ plan, onUpdatePlan, desktopHeader, subHeader }: Se
                       type="number"
                       value={retirementAge}
                       onChange={(e) => {
-                        const val = parseInt(e.target.value, 10);
-                        setRetirementAge(val);
-                        onUpdatePlan({ retirementAge: val });
+                        const raw = e.target.value;
+                        const val = parseInt(raw, 10);
+                        setRetirementAge(raw === '' ? '' : val);
+                        if (Number.isFinite(val) && val >= 18) {
+                          onUpdatePlan({ retirementAge: val });
+                        }
                       }}
                       className="w-full bg-background border border-border rounded-lg px-3 py-2 font-mono text-foreground focus:ring-1 focus:ring-primary"
                     />
@@ -333,9 +340,12 @@ export function SettingsTab({ plan, onUpdatePlan, desktopHeader, subHeader }: Se
                       type="number"
                       value={lifeExpectancy}
                       onChange={(e) => {
-                        const val = parseInt(e.target.value, 10);
-                        setLifeExpectancy(val);
-                        onUpdatePlan({ lifeExpectancyAge: val });
+                        const raw = e.target.value;
+                        const val = parseInt(raw, 10);
+                        setLifeExpectancy(raw === '' ? '' : val);
+                        if (Number.isFinite(val) && val >= 50) {
+                          onUpdatePlan({ lifeExpectancyAge: val });
+                        }
                       }}
                       className="w-full bg-background border border-border rounded-lg px-3 py-2 font-mono text-foreground focus:ring-1 focus:ring-primary"
                     />
@@ -364,9 +374,12 @@ export function SettingsTab({ plan, onUpdatePlan, desktopHeader, subHeader }: Se
                           type="number"
                           value={primarySalaryYear}
                           onChange={(e) => {
-                            const val = parseInt(e.target.value, 10);
-                            setPrimarySalaryYear(val);
-                            onUpdatePlan({ primarySalaryYear: val });
+                            const raw = e.target.value;
+                            const val = parseInt(raw, 10);
+                            setPrimarySalaryYear(raw === '' ? '' : val);
+                            if (Number.isFinite(val) && val >= 2000) {
+                              onUpdatePlan({ primarySalaryYear: val });
+                            }
                           }}
                           className="w-full bg-background border border-border rounded-lg px-2 py-1 font-mono text-foreground text-xs focus:ring-1 focus:ring-primary"
                         />

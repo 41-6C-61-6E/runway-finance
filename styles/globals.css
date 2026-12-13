@@ -606,12 +606,12 @@ html.text-size-lg {
   color: var(--muted-foreground);
 }
 
-/* Hide mobile bottom navigation bar when virtual keyboard is active (editable text input focused in form or dialog, or visualViewport collapsed).
- * Use visibility/opacity instead of display:none so WebKit preserves fixed-layer layout geometry when the keyboard closes. */
+/* Hide mobile bottom navigation bar when virtual keyboard or modal sheet is active.
+ * Use visibility/opacity instead of display:none so WebKit preserves fixed-layer layout geometry when dismissed.
+ * Driven strictly by JS-managed dataset flags (`data-keyboard-open` and `data-sheet-open`) with recovery watchdogs
+ * rather than `:has(...:focus)` or raw `body[data-scroll-locked]`, which can get stuck in iOS WebKit when modals unmount. */
 html[data-keyboard-open="true"] nav.fixed:not(:focus-within),
-html[data-keyboard-open="true"] .fixed-pagination-dots,
-body:has([role="dialog"] input:focus, [role="dialog"] textarea:focus, form input[type="text"]:focus-visible, form input[type="search"]:focus-visible, form input[type="password"]:focus-visible, form textarea:focus-visible) nav.fixed:not(:focus-within),
-body:has([role="dialog"] input:focus, [role="dialog"] textarea:focus, form input[type="text"]:focus-visible, form input[type="search"]:focus-visible, form input[type="password"]:focus-visible, form textarea:focus-visible) .fixed-pagination-dots {
+html[data-keyboard-open="true"] .fixed-pagination-dots {
   visibility: hidden !important;
   opacity: 0 !important;
   pointer-events: none !important;
@@ -619,8 +619,8 @@ body:has([role="dialog"] input:focus, [role="dialog"] textarea:focus, form input
 
 @media (max-width: 767px) {
 
-  body[data-scroll-locked] nav.fixed:not(:focus-within),
-  body[data-scroll-locked] .fixed-pagination-dots {
+  html[data-sheet-open="true"] nav.fixed:not(:focus-within),
+  html[data-sheet-open="true"] .fixed-pagination-dots {
     visibility: hidden !important;
     opacity: 0 !important;
     pointer-events: none !important;

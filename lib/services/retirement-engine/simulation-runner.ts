@@ -1138,7 +1138,7 @@ export function runRetirementSimulation(
               taxDeferred: 5,
             };
             const sortedAccs = Object.values(accountsState)
-              .filter((a) => a.balance > 0 && getAccountCategory(a.type) !== 'taxDeferred')
+              .filter((a) => a.balance > 0)
               .sort((a, b) => (categoryPriority[getAccountCategory(a.type)] || 99) - (categoryPriority[getAccountCategory(b.type)] || 99));
             for (const acc of sortedAccs) {
               if (deficit <= 0) break;
@@ -1328,10 +1328,15 @@ export function runRetirementSimulation(
             for (const tradAcc of tradAccs) {
               if (remRoom <= 0) break;
               const convAmt = Math.min(tradAcc.balance, remRoom);
-              tradAcc.balance -= convAmt;
-              rothAcc.balance += convAmt;
-              remRoom -= convAmt;
-              rothConversionAmount += convAmt;
+              if (convAmt > 0) {
+                tradAcc.balance -= convAmt;
+                rothAcc.balance += convAmt;
+                // Converted dollars add to Roth conversion basis and a 5-year seasoning vintage (IRC § 408A)
+                rothAcc.costBasis = (rothAcc.costBasis || 0) + convAmt;
+                rothConversionVintages.push({ year: simYear, amount: convAmt, remaining: convAmt });
+                remRoom -= convAmt;
+                rothConversionAmount += convAmt;
+              }
             }
           }
         }
@@ -1447,35 +1452,47 @@ export function runRetirementSimulation(
 
     taxesPaid = ficaTax + ordinaryTax + capGainsTax + stateTax + niitTax + amtTax;
 
-    // Deduct incremental taxes resulting from drawdowns and Roth conversions from cash/taxable accounts
-    // WS-02-F16: Adjust cost basis proportionally when paying incremental taxes from taxable accounts
-    const taxDelta = Math.max(0, taxesPaid - initialTaxesPaid);
+    // Deduct incremental taxes (plus any early withdrawal penalties) from liquid accounts first,
+    // falling back to retirement accounts if liquid cash/taxable accounts are exhausted.
+    // WS-02-F16: Adjust cost basis proportionally when paying incremental taxes from taxable accounts.
+    const taxDelta = Math.max(0, taxesPaid - initialTaxesPaid) + earlyPenaltyTax;
     if (taxDelta > 0) {
       let remTaxDelta = taxDelta;
-      const liquidAccs = Object.values(accountsState).filter(
-        (a) => a.balance > 0 && (a.type === 'cash' || a.type === 'taxable' || a.type === 'brokerage' || a.type === 'crypto')
-      );
-      for (const acc of liquidAccs) {
+      const taxPayPriority: Record<string, number> = {
+        cash: 1,
+        taxable: 2,
+        taxDeferred: 3,
+        taxFree: 4,
+        hsa: 5,
+      };
+      const sortedTaxAccs = Object.values(accountsState)
+        .filter((a) => a.balance > 0)
+        .sort((a, b) => (taxPayPriority[getAccountCategory(a.type)] ?? 99) - (taxPayPriority[getAccountCategory(b.type)] ?? 99));
+      for (const acc of sortedTaxAccs) {
         if (remTaxDelta <= 0) break;
         const w = Math.min(acc.balance, remTaxDelta);
         if (acc.costBasis && acc.costBasis > 0 && acc.balance > 0) {
           acc.costBasis = Math.max(0, acc.costBasis * (1 - w / acc.balance));
         }
-        acc.balance -= w;
+        acc.balance = Math.max(0, acc.balance - w);
         remTaxDelta -= w;
+      }
+      if (remTaxDelta > 0) {
+        shortfall += remTaxDelta;
       }
     }
     const totalTaxBase = grossIncome + additionalOrdinaryIncome + totalTaxableGains;
     effectiveTaxRate = totalTaxBase > 0 ? ((taxesPaid + earlyPenaltyTax) / totalTaxBase) * 100 : 0;
 
-    // 5d. Compute MAGI & Queue IRMAA Surcharges for Year Y+2
+    // 5d. Compute MAGI & Queue IRMAA Surcharges for Year Y+2 (inflation-indexed with ruleScale)
     // WS-02-F14: Check Medicare eligibility per spouse for IRMAA in payment year
     let irmaaTier = 0;
     let irmaaNotice: { tier: number; surcharge: number; magi: number; threshold: number } | undefined;
     const irmaaList = rules.irmaaThresholds || [];
     for (let idx = irmaaList.length - 1; idx >= 0; idx--) {
       const tierObj = irmaaList[idx];
-      const limit = effectiveIsMfj ? tierObj.magiJoint : tierObj.magiSingle;
+      const baseLimit = effectiveIsMfj ? tierObj.magiJoint : tierObj.magiSingle;
+      const limit = baseLimit * ruleScale;
       if (magi >= limit && limit > 0) {
         irmaaTier = idx;
         let medicareCountInPayYear = 0;
@@ -1483,7 +1500,7 @@ export function runRetirementSimulation(
         if (effectiveIsMfj && spouseAge !== undefined && (spouseAge + 2 >= 65) && (!plan.spouseLifeExpectancyAge || (spouseAge + 2) <= plan.spouseLifeExpectancyAge)) {
           medicareCountInPayYear++;
         }
-        const annualSurcharge = (tierObj.partBMonthly + tierObj.partDMonthly) * 12 * (medicareCountInPayYear > 0 ? medicareCountInPayYear : 1);
+        const annualSurcharge = (tierObj.partBMonthly + tierObj.partDMonthly) * 12 * (medicareCountInPayYear > 0 ? medicareCountInPayYear : 1) * ruleScale;
         irmaaSurchargeQueue[simYear + 2] = annualSurcharge;
         irmaaNotice = {
           tier: irmaaTier,
@@ -1524,6 +1541,7 @@ export function runRetirementSimulation(
     let taxFreeTotal = 0;
     let hsaTotal = 0;
     let cashTotal = 0;
+    let unreinvestedDividendsToCash = 0;
     let totalDivTax = 0;
     let cumulativeQualDivs = 0;
     const accountBalances: YearlyAccountBalance[] = [];
@@ -1590,15 +1608,15 @@ export function runRetirementSimulation(
           totalDivTax += divTax;
 
           if (acc.reinvestDividends) {
-            acc.balance = acc.balance * (1 + growth) + Math.max(0, divAmount - divTax);
+            acc.balance = Math.max(0, acc.balance * (1 + growth) + Math.max(0, divAmount - divTax));
             acc.costBasis = (acc.costBasis || 0) + Math.max(0, divAmount - divTax);
           } else {
-            acc.balance = acc.balance * (1 + growth);
+            acc.balance = Math.max(0, acc.balance * (1 + growth));
             const netDiv = Math.max(0, divAmount - divTax);
-            cashTotal += netDiv;
+            unreinvestedDividendsToCash += netDiv;
           }
         } else {
-          acc.balance = acc.balance * (1 + growth + divYield);
+          acc.balance = Math.max(0, acc.balance * (1 + growth + divYield));
         }
 
         const cat = getAccountCategory(acc.type);
@@ -1616,6 +1634,42 @@ export function runRetirementSimulation(
           owner: acc.owner || 'primary',
           balance: acc.balance,
           costBasis: acc.costBasis,
+        });
+      }
+    }
+
+    if (unreinvestedDividendsToCash > 0) {
+      let divCashAcc = Object.values(accountsState).find((a) => getAccountCategory(a.type) === 'cash');
+      if (!divCashAcc) {
+        const divCashId = 'unreinvested_dividends_cash';
+        accountsState[divCashId] = {
+          id: divCashId,
+          name: 'Cash (Unreinvested Dividends)',
+          type: 'cash',
+          owner: 'primary',
+          balance: 0,
+          costBasis: 0,
+          expectedGrowthRate: 2.0,
+          dividendYield: 0,
+          reinvestDividends: true,
+          qualifiedDividendRatio: 1.0,
+        };
+        divCashAcc = accountsState[divCashId];
+      }
+      divCashAcc.balance += unreinvestedDividendsToCash;
+      cashTotal += unreinvestedDividendsToCash;
+      const existingEntry = accountBalances.find((b) => b.id === divCashAcc!.id);
+      if (existingEntry) {
+        existingEntry.balance = divCashAcc.balance;
+      } else {
+        accountBalances.push({
+          id: divCashAcc.id,
+          name: divCashAcc.name,
+          type: divCashAcc.type,
+          category: 'cash',
+          owner: divCashAcc.owner || 'primary',
+          balance: divCashAcc.balance,
+          costBasis: divCashAcc.costBasis,
         });
       }
     }

@@ -13,6 +13,8 @@ export interface YearlySimulationTableProps {
   setIsYearlyTableCollapsed: (collapsed: boolean) => void;
   localRetirementAge: number;
   setSelectedYearDetail: (year: PlanChartYear) => void;
+  dollarMode?: 'real' | 'nominal';
+  onToggleDollarMode?: (mode: 'real' | 'nominal') => void;
 }
 
 export function YearlySimulationTable({
@@ -21,6 +23,8 @@ export function YearlySimulationTable({
   setIsYearlyTableCollapsed,
   localRetirementAge,
   setSelectedYearDetail,
+  dollarMode = 'real',
+  onToggleDollarMode,
 }: YearlySimulationTableProps) {
   return (
     <div className="bg-card border border-border rounded-xl shadow-sm overflow-hidden space-y-0">
@@ -34,7 +38,31 @@ export function YearlySimulationTable({
             </span>
           }
           actions={
-            <span className="text-xs text-muted-foreground font-mono">{chartData.length} years</span>
+            <div className="flex items-center gap-2">
+              {onToggleDollarMode && (
+                <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5 text-micro font-bold">
+                  <button
+                    type="button"
+                    onClick={() => onToggleDollarMode('real')}
+                    className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                      dollarMode === 'real' ? 'bg-card text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    Real
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleDollarMode('nominal')}
+                    className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                      dollarMode === 'nominal' ? 'bg-card text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    Nominal
+                  </button>
+                </div>
+              )}
+              <span className="text-xs text-muted-foreground font-mono">{chartData.length} years</span>
+            </div>
           }
         />
 
@@ -78,7 +106,9 @@ export function YearlySimulationTable({
                   <th className="p-2.5 sticky left-0 bg-card z-30 shadow-xs border-r border-border/50">Year</th>
                   <th className="p-2.5 sticky left-14 bg-card z-30 shadow-xs border-r border-border/50">Age</th>
                   <th className="p-2.5">Portfolio Balance</th>
-                  <th className="p-2.5">Gross Income</th>
+                  <th className="p-2.5">
+                    Gross Income ({dollarMode === 'real' ? 'Real' : 'Nominal'})
+                  </th>
                   <th className="p-2.5">Expenses</th>
                   <th className="p-2.5" title="Total Taxes Paid (FICA, Ordinary, Cap Gains, NIIT, State, Penalties)">Taxes Paid</th>
                   <th className="p-2.5" title="IRS Early Withdrawal Penalties">Penalty</th>
@@ -106,7 +136,21 @@ export function YearlySimulationTable({
                       <td className="p-2.5 font-medium sticky left-0 bg-card group-hover:bg-accent/40 z-10 border-r border-border/50">{y.year}</td>
                       <td className="p-2.5 sticky left-14 bg-card group-hover:bg-accent/40 z-10 border-r border-border/50">{y.age}</td>
                       <td className="p-2.5 font-bold text-foreground">{formatCurrency(y.netWorth)}</td>
-                      <td className="p-2.5 text-emerald-500">{formatCurrency(y.income)}</td>
+                      <td
+                        className="p-2.5 text-emerald-500"
+                        title={
+                          dollarMode === 'real' && typeof y.nominalIncome === 'number' && Math.abs(y.nominalIncome - y.income) >= 100
+                            ? `Nominal: ${formatCurrency(y.nominalIncome)}`
+                            : undefined
+                        }
+                      >
+                        <span>{formatCurrency(y.income)}</span>
+                        {dollarMode === 'real' && typeof y.nominalIncome === 'number' && Math.abs(y.nominalIncome - y.income) >= 100 && (
+                          <span className="block text-micro text-muted-foreground">
+                            Nom: {formatCurrency(y.nominalIncome)}
+                          </span>
+                        )}
+                      </td>
                       <td className="p-2.5 text-rose-500">{formatCurrency(y.expenses)}</td>
                       <td className="p-2.5 text-rose-400 font-bold">{formatCurrency(y.taxesPaid)}</td>
                       <td className="p-2.5" title={y.earlyWithdrawalWarnings?.join('\n') || ''}>

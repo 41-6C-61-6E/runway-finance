@@ -1,5 +1,16 @@
-import { EnginePlan, EngineAccount, runRetirementSimulation } from './retirement-engine';
+import { EnginePlan, EngineAccount, getAccountCategory, runRetirementSimulation } from './retirement-engine';
 import { HISTORICAL_RETURNS_DATA } from '@/lib/constants/retirement-defaults';
+
+/** Deterministic Mulberry32 PRNG for reproducible Monte Carlo runs in UI/tests. */
+export function createSeededRandom(seed: number = 42): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 export interface MonteCarloOptions {
   model: 'historical_bootstrap' | 'historical_sequence' | 'normal_distribution' | 'constant';
@@ -10,6 +21,7 @@ export interface MonteCarloOptions {
   adjustForInflation: boolean; // true = Real Today's Dollars, false = Nominal
   fixedInflationRate?: number; // e.g. 3.0 for 3%
   randomFn?: () => number; // Optional deterministic RNG for testing
+  seed?: number; // Optional seed when randomFn is omitted
   dividendYield?: number; // Optional custom dividend yield
   startYear?: number; // Optional starting year for historical_sequence
 }
@@ -56,7 +68,7 @@ export function runMonteCarloSimulation(
   const bondRatio = 1 - equityRatio;
   const adjustForInflation = options.adjustForInflation ?? true;
   const inflationRate = ((options.fixedInflationRate ?? basePlan.settings?.fixedInflationRate ?? 3.0)) / 100;
-  const rng = options.randomFn ?? Math.random;
+  const rng = options.randomFn ?? (options.seed !== undefined ? createSeededRandom(options.seed) : Math.random);
 
   const trials: MonteCarloTrialResult[] = [];
   const currentYear = new Date().getFullYear();
@@ -88,10 +100,10 @@ export function runMonteCarloSimulation(
         const u2 = rng() || 0.0001;
         const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
         const randomReturn = meanReturn + stdDev * z;
-        const boundedReturn = Math.max(-0.35, Math.min(0.45, randomReturn));
-        
-        // 1.5% dividend yield, price growth = boundedReturn - 1.5% (Total Return = boundedReturn)
-        const divYield = Math.min(options.dividendYield ?? 0.015, Math.max(0, boundedReturn));
+        const boundedReturn = Math.max(-0.45, Math.min(0.45, randomReturn));
+
+        // Total Return = priceGrowth + divYield === boundedReturn symmetrically
+        const divYield = options.dividendYield ?? 0.015;
         const priceGrowth = boundedReturn - divYield;
         yearlyMarketData.push({ growth: priceGrowth, dividend: divYield });
         yearlyInflationData.push(inflationRate);
@@ -99,13 +111,13 @@ export function runMonteCarloSimulation(
         const histIndex = (histSequenceStartIdx + y) % HISTORICAL_RETURNS_DATA.length;
         const histData = HISTORICAL_RETURNS_DATA[histIndex];
 
-        // Stock Total Return = histData.stocksGrowth (price) + histData.stocksYield (dividend)
-        // WS-02-F01: stocksGrowth is already price appreciation, do not subtract stocksYield
-        const stockPriceGrowth = histData.stocksGrowth;
+        // HISTORICAL_RETURNS_DATA stores nominal TOTAL returns (stocksGrowth, bondsGrowth)
+        // inclusive of dividends/coupons; subtract yield so growth + divYield equals total return.
         const stockDivYield = histData.stocksYield;
+        const stockPriceGrowth = histData.stocksGrowth - stockDivYield;
 
-        const bondPriceGrowth = histData.bondsGrowth;
         const bondYield = histData.bondsYield;
+        const bondPriceGrowth = histData.bondsGrowth - bondYield;
 
         const blendedPriceGrowth = equityRatio * stockPriceGrowth + bondRatio * bondPriceGrowth;
         const blendedDivYield = equityRatio * stockDivYield + bondRatio * bondYield;
@@ -116,13 +128,13 @@ export function runMonteCarloSimulation(
         const randomIndex = Math.floor(rng() * HISTORICAL_RETURNS_DATA.length);
         const histData = HISTORICAL_RETURNS_DATA[randomIndex];
 
-        // Stock Total Return = histData.stocksGrowth (price) + histData.stocksYield (dividend)
-        // WS-02-F01: stocksGrowth is already price appreciation, do not subtract stocksYield
-        const stockPriceGrowth = histData.stocksGrowth;
+        // HISTORICAL_RETURNS_DATA stores nominal TOTAL returns (stocksGrowth, bondsGrowth)
+        // inclusive of dividends/coupons; subtract yield so growth + divYield equals total return.
         const stockDivYield = histData.stocksYield;
+        const stockPriceGrowth = histData.stocksGrowth - stockDivYield;
 
-        const bondPriceGrowth = histData.bondsGrowth;
         const bondYield = histData.bondsYield;
+        const bondPriceGrowth = histData.bondsGrowth - bondYield;
 
         const blendedPriceGrowth = equityRatio * stockPriceGrowth + bondRatio * bondPriceGrowth;
         const blendedDivYield = equityRatio * stockDivYield + bondRatio * bondYield;
@@ -140,8 +152,7 @@ export function runMonteCarloSimulation(
     };
 
     const yearGrowthFn = (yearOffset: number, acc: EngineAccount) => {
-      const isMarketAsset = acc.type === 'taxable' || acc.type === 'crypto' || acc.type.includes('ira') || acc.type.includes('401k') || acc.type === 'hsa';
-      if (isMarketAsset) {
+      if (getAccountCategory(acc.type) !== 'cash') {
         const m = yearlyMarketData[yearOffset % yearlyMarketData.length] || { growth: 0.05, dividend: 0.02 };
         return { growth: m.growth, dividend: m.dividend };
       }

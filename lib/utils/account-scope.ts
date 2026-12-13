@@ -196,7 +196,7 @@ export function isFireEligibleAccount(acc: any): boolean {
   const rawName = (acc.name || '').toLowerCase();
 
   // Excluded from FIRE engine: checking accounts, credit cards / credit accounts, real estate / properties, mortgages, and loans/liabilities
-  const excludedKeywords = [
+  const excludedTypeKeywords = [
     'checking',
     'credit',
     'real_estate',
@@ -213,26 +213,30 @@ export function isFireEligibleAccount(acc: any): boolean {
     'auto_loan',
     'student_loan',
     'personal_loan',
+    'studentloan',
+    'autoloan',
+    'otherloan',
+    'heloc',
     'liability',
     'hsachecking',
     'vehicle',
     'valuable',
+    'paystub',
   ];
 
   if (
-    excludedKeywords.some(
+    excludedTypeKeywords.some(
       (kw) =>
         rawType.includes(kw) ||
         rawSubtype.includes(kw) ||
-        rawCategory.includes(kw) ||
-        rawName.includes(kw)
+        rawCategory.includes(kw)
     )
   ) {
     return false;
   }
 
-  // Valid investable asset/savings holdings for FIRE retirement engine
-  const validKeywords = [
+  // Specific investable asset/savings keywords (explicit types/subtypes/categories)
+  const explicitInvestableKeywords = [
     'cash',
     'savings',
     'cd',
@@ -249,19 +253,51 @@ export function isFireEligibleAccount(acc: any): boolean {
     'simple',
     'retirement',
     'hsa',
+    'health',
     'crypto',
+    'metals',
     '529',
     'pension',
     'stock_option',
-    'asset',
+    'equity',
+    'stock',
+    'rsu',
+    'espp',
   ];
 
-  return validKeywords.some(
-    (kw) =>
-      rawType.includes(kw) ||
-      rawSubtype.includes(kw) ||
-      rawCategory.includes(kw)
-  );
+  if (
+    explicitInvestableKeywords.some(
+      (kw) =>
+        rawType.includes(kw) ||
+        rawSubtype.includes(kw) ||
+        rawCategory.includes(kw)
+    )
+  ) {
+    return true;
+  }
+
+  // Generic 'asset' type (e.g. otherAsset) — exclude narrow non-investable name phrases
+  const matchesGenericAsset =
+    rawType.includes('asset') ||
+    rawSubtype.includes('asset') ||
+    rawCategory.includes('asset');
+
+  if (!matchesGenericAsset) {
+    return false;
+  }
+
+  const excludedGenericAssetNamePhrases = [
+    'checking',
+    'credit card',
+    'mortgage',
+    'auto loan',
+    'student loan',
+    'personal loan',
+    'heloc',
+    'vehicle',
+  ];
+
+  return !excludedGenericAssetNamePhrases.some((phrase) => rawName.includes(phrase));
 }
 
 export interface NetWorthAccountInput {

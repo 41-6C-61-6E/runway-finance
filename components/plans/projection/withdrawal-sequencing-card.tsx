@@ -65,7 +65,7 @@ export function WithdrawalSequencingCard({
           onToggle={setIsCashFlowCollapsed}
           icon={Layers}
           title="Withdrawal Sequencing"
-          description="Visualizes salary, pension, Social Security, and portfolio drawdown sequence against expenses"
+          description={`Visualizes salary, pension, Social Security, and portfolio drawdown sequence against expenses • ${dollarMode === 'real' ? "Today's Dollars (Real)" : 'Future Dollars (Nominal)'}`}
           actions={
             <div className="flex items-center gap-2">
               {(() => {
@@ -156,12 +156,12 @@ export function WithdrawalSequencingCard({
               <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" strokeOpacity={0.3} vertical={false} />
               <XAxis dataKey="age" stroke="currentColor" className="text-xs text-muted-foreground" tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} />
               <YAxis stroke="currentColor" className="text-xs text-muted-foreground" tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} tickFormatter={(val) => formatCompactCurrency(val)} />
-              <Tooltip content={<DrawdownTooltip />} wrapperStyle={{ zIndex: 100, opacity: 1 }} />
+              <Tooltip content={<DrawdownTooltip dollarMode={dollarMode} />} wrapperStyle={{ zIndex: 100, opacity: 1 }} />
               <Legend content={<GroupedLegend />} />
 
-              {/* Shortfall zone shading: solid transparent red area where expenses exceed earned income */}
+              {/* Shortfall zone shading: solid transparent red area where retirement expenses exceed earned income */}
               {chartData
-                .filter((d: PlanChartYear) => d.expenses != null && d.expenses > ((d.salaryIncome || 0) + (d.ssIncome || 0) + (d.pensionIncome || 0) + (d.otherIncome || 0)))
+                .filter((d: PlanChartYear) => d.isRetired && d.retirementExpenses != null && d.retirementExpenses > ((d.salaryIncome || 0) + (d.ssIncome || 0) + (d.pensionIncome || 0) + (d.otherIncome || 0)))
                 .map((d: PlanChartYear) => {
                   const incomeTotal = (d.salaryIncome || 0) + (d.ssIncome || 0) + (d.pensionIncome || 0) + (d.otherIncome || 0);
                   return (
@@ -170,7 +170,7 @@ export function WithdrawalSequencingCard({
                       x1={d.age}
                       x2={d.age}
                       y1={incomeTotal}
-                      y2={d.expenses}
+                      y2={d.retirementExpenses}
                       fill="rgba(244, 63, 94, 0.20)"
                       stroke="none"
                     />
@@ -189,7 +189,7 @@ export function WithdrawalSequencingCard({
               <Bar dataKey="hsaDrawdown" name="HSA Drawdown" stackId="sources" fill="#14b8a6" />
 
               {chartData.some((d: PlanChartYear) => d.isRetired) && (
-                <Line type="monotone" dataKey="expenses" name="Annual Expenses" stroke="#f43f5e" strokeWidth={2} strokeDasharray="4 4" dot={false} />
+                <Line type="monotone" dataKey="retirementExpenses" name="Annual Expenses" stroke="#f43f5e" strokeWidth={2} strokeDasharray="4 4" dot={false} />
               )}
             </ComposedChart>
           </ResponsiveContainer>

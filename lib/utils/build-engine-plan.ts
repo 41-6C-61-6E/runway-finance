@@ -1,4 +1,4 @@
-import { EnginePlan } from '@/lib/services/retirement-engine';
+import { EnginePlan, getAccountCategory } from '@/lib/services/retirement-engine';
 import { DEFAULT_2026_RULES } from '@/lib/constants/retirement-defaults';
 import { isFireEligibleAccount } from '@/lib/utils/account-scope';
 
@@ -72,6 +72,9 @@ export function buildEnginePlan(plan: any, options: BuildEnginePlanOptions = {})
     accounts: activeAccounts.map((a: any) => {
       const parsedGrowth = parseFloat(a.expectedGrowthRate);
       const parsedYield = parseFloat(a.dividendYield);
+      const effectiveGrowth = Number.isFinite(parsedGrowth) ? parsedGrowth : 6.0;
+      const effectiveYield = Number.isFinite(parsedYield) ? parsedYield : 2.0;
+      const isCash = getAccountCategory(a.type) === 'cash';
       return {
         id: a.id,
         name: a.name,
@@ -79,8 +82,11 @@ export function buildEnginePlan(plan: any, options: BuildEnginePlanOptions = {})
         owner: a.owner || 'primary',
         balance: parseFloat(a.balance) || 0,
         costBasis: parseFloat(a.costBasis) || 0,
-        expectedGrowthRate: options.expectedGrowthRate ?? (Number.isFinite(parsedGrowth) ? parsedGrowth : 6.0),
-        dividendYield: Number.isFinite(parsedYield) ? parsedYield : 2.0,
+        // Preserve cash returns when overriding market return; treat slider total return cleanly without double-counting dividendYield
+        expectedGrowthRate: isCash
+          ? effectiveGrowth
+          : (options.expectedGrowthRate !== undefined ? options.expectedGrowthRate - effectiveYield : effectiveGrowth),
+        dividendYield: effectiveYield,
         reinvestDividends: a.reinvestDividends !== false,
         qualifiedDividendRatio: parseFloat(a.qualifiedDividendRatio) || 1.0,
         rothPercentage: a.rothPercentage,

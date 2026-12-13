@@ -109,15 +109,36 @@ export function MobileNav() {
     if (typeof window === 'undefined') return undefined;
 
     const vv = window.visualViewport;
-    let baselineHeight = Math.max(window.innerHeight, vv?.height ?? 0);
+    const getEffectiveVvHeight = () => {
+      if (!vv) return window.innerHeight;
+      const scale = vv.scale > 0 ? vv.scale : 1;
+      return vv.height * scale;
+    };
+    const hasOpenModalDialog = () =>
+      Boolean(
+        document.querySelector(
+          '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="dialog"]:not([data-state])',
+        ),
+      );
+
+    let baselineHeight = Math.max(window.innerHeight, getEffectiveVvHeight());
     let lastInnerWidth = window.innerWidth;
     let wasKeyboardOpen = false;
     let wasScrollLocked = document.body.hasAttribute('data-scroll-locked');
+    let wasSheetHidden = document.documentElement.dataset.sheetOpen === 'true';
     let userTouched = false;
     let settleRafId: number | null = null;
     let nudgeRestoreRafId: number | null = null;
+    let keyboardWatchdogTimer: number | null = null;
     let settleTimers: number[] = [];
     let focusOutTimers: number[] = [];
+
+    const clearWatchdogTimer = () => {
+      if (keyboardWatchdogTimer !== null) {
+        window.clearTimeout(keyboardWatchdogTimer);
+        keyboardWatchdogTimer = null;
+      }
+    };
 
     const clearSettleTimers = () => {
       if (settleRafId !== null) {
@@ -153,14 +174,17 @@ export function MobileNav() {
     const repinFixedNav = (allowScrollNudge: boolean) => {
       if (window.innerWidth >= MD_BREAKPOINT_PX) return;
       if (document.documentElement.dataset.keyboardOpen === 'true') return;
-      if (document.body.hasAttribute('data-scroll-locked')) return;
+      if (document.documentElement.dataset.sheetOpen === 'true') return;
 
       const nav = navRef.current;
       if (nav) {
         // Synchronously detach and reattach the fixed compositor layer in WebKit
-        nav.style.position = 'absolute';
-        void nav.offsetHeight;
-        nav.style.position = '';
+        try {
+          nav.style.position = 'absolute';
+          void nav.offsetHeight;
+        } finally {
+          nav.style.position = '';
+        }
       }
 
       const hasVvOffset = Boolean(vv && vv.offsetTop > 0);
@@ -186,6 +210,7 @@ export function MobileNav() {
 
     const updateKeyboardState = () => {
       if (window.innerWidth >= MD_BREAKPOINT_PX) {
+        clearWatchdogTimer();
         if (wasKeyboardOpen) {
           wasKeyboardOpen = false;
           delete document.documentElement.dataset.keyboardOpen;
@@ -193,7 +218,7 @@ export function MobileNav() {
         return;
       }
 
-      const currentVvHeight = vv?.height ?? window.innerHeight;
+      const currentVvHeight = getEffectiveVvHeight();
       if (window.innerWidth !== lastInnerWidth) {
         lastInnerWidth = window.innerWidth;
         baselineHeight = Math.max(window.innerHeight, currentVvHeight);
@@ -204,16 +229,53 @@ export function MobileNav() {
       const layoutGap = Math.max(0, window.innerHeight - currentVvHeight);
       const shrinkGap = Math.max(0, baselineHeight - currentVvHeight);
       const editableFocused = isEditableFocused();
-      const isOpenNow = wasKeyboardOpen
-        ? layoutGap > 30 || (editableFocused && shrinkGap > 30)
-        : layoutGap > 100 || (editableFocused && shrinkGap > 100);
+      const isOpenNow = editableFocused
+        ? (wasKeyboardOpen
+            ? layoutGap > 50 || shrinkGap > 50
+            : layoutGap > 100 || shrinkGap > 100)
+        : layoutGap > 150;
 
       if (isOpenNow) {
         document.documentElement.dataset.keyboardOpen = 'true';
         wasKeyboardOpen = true;
+        if (editableFocused) {
+          clearWatchdogTimer();
+        } else if (keyboardWatchdogTimer === null) {
+          keyboardWatchdogTimer = window.setTimeout(() => {
+            keyboardWatchdogTimer = null;
+            if (!isEditableFocused()) {
+              wasKeyboardOpen = false;
+              delete document.documentElement.dataset.keyboardOpen;
+              scheduleFixedNavSettle(true);
+            }
+          }, 600);
+        }
       } else if (wasKeyboardOpen) {
+        clearWatchdogTimer();
         wasKeyboardOpen = false;
         delete document.documentElement.dataset.keyboardOpen;
+        scheduleFixedNavSettle(true);
+      }
+    };
+
+    const syncSheetOpenState = () => {
+      const isScrollLocked = document.body.hasAttribute('data-scroll-locked');
+      const shouldHideForSheet =
+        window.innerWidth < MD_BREAKPOINT_PX && isScrollLocked && hasOpenModalDialog();
+
+      if (shouldHideForSheet) {
+        document.documentElement.dataset.sheetOpen = 'true';
+      } else {
+        delete document.documentElement.dataset.sheetOpen;
+      }
+
+      const sheetDismissed = wasSheetHidden && !shouldHideForSheet;
+      const scrollLockReleased = wasScrollLocked && !isScrollLocked;
+      wasSheetHidden = shouldHideForSheet;
+      wasScrollLocked = isScrollLocked;
+
+      if (sheetDismissed || scrollLockReleased) {
+        updateKeyboardState();
         scheduleFixedNavSettle(true);
       }
     };
@@ -252,7 +314,7 @@ export function MobileNav() {
           updateKeyboardState();
           if (
             document.documentElement.dataset.keyboardOpen !== 'true' &&
-            !document.body.hasAttribute('data-scroll-locked')
+            document.documentElement.dataset.sheetOpen !== 'true'
           ) {
             repinFixedNav(Boolean(vv && vv.offsetTop > 0));
           }
@@ -264,26 +326,58 @@ export function MobileNav() {
       userTouched = true;
     };
 
+    const handleTouchEnd = () => {
+      if (window.innerWidth >= MD_BREAKPOINT_PX) return;
+      if (!isEditableFocused() && document.documentElement.dataset.keyboardOpen === 'true') {
+        clearFocusOutTimers();
+        focusOutTimers = [250, 550].map((delay) =>
+          window.setTimeout(() => {
+            updateKeyboardState();
+            if (!isEditableFocused() && document.documentElement.dataset.keyboardOpen === 'true') {
+              wasKeyboardOpen = false;
+              delete document.documentElement.dataset.keyboardOpen;
+              scheduleFixedNavSettle(true);
+            }
+          }, delay),
+        );
+      }
+    };
+
+    const handleRecovery = () => {
+      if (document.hidden) return;
+      syncSheetOpenState();
+      updateKeyboardState();
+      if (!isEditableFocused() && document.documentElement.dataset.keyboardOpen === 'true') {
+        wasKeyboardOpen = false;
+        delete document.documentElement.dataset.keyboardOpen;
+      }
+      repinFixedNav(false);
+    };
+
     const scrollLockObserver = new MutationObserver(() => {
-      const isScrollLocked = document.body.hasAttribute('data-scroll-locked');
-      if (wasScrollLocked && !isScrollLocked) {
-        wasScrollLocked = false;
-        scheduleFixedNavSettle(true);
-      } else {
-        wasScrollLocked = isScrollLocked;
+      syncSheetOpenState();
+      if (wasKeyboardOpen && !isEditableFocused()) {
+        updateKeyboardState();
       }
     });
 
     scrollLockObserver.observe(document.body, {
       attributes: true,
       attributeFilter: ['data-scroll-locked'],
+      childList: true,
     });
 
+    syncSheetOpenState();
     updateKeyboardState();
     vv?.addEventListener('resize', updateKeyboardState);
     vv?.addEventListener('scroll', updateKeyboardState);
     window.addEventListener('resize', updateKeyboardState);
+    window.addEventListener('resize', syncSheetOpenState);
     window.addEventListener('touchstart', handleTouchStart, { passive: true });
+    window.addEventListener('touchend', handleTouchEnd, { passive: true });
+    window.addEventListener('pageshow', handleRecovery);
+    document.addEventListener('visibilitychange', handleRecovery);
+    document.addEventListener('focusin', updateKeyboardState);
     document.addEventListener('focusout', handleFocusOut);
 
     return () => {
@@ -291,11 +385,18 @@ export function MobileNav() {
       vv?.removeEventListener('resize', updateKeyboardState);
       vv?.removeEventListener('scroll', updateKeyboardState);
       window.removeEventListener('resize', updateKeyboardState);
+      window.removeEventListener('resize', syncSheetOpenState);
       window.removeEventListener('touchstart', handleTouchStart);
+      window.removeEventListener('touchend', handleTouchEnd);
+      window.removeEventListener('pageshow', handleRecovery);
+      document.removeEventListener('visibilitychange', handleRecovery);
+      document.removeEventListener('focusin', updateKeyboardState);
       document.removeEventListener('focusout', handleFocusOut);
       clearFocusOutTimers();
       clearSettleTimers();
+      clearWatchdogTimer();
       delete document.documentElement.dataset.keyboardOpen;
+      delete document.documentElement.dataset.sheetOpen;
     };
   }, []);
 
@@ -400,6 +501,36 @@ export function MobileNav() {
 
   useEffect(() => {
     setPendingHref(null);
+    if (typeof window === 'undefined' || window.innerWidth >= MD_BREAKPOINT_PX) return;
+
+    const el = document.activeElement;
+    const editableFocused =
+      el instanceof HTMLInputElement ||
+      el instanceof HTMLTextAreaElement ||
+      (el instanceof HTMLElement && el.isContentEditable);
+
+    if (!editableFocused) {
+      delete document.documentElement.dataset.keyboardOpen;
+    }
+
+    const hasOpenDialog = Boolean(
+      document.querySelector(
+        '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="dialog"]:not([data-state])',
+      ),
+    );
+    if (!hasOpenDialog) {
+      delete document.documentElement.dataset.sheetOpen;
+    }
+
+    const nav = navRef.current;
+    if (nav) {
+      try {
+        nav.style.position = 'absolute';
+        void nav.offsetHeight;
+      } finally {
+        nav.style.position = '';
+      }
+    }
   }, [pathname]);
 
   useEffect(() => {

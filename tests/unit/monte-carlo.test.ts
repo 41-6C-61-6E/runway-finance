@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { runMonteCarloSimulation } from '@/lib/services/monte-carlo';
+import { runMonteCarloSimulation, createSeededRandom } from '@/lib/services/monte-carlo';
 import { EnginePlan, runRetirementSimulation } from '@/lib/services/retirement-engine';
 import { DEFAULT_2026_RULES } from '@/lib/constants/retirement-defaults';
 
@@ -146,8 +146,9 @@ describe('Monte Carlo Simulation Engine', () => {
     expect(res1.averageLegacy).toBe(res2.averageLegacy);
   });
 
-  it('[WS-02-F01] calculates total return in historical sequence without subtracting dividend yield', () => {
-    // 1928 S&P 500: stocksGrowth = 0.3788, stocksYield = 0.0405. Total Return = 41.93%.
+  it('[WS-02-F01] applies historical total return without double-counting dividend yield', () => {
+    // 1928 S&P 500: stocksGrowth = 0.3788 (37.88% TOTAL return including 4.05% dividend yield).
+    // Ending balance on $100k should be $137,880, NOT $141,930.
     const singleYearPlan: EnginePlan = {
       ...mockPlan,
       primaryBirthYear: 1966, // age 60 in 2026
@@ -176,17 +177,24 @@ describe('Monte Carlo Simulation Engine', () => {
       },
     };
 
-    const res = runMonteCarloSimulation(singleYearPlan, {
+    const res1928 = runMonteCarloSimulation(singleYearPlan, {
       numberOfTrials: 1,
       model: 'historical_sequence',
       startYear: 1928,
-      equityAllocation: 100, // 100% stocks
+      equityAllocation: 100,
       adjustForInflation: false,
     });
+    expect(res1928.medianLegacy).toBeCloseTo(137880, -1);
 
-    // Starting with $100k, at 41.93% total return (37.88% price + 4.05% dividend), ending balance should be $141,930
-    const endingBalance = res.medianLegacy;
-    expect(endingBalance).toBeCloseTo(141930, -1);
+    // 2008 S&P 500 total return is -37.00% -> $100k becomes $63,000
+    const res2008 = runMonteCarloSimulation(singleYearPlan, {
+      numberOfTrials: 1,
+      model: 'historical_sequence',
+      startYear: 2008,
+      equityAllocation: 100,
+      adjustForInflation: false,
+    });
+    expect(res2008.medianLegacy).toBeCloseTo(63000, -1);
   });
 
   it('[WS-02-F17] applies actual historical inflation rates during historical sequence simulation', () => {
@@ -285,5 +293,160 @@ describe('Monte Carlo Simulation Engine', () => {
     // Both should grow $100k at 7% price growth + 2% dividend = 9% total return ($109,000)
     expect(detOutput.endingNetWorth).toBeCloseTo(109000, 0);
     expect(mcOutput.medianLegacy).toBeCloseTo(109000, 0);
+  });
+
+  it('keeps long-horizon Monte Carlo projections within realistic bounds (no multi-billion explosion)', () => {
+    const currentYear = new Date().getFullYear();
+    const realisticPlan: EnginePlan = {
+      ...mockPlan,
+      primaryBirthYear: currentYear - 35,
+      retirementAge: 55,
+      lifeExpectancyAge: 100,
+      primarySalary: 190000,
+      accounts: [
+        {
+          id: 'acc_brok',
+          name: 'Taxable Brokerage',
+          type: 'brokerage',
+          owner: 'primary',
+          balance: 200000,
+          costBasis: 160000,
+          expectedGrowthRate: 5.5,
+          dividendYield: 1.5,
+          reinvestDividends: true,
+          qualifiedDividendRatio: 1.0,
+          isSurplusDestination: true,
+        },
+        {
+          id: 'acc_401k',
+          name: 'Traditional 401k',
+          type: 'traditional_401k',
+          owner: 'primary',
+          balance: 300000,
+          costBasis: 300000,
+          expectedGrowthRate: 5.5,
+          dividendYield: 1.5,
+          reinvestDividends: true,
+          qualifiedDividendRatio: 1.0,
+          contributionMode: 'maximize',
+        },
+      ],
+      events: [
+        {
+          id: 'ev_exp',
+          name: 'Living Expenses',
+          category: 'expense',
+          type: 'living_expense',
+          owner: 'primary',
+          amount: 70000,
+          frequency: 'yearly',
+          growthRate: 0,
+          adjustForInflation: true,
+          startTriggerType: 'now',
+          endTriggerType: 'end_of_plan',
+        },
+      ],
+      flows: [],
+    };
+
+    const res = runMonteCarloSimulation(realisticPlan, {
+      numberOfTrials: 250,
+      model: 'historical_bootstrap',
+      equityAllocation: 80,
+      adjustForInflation: true,
+      seed: 42,
+    });
+
+    const p50End = res.percentiles.p50[res.percentiles.p50.length - 1];
+    const p90End = res.percentiles.p90[res.percentiles.p90.length - 1];
+    expect(p50End).toBeGreaterThan(0);
+    expect(p50End).toBeLessThan(20_000_000);
+    expect(p90End).toBeLessThan(100_000_000);
+  });
+
+  it('produces reproducible output with createSeededRandom and differentiates distinct seeds', () => {
+    const rA1 = runMonteCarloSimulation(mockPlan, {
+      numberOfTrials: 30,
+      model: 'historical_bootstrap',
+      randomFn: createSeededRandom(42),
+    });
+    const rA2 = runMonteCarloSimulation(mockPlan, {
+      numberOfTrials: 30,
+      model: 'historical_bootstrap',
+      seed: 42,
+    });
+    const rB = runMonteCarloSimulation(mockPlan, {
+      numberOfTrials: 30,
+      model: 'historical_bootstrap',
+      seed: 99,
+    });
+
+    expect(rA1.medianLegacy).toBe(rA2.medianLegacy);
+    expect(rA1.averageLegacy).toBe(rA2.averageLegacy);
+    expect(rA1.averageLegacy).not.toBe(rB.averageLegacy);
+  });
+
+  it('applies market returns to brokerage/403b/stock_option while keeping fixed yield on cash', () => {
+    const currentYear = new Date().getFullYear();
+    const multiAccPlan: EnginePlan = {
+      ...mockPlan,
+      primaryBirthYear: currentYear - 60,
+      retirementAge: 60,
+      lifeExpectancyAge: 61,
+      primarySalary: 0,
+      events: [],
+      flows: [],
+      accounts: [
+        {
+          id: 'acc_cash',
+          name: 'Savings Cash',
+          type: 'cash',
+          owner: 'primary',
+          balance: 100000,
+          costBasis: 100000,
+          expectedGrowthRate: 2.0,
+          dividendYield: 0.0,
+          reinvestDividends: true,
+        },
+        {
+          id: 'acc_403b',
+          name: '403b',
+          type: '403b',
+          owner: 'primary',
+          balance: 100000,
+          costBasis: 100000,
+          expectedGrowthRate: 5.5,
+          dividendYield: 1.5,
+          reinvestDividends: true,
+        },
+        {
+          id: 'acc_stock_opt',
+          name: 'Company Equity',
+          type: 'stock_option',
+          owner: 'primary',
+          balance: 100000,
+          costBasis: 100000,
+          expectedGrowthRate: 5.5,
+          dividendYield: 1.5,
+          reinvestDividends: true,
+        },
+      ],
+      settings: {
+        ...mockPlan.settings!,
+        fixedInflationRate: 0.0,
+      },
+    };
+
+    const res = runMonteCarloSimulation(multiAccPlan, {
+      numberOfTrials: 1,
+      model: 'historical_sequence',
+      startYear: 2008, // -37.00% S&P total return
+      equityAllocation: 100,
+      adjustForInflation: false,
+    });
+
+    // Cash = 102,000; 403b = 63,000; stock_option = 63,000 => Total ~ 228,000 (minus minor dividend tax on stock_option)
+    expect(res.medianLegacy).toBeGreaterThan(220000);
+    expect(res.medianLegacy).toBeLessThan(235000);
   });
 });

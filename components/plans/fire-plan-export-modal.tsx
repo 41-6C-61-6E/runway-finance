@@ -10,8 +10,9 @@ import {
 } from '@/components/ui/dialog';
 import { formatCurrency, formatDate, formatPlainPercent } from '@/lib/utils/format';
 import { buildEnginePlan } from '@/lib/utils/build-engine-plan';
-import { runRetirementSimulation } from '@/lib/services/retirement-engine';
+import { getAccountCategory, runRetirementSimulation } from '@/lib/services/retirement-engine';
 import { runMonteCarloSimulation } from '@/lib/services/monte-carlo';
+import { isFireEligibleAccount } from '@/lib/utils/account-scope';
 import {
   Flame,
   Printer,
@@ -72,7 +73,7 @@ export function FirePlanExportModal({
   const mcResults = useMemo(() => {
     if (!enginePlan) return null;
     try {
-      return runMonteCarloSimulation(enginePlan, { numberOfTrials: 250 });
+      return runMonteCarloSimulation(enginePlan, { numberOfTrials: 250, seed: 42 });
     } catch {
       return null;
     }
@@ -86,12 +87,46 @@ export function FirePlanExportModal({
   const retirementYear = currentYear + yearsToRetire;
 
   const initialNetWorth = simResults?.yearlyResults?.[0]?.netWorth ?? 0;
-  const retirementExpenses = Number(plan?.annualRetirementExpenses) || 80000;
-  const swr = Number(plan?.safeWithdrawalRate) || 4.0;
-  const targetFireNumber = swr > 0 ? (retirementExpenses / (swr / 100)) : 0;
+  const retirementExpenses = useMemo(() => {
+    const evts = Array.isArray(plan?.events) ? plan.events : [];
+    const expEvts = evts.filter((e: any) => e.category === 'expense');
+    if (expEvts.length > 0) {
+      return expEvts.reduce(
+        (sum: number, e: any) => sum + (parseFloat(e.amount) || 0) * (e.frequency === 'monthly' ? 12 : 1),
+        0
+      );
+    }
+    return Number(plan?.annualRetirementExpenses) || 80000;
+  }, [plan?.events, plan?.annualRetirementExpenses]);
+  const fiMult = Number(plan?.fiTargetMultiplier) || 25;
+  const swr = 100 / fiMult;
+  const targetFireNumber = retirementExpenses * fiMult;
   const projectedAtRetirement = simResults?.yearlyResults?.find((y) => y.primaryAge === retirementAge)?.netWorth ?? 0;
-  const crossoverAge = simResults?.yearlyResults?.find((y) => y.netWorth >= targetFireNumber)?.primaryAge ?? null;
+  const infRateDecimal = (Number(plan?.settings?.fixedInflationRate ?? plan?.fixedInflationRate ?? 3.0) || 0) / 100;
+  const crossoverAge = simResults?.yearlyResults?.find((y, idx) => {
+    const realNw = (y.netWorth || 0) / Math.pow(1 + infRateDecimal, idx);
+    return realNw >= targetFireNumber;
+  })?.primaryAge ?? null;
   const mcSuccessRate = mcResults ? Math.round(mcResults.successRate) : null;
+
+  const assumedInflation = Number(plan?.settings?.fixedInflationRate ?? plan?.fixedInflationRate ?? 3.0);
+  const effectiveWithdrawalMethod = plan?.settings?.withdrawalMethod || plan?.withdrawalMethod;
+  const effectiveRothEnabled = Boolean(plan?.settings?.enableRothConversions ?? plan?.enableRothConversions);
+  const effectiveRothCeiling = plan?.settings?.rothConversionTargetCeiling || plan?.rothConversionTargetCeiling || 'top_of_12';
+  const weightedExpectedReturn = useMemo(() => {
+    const accs = (Array.isArray(plan?.accounts) ? plan.accounts : []).filter(
+      (a: any) => a.isIncluded !== false && isFireEligibleAccount(a) && getAccountCategory(a.type) !== 'cash'
+    );
+    const totalBal = accs.reduce((s: number, a: any) => s + (parseFloat(a.balance) || 0), 0);
+    if (totalBal <= 0) return Number(plan?.expectedGrowthRate) || 7.0;
+    const weighted = accs.reduce((s: number, a: any) => {
+      const bal = parseFloat(a.balance) || 0;
+      const g = Number.isFinite(parseFloat(a.expectedGrowthRate)) ? parseFloat(a.expectedGrowthRate) : 5.5;
+      const y = Number.isFinite(parseFloat(a.dividendYield)) ? parseFloat(a.dividendYield) : 1.5;
+      return s + bal * (g + y);
+    }, 0);
+    return Math.round((weighted / totalBal) * 10) / 10;
+  }, [plan?.accounts, plan?.expectedGrowthRate]);
 
   // Format withdrawal method label
   const formatWithdrawalMethod = (method: string | undefined) => {
@@ -171,10 +206,10 @@ ${plan.hasSpouse ? `- **Spouse / Partner**: Age ${plan.spouseBirthYear ? current
 - **Target Annual Retirement Expenses**: ${formatCurrency(retirementExpenses)} / year (in today's real dollars)
 - **Safe Withdrawal Rate (SWR)**: ${swr.toFixed(2)}%
 - **Target FIRE Number**: ${formatCurrency(targetFireNumber)}
-- **Expected Portfolio Growth Rate (Nominal)**: ${plan.expectedGrowthRate || 7.0}%
-- **Inflation Assumption**: ${plan.fixedInflationRate || 3.0}%
-- **Withdrawal Strategy**: ${formatWithdrawalMethod(plan.withdrawalMethod)}
-- **Roth Conversion Optimization**: ${plan.enableRothConversions ? `Enabled (Target Ceiling: ${plan.rothConversionTargetCeiling || '12% bracket'})` : 'Disabled'}
+- **Expected Portfolio Growth Rate (Nominal)**: ${weightedExpectedReturn}%
+- **Inflation Assumption**: ${assumedInflation}%
+- **Withdrawal Strategy**: ${formatWithdrawalMethod(effectiveWithdrawalMethod)}
+- **Roth Conversion Optimization**: ${effectiveRothEnabled ? `Enabled (Target Ceiling: ${effectiveRothCeiling})` : 'Disabled'}
 
 ---
 
@@ -199,11 +234,11 @@ ${plan.hasSpouse ? `- **Spouse Social Security**: Starting at Age ${plan.spouseS
 ## 5. Model Projections & Quantitative Outcomes
 - **Projected Net Worth at Retirement (Age ${retirementAge})**: ${formatCurrency(projectedAtRetirement)}
 - **Projected FI Crossover Age**: ${crossoverAge ? `Age ${crossoverAge} (${crossoverAge <= retirementAge ? 'Achieved BEFORE planned retirement' : 'Projected AFTER planned retirement'})` : 'Not reached'}
-- **Monte Carlo Success Probability (1,000 runs)**: ${mcSuccessRate !== null ? `${mcSuccessRate}%` : 'N/A'}
+- **Monte Carlo Success Probability (250 runs)**: ${mcSuccessRate !== null ? `${mcSuccessRate}%` : 'N/A'}
 - **Terminal Net Worth at Age ${plan.lifeExpectancyAge || 100}**: ${formatCurrency(simResults.endingNetWorth ?? 0)}
 
 ### Key Milestone Trajectory Table
-| Milestone | Starting Portfolio | Contribution | Expenses | Withdrawal | Ending Portfolio |
+| Milestone | Net Worth | Gross Income | Expenses | Portfolio Drawdown | Liquid Net Worth |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 ${yearlyTrajectory}
 
@@ -218,7 +253,7 @@ Please perform a detailed, multi-dimensional review of this plan:
 5. **Stress Test Scenarios**: Model how this portfolio survives severe historical crises (e.g., 1970s stagflation, 2000–2002 dot-com bust, 2008 GFC).
 6. **Prioritized Recommendations**: Provide the top 3-5 high-impact tactical improvements the user should implement today.
 `;
-  }, [plan, simResults, mcResults, currentAge, retirementAge, yearsToRetire, retirementYear, initialNetWorth, retirementExpenses, swr, targetFireNumber, projectedAtRetirement, crossoverAge, mcSuccessRate, planAccounts]);
+  }, [plan, simResults, mcResults, currentAge, retirementAge, yearsToRetire, retirementYear, initialNetWorth, retirementExpenses, swr, targetFireNumber, projectedAtRetirement, crossoverAge, mcSuccessRate, planAccounts, weightedExpectedReturn, assumedInflation, effectiveWithdrawalMethod, effectiveRothEnabled, effectiveRothCeiling]);
 
   // Handle Print / Save as PDF
   const handlePrint = () => {
@@ -476,7 +511,7 @@ Please perform a detailed, multi-dimensional review of this plan:
                       Expected Growth
                     </span>
                     <span className="font-bold text-foreground text-sm mt-0.5 block print:text-black">
-                      {plan?.expectedGrowthRate || 7.0}% / yr
+                      {weightedExpectedReturn}% / yr
                     </span>
                   </div>
                   <div className="p-2.5 bg-muted/30 rounded-xl border border-border/60 print:bg-gray-50 print:border-gray-200">
@@ -484,7 +519,7 @@ Please perform a detailed, multi-dimensional review of this plan:
                       Assumed Inflation
                     </span>
                     <span className="font-bold text-foreground text-sm mt-0.5 block print:text-black">
-                      {plan?.fixedInflationRate || 3.0}% / yr
+                      {assumedInflation}% / yr
                     </span>
                   </div>
                   <div className="p-2.5 bg-muted/30 rounded-xl border border-border/60 print:bg-gray-50 print:border-gray-200">
@@ -500,7 +535,7 @@ Please perform a detailed, multi-dimensional review of this plan:
                       Drawdown Strategy
                     </span>
                     <span className="font-bold text-foreground text-sm mt-0.5 block truncate print:text-black">
-                      {formatWithdrawalMethod(plan?.withdrawalMethod)}
+                      {formatWithdrawalMethod(effectiveWithdrawalMethod)}
                     </span>
                   </div>
                   <div className="p-2.5 bg-muted/30 rounded-xl border border-border/60 print:bg-gray-50 print:border-gray-200">
@@ -508,7 +543,7 @@ Please perform a detailed, multi-dimensional review of this plan:
                       Roth Conversions
                     </span>
                     <span className="font-bold text-foreground text-sm mt-0.5 block print:text-black">
-                      {plan?.enableRothConversions ? `Active (${plan.rothConversionTargetCeiling || '12%'})` : 'Disabled'}
+                      {effectiveRothEnabled ? `Active (${effectiveRothCeiling})` : 'Disabled'}
                     </span>
                   </div>
                   <div className="p-2.5 bg-muted/30 rounded-xl border border-border/60 print:bg-gray-50 print:border-gray-200">

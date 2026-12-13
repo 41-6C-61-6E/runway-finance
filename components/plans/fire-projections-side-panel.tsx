@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { formatCurrency, formatPlainPercent } from '@/lib/utils/format';
+import { getAccountCategory } from '@/lib/services/retirement-engine';
 import { Card, CardContent } from '@/components/ui/card';
 import { useCardCollapsed } from '@/lib/hooks/use-card-collapsed';
 import { SidebarCollapseButton } from '@/components/ui/sidebar-collapse-button';
@@ -57,6 +58,7 @@ interface FireProjectionsSidePanelProps {
   planHealth: PlanHealth;
   localRetirementAge: number;
   milestoneCallouts: Milestone[];
+  dollarMode?: 'real' | 'nominal';
 }
 
 export function FireProjectionsSidePanel({
@@ -71,11 +73,12 @@ export function FireProjectionsSidePanel({
   planHealth,
   localRetirementAge,
   milestoneCallouts,
+  dollarMode = 'real',
 }: FireProjectionsSidePanelProps) {
   const [isCollapsed, setIsCollapsed] = useCardCollapsed('fireProjectionsSidePanel');
   const [showAllMilestones, setShowAllMilestones] = useState(false);
 
-  // Coast FIRE Calculation with Real Plan Parameters
+  // Coast FIRE Calculation with Real Plan Parameters (matching engine capital growth + dividend yield)
   const coastFireInfo = useMemo(() => {
     const currentYear = new Date().getFullYear();
     const currentAge = currentYear - (Number(plan?.primaryBirthYear) || 1985);
@@ -84,8 +87,17 @@ export function FireProjectionsSidePanel({
     const accs = Array.isArray(plan?.accounts) ? plan.accounts.filter((a: any) => a.isIncluded !== false) : [];
     const totalBal = accs.reduce((s: number, a: any) => s + (parseFloat(a.balance) || 0), 0);
     const weightedGrowth = totalBal > 0
-      ? accs.reduce((s: number, a: any) => s + ((parseFloat(a.balance) || 0) * (parseFloat(a.expectedGrowthRate) || 6.0)), 0) / totalBal
-      : 6.0;
+      ? accs.reduce((s: number, a: any) => {
+          const bal = parseFloat(a.balance) || 0;
+          const isCash = getAccountCategory(a.type) === 'cash';
+          const parsedG = parseFloat(a.expectedGrowthRate);
+          const parsedY = parseFloat(a.dividendYield);
+          const totalAccReturn = isCash
+            ? (Number.isFinite(parsedG) ? parsedG : 2.0)
+            : (Number.isFinite(parsedG) ? parsedG : 5.5) + (Number.isFinite(parsedY) ? parsedY : 1.5);
+          return s + bal * totalAccReturn;
+        }, 0) / totalBal
+      : 7.0;
 
     const inflation = parseFloat(plan?.settings?.fixedInflationRate || '3.0');
     const realReturnRate = Math.max(0.5, weightedGrowth - inflation);
@@ -196,7 +208,9 @@ export function FireProjectionsSidePanel({
                     <div className="flex items-center justify-between py-1.5 cursor-help">
                       <div className="flex items-center gap-2">
                         <Palmtree className="w-4 h-4 text-emerald-500 shrink-0" />
-                        <span className="text-xs font-semibold text-foreground">Nest Egg at {localRetirementAge}</span>
+                        <span className="text-xs font-semibold text-foreground">
+                          Nest Egg at {localRetirementAge}{dollarMode === 'nominal' ? ' (Nominal)' : ''}
+                        </span>
                       </div>
                       <span className="text-xs font-extrabold text-emerald-500 font-mono blur-number">
                         {formatCurrency(netWorthAtRetirement)}
@@ -204,7 +218,7 @@ export function FireProjectionsSidePanel({
                     </div>
                   </TooltipTrigger>
                   <TooltipContent side="left" className="max-w-xs text-xs">
-                    Projected liquid and invested net worth accumulated at target retirement age ({localRetirementAge}).
+                    Projected liquid and invested net worth accumulated at target retirement age ({localRetirementAge}) in {dollarMode === 'real' ? "today's real dollars" : 'future nominal dollars'}.
                   </TooltipContent>
                 </Tooltip>
 

@@ -73,18 +73,22 @@ export function IrmaaTab({
   const simNoGuard = useMemo(() => runRetirementSimulation(buildEnginePlanHelper(false)), [plan]);
   const simGuard = useMemo(() => runRetirementSimulation(buildEnginePlanHelper(true)), [plan]);
 
-  const inflationRate = (plan?.settings?.fixedInflationRate ?? 3.0) / 100;
+  const inflationRate = (Number(plan?.settings?.fixedInflationRate ?? 3.0) || 0) / 100;
 
   const irmaaStats = useMemo(() => {
-    const yearsNoGuard = simNoGuard.yearlyResults.filter((y) => y.primaryAge >= 65);
-    const yearsGuard = simGuard.yearlyResults.filter((y) => y.primaryAge >= 65);
-
-    const totalCostNoGuard = yearsNoGuard.reduce((sum, y) => sum + (y.irmaaSurchargeAnnual || 0), 0);
-    const totalCostGuard = yearsGuard.reduce((sum, y) => sum + (y.irmaaSurchargeAnnual || 0), 0);
+    const discountAt = (idx: number) => (dollarMode === 'real' ? Math.pow(1 + inflationRate, idx) : 1);
+    const totalCostNoGuard = simNoGuard.yearlyResults.reduce((sum, y, idx) => {
+      if (y.primaryAge < 65) return sum;
+      return sum + (y.irmaaSurchargeAnnual || 0) / discountAt(idx);
+    }, 0);
+    const totalCostGuard = simGuard.yearlyResults.reduce((sum, y, idx) => {
+      if (y.primaryAge < 65) return sum;
+      return sum + (y.irmaaSurchargeAnnual || 0) / discountAt(idx);
+    }, 0);
     const totalSaved = Math.max(0, totalCostNoGuard - totalCostGuard);
 
     return { totalCostNoGuard, totalCostGuard, totalSaved };
-  }, [simNoGuard, simGuard]);
+  }, [simNoGuard, simGuard, dollarMode, inflationRate]);
 
   const timelineChartData = useMemo(() => {
     const t1 = irmaaList[1] ? (isMfj ? irmaaList[1].magiJoint : irmaaList[1].magiSingle) : (isMfj ? 206000 : 103000);
@@ -94,6 +98,8 @@ export function IrmaaTab({
 
     return simGuard.yearlyResults.map((y, idx) => {
       const discountFactor = dollarMode === 'real' ? Math.pow(1 + inflationRate, idx) : 1;
+      // Engine scales statutory IRMAA cliffs by ruleScale each year: constant in Real $, growing in Nominal $.
+      const cliffScale = dollarMode === 'real' ? 1 : Math.pow(1 + inflationRate, idx);
       const unguardedMagi = simNoGuard.yearlyResults[idx]?.magi || 0;
 
       return {
@@ -101,10 +107,10 @@ export function IrmaaTab({
         magi: Math.round((y.magi || 0) / discountFactor),
         magiUnguarded: Math.round(unguardedMagi / discountFactor),
         surcharge: Math.round((y.irmaaSurchargeAnnual || 0) / discountFactor),
-        tier1Cliff: Math.round(t1 / discountFactor),
-        tier2Cliff: Math.round(t2 / discountFactor),
-        tier3Cliff: Math.round(t3 / discountFactor),
-        tier4Cliff: Math.round(t4 / discountFactor),
+        tier1Cliff: Math.round(t1 * cliffScale),
+        tier2Cliff: Math.round(t2 * cliffScale),
+        tier3Cliff: Math.round(t3 * cliffScale),
+        tier4Cliff: Math.round(t4 * cliffScale),
       };
     });
   }, [simGuard, simNoGuard, irmaaList, isMfj, dollarMode, inflationRate]);

@@ -14,9 +14,13 @@ export interface IRMAABracket {
 
 export interface HistoricalYearReturn {
   year: number;
-  stocksGrowth: number; // e.g. 0.08 for 8%
+  /** S&P 500 nominal total return for the year (price appreciation + dividends reinvested, e.g. 0.10 = 10%). */
+  stocksGrowth: number;
+  /** Dividend yield sub-component already included inside stocksGrowth. */
   stocksYield: number;
+  /** US Bond (10Y Treasury) nominal total return for the year (price change + coupon yield). */
   bondsGrowth: number;
+  /** Bond coupon yield sub-component already included inside bondsGrowth. */
   bondsYield: number;
   inflationRate: number;
 }

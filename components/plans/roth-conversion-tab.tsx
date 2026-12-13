@@ -89,52 +89,59 @@ export function RothConversionTab({
   const simNoRoth = useMemo(() => runRetirementSimulation(buildEnginePlanHelper(false, 'top_of_12', false)), [plan]);
   const simActive = useMemo(() => runRetirementSimulation(buildEnginePlanHelper(enableRoth, targetCeiling, avoidIrmaa)), [plan, enableRoth, targetCeiling, avoidIrmaa]);
 
+  const inflationRate = (Number(plan?.settings?.fixedInflationRate ?? 3.0) || 0) / 100;
+  const discountFactorAt = (idx: number) => (dollarMode === 'real' ? Math.pow(1 + inflationRate, idx) : 1);
+
   const summaryNoRoth = useMemo(() => {
-    const lastYr = simNoRoth.yearlyResults[simNoRoth.yearlyResults.length - 1];
-    const endNW = lastYr?.netWorth || 0;
-    const totalTaxes = simNoRoth.yearlyResults.reduce((s: number, y: any) => s + (y.taxesPaid || 0), 0);
-    const maxRmd = Math.max(...simNoRoth.yearlyResults.map((y: any) => y.rmdMandatoryDrawdown || y.rmdAmount || 0));
+    const lastIdx = Math.max(0, simNoRoth.yearlyResults.length - 1);
+    const lastYr = simNoRoth.yearlyResults[lastIdx];
+    const endNW = (lastYr?.netWorth || 0) / discountFactorAt(lastIdx);
+    const totalTaxes = simNoRoth.yearlyResults.reduce((s: number, y: any, idx: number) => s + (y.taxesPaid || 0) / discountFactorAt(idx), 0);
+    const maxRmd = Math.max(0, ...simNoRoth.yearlyResults.map((y: any, idx: number) => (y.rmdMandatoryDrawdown || y.rmdAmount || 0) / discountFactorAt(idx)));
     return { endNW, totalTaxes, maxRmd };
-  }, [simNoRoth]);
+  }, [simNoRoth, dollarMode, inflationRate]);
 
   const summaryActive = useMemo(() => {
-    const lastYr = simActive.yearlyResults[simActive.yearlyResults.length - 1];
-    const endNW = lastYr?.netWorth || 0;
-    const totalTaxes = simActive.yearlyResults.reduce((s: number, y: any) => s + (y.taxesPaid || 0), 0);
-    const maxRmd = Math.max(...simActive.yearlyResults.map((y: any) => y.rmdMandatoryDrawdown || y.rmdAmount || 0));
-    const totalConverted = simActive.yearlyResults.reduce((s: number, y: any) => s + (y.rothConversionAmount || 0), 0);
-    const conversionWindowResults = simActive.yearlyResults.filter(
+    const lastIdx = Math.max(0, simActive.yearlyResults.length - 1);
+    const lastYr = simActive.yearlyResults[lastIdx];
+    const endNW = (lastYr?.netWorth || 0) / discountFactorAt(lastIdx);
+    const totalTaxes = simActive.yearlyResults.reduce((s: number, y: any, idx: number) => s + (y.taxesPaid || 0) / discountFactorAt(idx), 0);
+    const maxRmd = Math.max(0, ...simActive.yearlyResults.map((y: any, idx: number) => (y.rmdMandatoryDrawdown || y.rmdAmount || 0) / discountFactorAt(idx)));
+    const totalConverted = simActive.yearlyResults.reduce((s: number, y: any, idx: number) => s + (y.rothConversionAmount || 0) / discountFactorAt(idx), 0);
+    const indexedResults = simActive.yearlyResults.map((y: any, idx: number) => ({ ...y, _idx: idx }));
+    const conversionWindowResults = indexedResults.filter(
       (y: any) => (y.primaryAge ?? y.age) >= retirementAge && (y.primaryAge ?? y.age) < rmdStartAge
     );
-    const conversionWindowTaxes = conversionWindowResults.reduce((s: number, y: any) => s + (y.taxesPaid || 0), 0);
+    const conversionWindowTaxes = conversionWindowResults.reduce((s: number, y: any) => s + (y.taxesPaid || 0) / discountFactorAt(y._idx), 0);
     const conversionYearsCount = conversionWindowResults.filter((y: any) => (y.rothConversionAmount || 0) > 0).length;
 
     return { endNW, totalTaxes, maxRmd, totalConverted, conversionWindowTaxes, conversionYearsCount };
-  }, [simActive, retirementAge, rmdStartAge]);
+  }, [simActive, retirementAge, rmdStartAge, dollarMode, inflationRate]);
 
   const chartData = useMemo(() => {
     return simNoRoth.yearlyResults.map((y, idx) => {
+      const df = discountFactorAt(idx);
       const activeY: any = simActive.yearlyResults[idx] || {};
       const age = y.primaryAge ?? (y as any).age;
       return {
         age,
-        noRoth: Math.round(y.netWorth),
-        withRoth: Math.round(activeY.netWorth || 0),
-        preTaxNoRoth: Math.round(y.portfolioBreakdown?.taxDeferred || 0),
-        rothNoRoth: Math.round(y.portfolioBreakdown?.taxFree || 0),
-        preTaxActive: Math.round(activeY.portfolioBreakdown?.taxDeferred || 0),
-        rothActive: Math.round(activeY.portfolioBreakdown?.taxFree || 0),
-        conversionAmt: activeY.rothConversionAmount || 0,
-        taxesPaidActive: activeY.taxesPaid || 0,
-        taxesPaidNoRoth: y.taxesPaid || 0,
-        headroom: activeY.rothBracketHeadroom || 0,
-        rmdActive: activeY.rmdMandatoryDrawdown || activeY.rmdAmount || 0,
-        rmdNoRoth: y.rmdMandatoryDrawdown || (y as any).rmdAmount || 0,
+        noRoth: Math.round(y.netWorth / df),
+        withRoth: Math.round((activeY.netWorth || 0) / df),
+        preTaxNoRoth: Math.round((y.portfolioBreakdown?.taxDeferred || 0) / df),
+        rothNoRoth: Math.round((y.portfolioBreakdown?.taxFree || 0) / df),
+        preTaxActive: Math.round((activeY.portfolioBreakdown?.taxDeferred || 0) / df),
+        rothActive: Math.round((activeY.portfolioBreakdown?.taxFree || 0) / df),
+        conversionAmt: (activeY.rothConversionAmount || 0) / df,
+        taxesPaidActive: (activeY.taxesPaid || 0) / df,
+        taxesPaidNoRoth: (y.taxesPaid || 0) / df,
+        headroom: (activeY.rothBracketHeadroom || 0) / df,
+        rmdActive: (activeY.rmdMandatoryDrawdown || activeY.rmdAmount || 0) / df,
+        rmdNoRoth: (y.rmdMandatoryDrawdown || (y as any).rmdAmount || 0) / df,
         retirementAge,
         rmdStartAge,
       };
     });
-  }, [simNoRoth, simActive, retirementAge, rmdStartAge]);
+  }, [simNoRoth, simActive, retirementAge, rmdStartAge, dollarMode, inflationRate]);
 
   const accountTotals = useMemo(() => {
     const accs = Array.isArray(plan?.accounts) ? plan.accounts : [];
@@ -633,6 +640,7 @@ export function RothConversionTab({
                 </thead>
                 <tbody className="divide-y divide-border/40">
                   {simActive.yearlyResults
+                    .map((y: any, idx: number) => ({ ...y, _idx: idx }))
                     .filter((y: any) => {
                       const age = y.primaryAge ?? y.age;
                       if (scheduleFilter === 'conversion_window') {
@@ -641,9 +649,11 @@ export function RothConversionTab({
                       return age >= retirementAge;
                     })
                     .map((y: any) => {
+                      const df = discountFactorAt(y._idx);
                       const age = y.primaryAge ?? y.age;
                       const phase = getPhaseForAge(age);
                       const isConvYear = (y.rothConversionAmount || 0) > 0;
+                      const rmdAmt = (y.rmdMandatoryDrawdown || y.rmdAmount || 0) / df;
                       return (
                         <tr
                           key={y.year}
@@ -658,25 +668,25 @@ export function RothConversionTab({
                             </span>
                           </td>
                           <td className="px-3 py-2.5 text-right text-muted-foreground font-medium">
-                            {y.rothBracketHeadroom ? formatCurrency(y.rothBracketHeadroom) : '—'}
+                            {y.rothBracketHeadroom ? formatCurrency(y.rothBracketHeadroom / df) : '—'}
                           </td>
                           <td className="px-3 py-2.5 text-right text-pink-500 font-bold">
-                            {y.rothConversionAmount ? formatCurrency(y.rothConversionAmount) : '—'}
+                            {y.rothConversionAmount ? formatCurrency(y.rothConversionAmount / df) : '—'}
                           </td>
                           <td className="px-3 py-2.5 text-right text-rose-400">
-                            {formatCurrency(y.taxesPaid || 0)}
+                            {formatCurrency((y.taxesPaid || 0) / df)}
                           </td>
                           <td className="px-3 py-2.5 text-right text-amber-500 font-medium">
-                            {(y.rmdMandatoryDrawdown || y.rmdAmount) ? formatCurrency(y.rmdMandatoryDrawdown || y.rmdAmount) : '—'}
+                            {rmdAmt > 0 ? formatCurrency(rmdAmt) : '—'}
                           </td>
                           <td className="px-3 py-2.5 text-right text-amber-500/80 font-medium">
-                            {formatCurrency(y.portfolioBreakdown?.taxDeferred || 0)}
+                            {formatCurrency((y.portfolioBreakdown?.taxDeferred || 0) / df)}
                           </td>
                           <td className="px-3 py-2.5 text-right text-emerald-500 font-medium">
-                            {formatCurrency(y.portfolioBreakdown?.taxFree || 0)}
+                            {formatCurrency((y.portfolioBreakdown?.taxFree || 0) / df)}
                           </td>
                           <td className="px-3 py-2.5 text-right font-bold text-foreground">
-                            {formatCurrency(y.netWorth || 0)}
+                            {formatCurrency((y.netWorth || 0) / df)}
                           </td>
                         </tr>
                       );

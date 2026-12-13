@@ -139,7 +139,7 @@ export function RatesEstateSubtab({ plan, onUpdatePlan }: RatesEstateSubtabProps
             let portionType: 'cash' | 'taxable' | 'traditional' | 'hsa' = 'traditional';
             if (rawType.includes('cash') || rawType.includes('savings') || rawType.includes('money_market') || rawSubtype.includes('savings')) {
               portionType = 'cash';
-            } else if (rawType.includes('taxable') || rawType.includes('brokerage') || rawType.includes('investment') || rawType.includes('crypto')) {
+            } else if (rawType.includes('taxable') || rawType.includes('brokerage') || rawType.includes('investment') || rawType.includes('crypto') || rawType.includes('stock_option') || rawType.includes('equity')) {
               portionType = 'taxable';
             } else if (rawType.includes('hsa') || rawType.includes('health')) {
               portionType = 'hsa';

@@ -1,14 +1,21 @@
 'use client';
 
 import { useState } from 'react';
-import { SlidersHorizontal, X } from 'lucide-react';
+import { SlidersHorizontal, X, RefreshCw } from 'lucide-react';
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover';
+import { Slider } from '@/components/ui/slider';
+import type { MonteCarloOptions } from '@/lib/services/monte-carlo';
 
 interface ProjectionOptionsPopoverProps {
   dollarMode: 'real' | 'nominal';
   onToggleDollarMode: (mode: 'real' | 'nominal') => void;
   viewMode: 'deterministic' | 'monte_carlo';
   onToggleViewMode: (mode: 'deterministic' | 'monte_carlo') => void;
+  mcModel?: MonteCarloOptions['model'];
+  onChangeMcModel?: (model: MonteCarloOptions['model']) => void;
+  mcEquityAllocation?: number;
+  onChangeMcEquityAllocation?: (pct: number) => void;
+  onReseedMc?: () => void;
 }
 
 export function ProjectionOptionsPopover({
@@ -16,6 +23,11 @@ export function ProjectionOptionsPopover({
   onToggleDollarMode,
   viewMode,
   onToggleViewMode,
+  mcModel = 'historical_bootstrap',
+  onChangeMcModel,
+  mcEquityAllocation = 80,
+  onChangeMcEquityAllocation,
+  onReseedMc,
 }: ProjectionOptionsPopoverProps) {
   const [open, setOpen] = useState(false);
 
@@ -118,9 +130,71 @@ export function ProjectionOptionsPopover({
           <p className="text-[10px] text-muted-foreground px-0.5">
             {viewMode === 'deterministic'
               ? 'Deterministic: Projects net worth using constant expected annual return rates.'
-              : 'Monte Carlo: Runs 250 randomized market trials to model sequence-of-returns risk.'}
+              : 'Monte Carlo: Runs 250 market trials to model sequence-of-returns risk.'}
           </p>
         </div>
+
+        {/* 3. Monte Carlo Settings (visible when Monte Carlo mode active and callbacks provided) */}
+        {viewMode === 'monte_carlo' && onChangeMcModel && (
+          <div className="space-y-3 pt-2 border-t border-border">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">
+                  Market Sampling
+                </label>
+                {onReseedMc && (
+                  <button
+                    type="button"
+                    onClick={onReseedMc}
+                    className="flex items-center gap-1 text-[10px] font-semibold text-primary hover:underline cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    Re-sample
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-1 bg-muted/50 p-1 rounded-xl border border-border">
+                {[
+                  { id: 'historical_bootstrap' as const, label: 'Bootstrap' },
+                  { id: 'historical_sequence' as const, label: 'Sequence' },
+                  { id: 'normal_distribution' as const, label: 'Normal' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangeMcModel(opt.id)}
+                    className={`py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer text-center ${
+                      mcModel === opt.id
+                        ? 'bg-primary text-primary-foreground shadow-2xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {onChangeMcEquityAllocation && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-bold text-muted-foreground uppercase tracking-wider">Stocks / Bonds</span>
+                  <span className="font-mono font-bold text-foreground">
+                    {mcEquityAllocation}% / {100 - mcEquityAllocation}%
+                  </span>
+                </div>
+                <Slider
+                  value={mcEquityAllocation}
+                  min={0}
+                  max={100}
+                  step={5}
+                  onChange={(val) => onChangeMcEquityAllocation(val)}
+                  ariaLabel="Stocks to Bonds Allocation"
+                />
+              </div>
+            )}
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   );

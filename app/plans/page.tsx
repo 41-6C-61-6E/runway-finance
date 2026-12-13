@@ -39,6 +39,7 @@ export default function PlansPage() {
   );
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
+  const [planError, setPlanError] = useState<string | null>(null);
 
   const [dollarMode, setDollarMode] = usePersistentState<'real' | 'nominal'>(
     'finance:plans:dollarMode',
@@ -185,20 +186,25 @@ export default function PlansPage() {
   // Handle resetting default plan / plan live finances
   const handleResetDefaultPlan = async (planId: string) => {
     setUpdating(true);
+    setPlanError(null);
     try {
       const res = await fetch('/api/retirement/plans', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ planId, resetPlanFinances: true }),
       });
-      if (res.ok) {
-        const resetPlan = await res.json();
-        setPlansList((prev) => prev.map((p) => (p.id === planId ? resetPlan : p)));
-        // Re-open wizard pre-populated with reset plan settings so user can review
-        openEditPlanWizard(resetPlan);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Failed to sync finances (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to reset default plan', err);
+      const resetPlan = await res.json();
+      setPlansList((prev) => prev.map((p) => (p.id === planId ? resetPlan : p)));
+      await fetchPlansAndAccounts();
+      // Re-open wizard pre-populated with synced plan settings so user can review
+      openEditPlanWizard(resetPlan);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to sync finances';
+      setPlanError(msg);
     } finally {
       setUpdating(false);
     }
@@ -208,6 +214,7 @@ export default function PlansPage() {
   const handleUpdatePlan = useCallback(
     async (updates: any) => {
       if (!selectedPlanId) return;
+      setPlanError(null);
 
       // Optimistically update local plan state in plansList immediately
       setPlansList((prev) =>
@@ -228,17 +235,23 @@ export default function PlansPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ planId: selectedPlanId, ...updates }),
         });
-        if (res.ok) {
-          const updatedPlan = await res.json();
-          setPlansList((prev) => prev.map((p) => (p.id === selectedPlanId ? updatedPlan : p)));
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          setPlanError(errData.error || `Failed to update plan (${res.status})`);
+          await fetchPlansAndAccounts();
+          return;
         }
-      } catch (err) {
-        console.error('Failed to update plan', err);
+        const updatedPlan = await res.json();
+        setPlansList((prev) => prev.map((p) => (p.id === selectedPlanId ? updatedPlan : p)));
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Failed to update plan';
+        setPlanError(msg);
+        await fetchPlansAndAccounts();
       } finally {
         setUpdating(false);
       }
     },
-    [selectedPlanId]
+    [selectedPlanId, fetchPlansAndAccounts]
   );
 
   // Handle plan deletion after user confirms in dialog
@@ -374,6 +387,18 @@ export default function PlansPage() {
               header={planSubNav}
             >
               <div className="space-y-6">
+                {planError && (
+                  <div className="bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between">
+                    <span>{planError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setPlanError(null)}
+                      className="text-rose-500 hover:text-rose-700 dark:hover:text-rose-300 font-bold ml-4 cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
                 {/* Tab Content */}
                 {activeTab === 'projection' && selectedPlan && (
                   <ProjectionTab
@@ -402,6 +427,7 @@ export default function PlansPage() {
                 {activeTab === 'settings' && selectedPlan && (
                   <SettingsTab
                     plan={selectedPlan}
+                    availableAccounts={accountsList}
                     onUpdatePlan={handleUpdatePlan}
                   />
                 )}

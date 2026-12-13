@@ -25,7 +25,8 @@ import { isFireEligibleAccount } from '@/lib/utils/account-scope';
 
 interface PlanDetailsTabProps {
   plan: any;
-  onUpdatePlan: (updates: any) => void;
+  availableAccounts?: any[];
+  onUpdatePlan: (updates: any) => Promise<void> | void;
 }
 
 function safeString(val: any, fallback = ''): string {
@@ -38,7 +39,7 @@ function safeString(val: any, fallback = ''): string {
   return fallback;
 }
 
-export function PlanDetailsTab({ plan, onUpdatePlan }: PlanDetailsTabProps) {
+export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: PlanDetailsTabProps) {
   const [modalType, setModalType] = useState<'income' | 'expense' | 'liability' | null>(null);
   const [editingItem, setEditingItem] = useState<{ type: 'income' | 'expense' | 'liability'; data: any } | null>(null);
   const [activeFilter, setActiveFilter] = useState<'all' | 'accounts' | 'liabilities' | 'incomes' | 'expenses'>('all');
@@ -49,7 +50,7 @@ export function PlanDetailsTab({ plan, onUpdatePlan }: PlanDetailsTabProps) {
 
   // Income Form State
   const [incName, setIncName] = useState('');
-  const [incType, setIncType] = useState('salary');
+  const [incType, setIncType] = useState('side_business');
   const [incOwner, setIncOwner] = useState('primary');
   const [incAmount, setIncAmount] = useState('50000');
   const [incFrequency, setIncFrequency] = useState<'yearly' | 'monthly'>('yearly');
@@ -102,8 +103,8 @@ export function PlanDetailsTab({ plan, onUpdatePlan }: PlanDetailsTabProps) {
   // Filter only included accounts for totals
   const includedAccounts = planAccounts.filter((a: any) => a.isIncluded !== false);
   const totalPortfolio = includedAccounts.reduce((sum: number, a: any) => sum + (parseFloat(a.balance) || 0), 0);
-  const totalAnnualIncome = incomes.reduce((sum: number, e: any) => sum + (parseFloat(e.amount) || 0), 0);
-  const totalAnnualExpenses = expenses.reduce((sum: number, e: any) => sum + (parseFloat(e.amount) || 0), 0);
+  const totalAnnualIncome = incomes.reduce((sum: number, e: any) => sum + (parseFloat(e.amount) || 0) * (e.frequency === 'monthly' ? 12 : 1), 0);
+  const totalAnnualExpenses = expenses.reduce((sum: number, e: any) => sum + (parseFloat(e.amount) || 0) * (e.frequency === 'monthly' ? 12 : 1), 0);
 
   // Compute contribution totals from account-level contribution fields
   const primarySalary = parseFloat(plan.primarySalary) || 0;
@@ -162,10 +163,26 @@ export function PlanDetailsTab({ plan, onUpdatePlan }: PlanDetailsTabProps) {
     });
   };
 
+  const handleAddLiveAccounts = async (liveAccountIds: string[]) => {
+    if (liveAccountIds.length === 0) return;
+    await onUpdatePlan({
+      addLiveAccountIds: liveAccountIds,
+    });
+  };
+
+  const handleSyncAccounts = async (opts: { updateBalances?: boolean; addAllNew?: boolean }) => {
+    await onUpdatePlan({
+      syncLiveAccounts: {
+        updateBalances: opts.updateBalances !== false,
+        addAllNew: Boolean(opts.addAllNew),
+      },
+    });
+  };
+
   const openAddIncomeModal = () => {
     setEditingItem(null);
     setIncName('');
-    setIncType('salary');
+    setIncType('side_business');
     setIncOwner('primary');
     setIncAmount('50000');
     setIncFrequency('yearly');
@@ -246,7 +263,7 @@ export function PlanDetailsTab({ plan, onUpdatePlan }: PlanDetailsTabProps) {
 
   const handleSaveIncome = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const finalName = incName.trim() || (incType === 'salary' ? 'Salary Income' : incType === 'pension' ? 'Pension' : incType === 'social_security' ? 'Social Security Benefit' : 'Additional Income');
+    const finalName = incName.trim() || (incType === 'side_business' ? 'Side Job / Business Income' : incType === 'pension' ? 'Pension' : incType === 'social_security' ? 'Social Security Benefit' : 'Additional Income');
     
     if (editingItem) {
       await onUpdatePlan({
@@ -523,6 +540,7 @@ export function PlanDetailsTab({ plan, onUpdatePlan }: PlanDetailsTabProps) {
             <PlanAccountsSection
               planAccounts={planAccounts}
               includedAccounts={includedAccounts}
+              availableAccounts={availableAccounts}
               showExcludedAccounts={showExcludedAccounts}
               setShowExcludedAccounts={setShowExcludedAccounts}
               isAccountsCollapsed={isAccountsCollapsed}
@@ -534,6 +552,8 @@ export function PlanDetailsTab({ plan, onUpdatePlan }: PlanDetailsTabProps) {
               plan={plan}
               handleToggleAccount={handleToggleAccount}
               handleUpdateContribution={handleUpdateContribution}
+              onAddLiveAccounts={handleAddLiveAccounts}
+              onSyncAccounts={handleSyncAccounts}
             />
           )}
 

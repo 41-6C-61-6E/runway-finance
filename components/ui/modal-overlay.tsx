@@ -1,3 +1,5 @@
+'use client';
+
 import * as React from 'react';
 import { cn } from '@/lib/utils';
 
@@ -42,8 +44,26 @@ export function ModalBackdrop({
   children,
   ...props
 }: ModalBackdropProps) {
+  const backdropRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (typeof document === 'undefined') return;
+      const active = document.activeElement;
+      if (
+        (active instanceof HTMLInputElement ||
+          active instanceof HTMLTextAreaElement ||
+          (active instanceof HTMLElement && active.isContentEditable)) &&
+        (!active.isConnected || backdropRef.current?.contains(active))
+      ) {
+        active.blur();
+      }
+    };
+  }, []);
+
   return (
     <div
+      ref={backdropRef}
       className={cn(
         'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs',
         className

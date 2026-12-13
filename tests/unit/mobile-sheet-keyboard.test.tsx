@@ -41,10 +41,11 @@ class MockVisualViewport extends EventTarget {
   pageLeft = 0;
   scale = 1;
 
-  constructor(height = 844, offsetTop = 0) {
+  constructor(height = 844, offsetTop = 0, scale = 1) {
     super();
     this.height = height;
     this.offsetTop = offsetTop;
+    this.scale = scale;
   }
 }
 
@@ -117,7 +118,9 @@ describe('MobileNav & Sheet keyboard behavior', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     delete document.documentElement.dataset.keyboardOpen;
+    delete document.documentElement.dataset.sheetOpen;
     document.body.removeAttribute('data-scroll-locked');
     Object.defineProperty(window, 'visualViewport', {
       writable: true,
@@ -349,5 +352,70 @@ describe('MobileNav & Sheet keyboard behavior', () => {
 
     expect(dialog.style.getPropertyValue('--sheet-vv-bottom')).toBe('');
     expect(dialog.style.getPropertyValue('--sheet-vv-max-height')).toBe('');
+  });
+
+  it('ignores pinch-zoom visualViewport shrink when normalized by scale', () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MobileNav />
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      mockVv.scale = 1.3;
+      mockVv.height = 649; // 649 * 1.3 = 843.7 (zoomed, not keyboard)
+      mockVv.dispatchEvent(new Event('resize'));
+    });
+
+    expect(document.documentElement.dataset.keyboardOpen).toBeUndefined();
+  });
+
+  it('does not treat Safari toolbar shrink (~70px) without focused input as an open keyboard', () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MobileNav />
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      mockVv.height = 774;
+      mockVv.dispatchEvent(new Event('resize'));
+    });
+
+    expect(document.documentElement.dataset.keyboardOpen).toBeUndefined();
+  });
+
+  it('clears stale data-keyboard-open via watchdog when no editable element is focused', () => {
+    vi.useFakeTimers();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MobileNav />
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      mockVv.height = 480;
+      mockVv.dispatchEvent(new Event('resize'));
+    });
+    expect(document.documentElement.dataset.keyboardOpen).toBe('true');
+
+    act(() => {
+      vi.advanceTimersByTime(650);
+    });
+    expect(document.documentElement.dataset.keyboardOpen).toBeUndefined();
+  });
+
+  it('does not set data-sheet-open when body[data-scroll-locked] lingers with no open dialog in DOM', async () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MobileNav />
+      </QueryClientProvider>,
+    );
+
+    await act(async () => {
+      document.body.setAttribute('data-scroll-locked', '1');
+    });
+
+    expect(document.documentElement.dataset.sheetOpen).toBeUndefined();
   });
 });

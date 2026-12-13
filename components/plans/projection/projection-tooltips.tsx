@@ -279,10 +279,15 @@ export function MonteCarloTooltip({ active, payload }: any) {
   );
 }
 
-export function DrawdownTooltip({ active, payload }: any) {
+export function DrawdownTooltip({ active, payload, dollarMode }: any) {
   if (!active || !payload || !payload.length) return null;
   const data = payload[0].payload;
   const incomeTotal = (data.salaryIncome || 0) + (data.ssIncome || 0) + (data.pensionIncome || 0) + (data.otherIncome || 0);
+  const showNominalHint =
+    dollarMode === 'real' &&
+    typeof data.nominalIncome === 'number' &&
+    data.nominalIncome > 0 &&
+    Math.abs(data.nominalIncome - incomeTotal) >= 100;
 
   return (
     <div className="bg-background/95 backdrop-blur-md border border-border rounded-xl p-3.5 shadow-xl text-xs space-y-2.5 min-w-[260px] max-w-[320px] z-50">
@@ -300,7 +305,7 @@ export function DrawdownTooltip({ active, payload }: any) {
 
       <div className="space-y-2 font-mono">
         {/* Expenses Line */}
-        {data.expenses != null && (
+        {data.expenses != null && data.expenses > 0 && (
           <div className="flex justify-between items-center text-[11.5px] pb-1.5 border-b border-border/50">
             <span className="text-rose-500 font-sans font-semibold flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
@@ -316,6 +321,11 @@ export function DrawdownTooltip({ active, payload }: any) {
             <span>Income Sources</span>
             <span className="font-mono text-foreground font-semibold">{formatCurrency(incomeTotal)}</span>
           </div>
+          {showNominalHint && (
+            <div className="flex justify-end text-micro font-mono text-muted-foreground">
+              Nominal: {formatCurrency(data.nominalIncome)}
+            </div>
+          )}
           <div className="space-y-1 text-[11px] font-sans">
             {data.salaryIncome > 0 && (
               <div className="flex justify-between items-center">

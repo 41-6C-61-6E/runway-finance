@@ -8,11 +8,94 @@ import { getSessionDEK } from '@/lib/crypto-context';
 import { decryptRow, encryptRow } from '@/lib/crypto';
 import { runRetirementSimulation, EnginePlan } from '@/lib/services/retirement-engine';
 import { DEFAULT_2026_RULES } from '@/lib/constants/retirement-defaults';
-import { populatePlanWithUserFinances } from '@/lib/services/plan-auto-populator';
+import { populatePlanWithUserFinances, syncPlanAccountsWithLiveFinances, buildDefaultPlanSettingsValues } from '@/lib/services/plan-auto-populator';
 
 import { getSystemTaxRules } from '@/lib/services/system-tax-rules-service';
 
 import { loadEnginePlan } from '@/lib/services/retirement-plans';
+
+const PLAN_SETTINGS_TEXT_KEYS = new Set([
+  'ratesMode',
+  'fixedInflationRate',
+  'fixedBenefitCola',
+  'withholdingDeferred',
+  'withholdingTaxable',
+  'incomeTaxModifier',
+  'projectionMode',
+  'capGainsTaxModifier',
+  'heirFlatIncomeTaxRate',
+  'realEstateLiquidationRate',
+  'administrativeCostRate',
+  'charitableGiving',
+  'charitableAllocationStrategy',
+]);
+
+const VALID_PLAN_SETTINGS_KEYS = new Set([
+  'ratesMode',
+  'fixedInflationRate',
+  'fixedBenefitCola',
+  'historicalStartYear',
+  'historicalLoopbackYear',
+  'withholdingDeferred',
+  'withholdingTaxable',
+  'incomeTaxModifier',
+  'stateTaxTable',
+  'projectionMode',
+  'enableAmt',
+  'capGainsTaxModifier',
+  'etrLocalTax',
+  'etrPropertyTax',
+  'etrReturnOfCapital',
+  'etrNonTaxableSales',
+  'spendingMortgagePrincipal',
+  'spendingDebtPrincipal',
+  'heirFlatIncomeTaxRate',
+  'stepUpBasis',
+  'realEstateLiquidationRate',
+  'administrativeCostRate',
+  'charitableGiving',
+  'charitableAllocationStrategy',
+  'allowPenaltyWithdrawals',
+]);
+
+function pickPlanSettingsColumns(obj: Record<string, any> | null | undefined): Record<string, any> {
+  const out: Record<string, any> = {};
+  if (!obj || typeof obj !== 'object') return out;
+  for (const [k, v] of Object.entries(obj)) {
+    if (!VALID_PLAN_SETTINGS_KEYS.has(k) || v === undefined) continue;
+    if (PLAN_SETTINGS_TEXT_KEYS.has(k) && v !== null) {
+      out[k] = String(v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+const NOT_NULL_PLAN_INT_FIELDS = new Set([
+  'retirementAge',
+  'lifeExpectancyAge',
+  'primaryBirthYear',
+  'primaryBirthMonth',
+  'spouseRetirementAge',
+  'spouseLifeExpectancyAge',
+  'primarySsStartAge',
+  'spouseSsStartAge',
+  'fiTargetMultiplier',
+  'primarySalaryYear',
+  'spouseSalaryYear',
+]);
+
+const NULLABLE_PLAN_INT_FIELDS = new Set(['spouseBirthYear', 'spouseBirthMonth']);
+
+const NUMERIC_TEXT_PLAN_FIELDS = new Set([
+  'primarySalary',
+  'spouseSalary',
+  'primarySalaryRaisePct',
+  'spouseSalaryRaisePct',
+  'primarySsMonthlyAmount',
+  'spouseSsMonthlyAmount',
+]);
 
 /** Shared helper: hydrate a plan row with all sub-entities + run simulation */
 async function hydratePlan(planRow: any, dek: Uint8Array, preloadedTaxRules?: any) {
@@ -162,8 +245,8 @@ export async function POST(req: NextRequest) {
       spouseSalary: spouseSalary !== undefined ? String(spouseSalary) : '0',
       primarySalaryYear: Number(primarySalaryYear) || new Date().getFullYear(),
       spouseSalaryYear: Number(spouseSalaryYear) || new Date().getFullYear(),
-      primarySalaryRaisePct: primarySalaryRaisePct !== undefined ? String(primarySalaryRaisePct) : '0',
-      spouseSalaryRaisePct: spouseSalaryRaisePct !== undefined ? String(spouseSalaryRaisePct) : '0',
+      primarySalaryRaisePct: primarySalaryRaisePct !== undefined && primarySalaryRaisePct !== null && primarySalaryRaisePct !== '' ? String(primarySalaryRaisePct) : '3.0',
+      spouseSalaryRaisePct: spouseSalaryRaisePct !== undefined && spouseSalaryRaisePct !== null && spouseSalaryRaisePct !== '' ? String(spouseSalaryRaisePct) : '3.0',
     }, dek);
 
     const inserted = await getDb().insert(plans).values(encryptedValues).returning();
@@ -172,18 +255,39 @@ export async function POST(req: NextRequest) {
     // Auto-populate accounts, income, expenses, and flows (cloning from source plan if available)
     await populatePlanWithUserFinances(newPlanId, userId, dek, effectiveSourcePlanId, accountInclusions);
 
+    if (effectiveSourcePlanId && Array.isArray(body.addLiveAccountIds) && body.addLiveAccountIds.length > 0) {
+      await syncPlanAccountsWithLiveFinances(newPlanId, userId, dek, {
+        addLiveAccountIds: body.addLiveAccountIds,
+        updateBalances: false,
+        accountInclusions,
+      });
+    }
+
     // Apply specific settings overrides if passed from the wizard
     if (body.settings && typeof body.settings === 'object') {
-      const settingsRow = await getDb().select().from(planSettings)
-        .where(eq(planSettings.planId, newPlanId)).limit(1);
+      const pickedOverrides = pickPlanSettingsColumns(body.settings);
+      if (Object.keys(pickedOverrides).length > 0) {
+        const settingsRow = await getDb().select().from(planSettings)
+          .where(eq(planSettings.planId, newPlanId)).limit(1);
 
-      if (settingsRow[0]) {
-        const decSettings = await decryptRow('plan_settings', settingsRow[0], dek);
-        const settingsUpdates = { ...decSettings, ...body.settings, updatedAt: new Date() };
-        const encSettings = await encryptRow('plan_settings', { ...settingsUpdates, userId, planId: newPlanId }, dek);
-        delete encSettings.userId;
-        delete encSettings.planId;
-        await getDb().update(planSettings).set(encSettings).where(eq(planSettings.planId, newPlanId));
+        if (settingsRow[0]) {
+          const decSettings = await decryptRow('plan_settings', settingsRow[0], dek);
+          const settingsUpdates = {
+            ...pickPlanSettingsColumns(decSettings),
+            ...pickedOverrides,
+            updatedAt: new Date(),
+          };
+          const encSettings = await encryptRow('plan_settings', { ...settingsUpdates, userId, planId: newPlanId }, dek);
+          delete encSettings.userId;
+          delete encSettings.planId;
+          await getDb().update(planSettings).set(encSettings).where(eq(planSettings.planId, newPlanId));
+        } else {
+          const encSettings = await encryptRow('plan_settings', {
+            ...buildDefaultPlanSettingsValues(newPlanId, userId),
+            ...pickedOverrides,
+          }, dek);
+          await getDb().insert(planSettings).values(encSettings);
+        }
       }
     }
 
@@ -348,9 +452,20 @@ export async function PUT(req: NextRequest) {
       await getDb().update(plans).set({ isDefault: false }).where(eq(plans.userId, userId));
     }
 
-    // Reset default / plan finances
+    // Reset / Re-Sync plan finances non-destructively when plan already has data
     if (updates.resetPlanFinances || updates.resetDefault) {
-      await populatePlanWithUserFinances(planId, userId, dek);
+      const [existingPlanAccs, existingPlanEvs] = await Promise.all([
+        getDb().select({ id: planAccounts.id }).from(planAccounts).where(eq(planAccounts.planId, planId)).limit(1),
+        getDb().select({ id: planEvents.id }).from(planEvents).where(eq(planEvents.planId, planId)).limit(1),
+      ]);
+      if (existingPlanAccs.length === 0 && existingPlanEvs.length === 0) {
+        await populatePlanWithUserFinances(planId, userId, dek);
+      } else {
+        await syncPlanAccountsWithLiveFinances(planId, userId, dek, {
+          addAllNew: true,
+          updateBalances: true,
+        });
+      }
     }
 
     // Build the update fields (only encrypt changed plan-level fields)
@@ -368,7 +483,24 @@ export async function PUT(req: NextRequest) {
 
     const planUpdates: Record<string, any> = {};
     for (const key of allowedFields) {
-      if (updates[key] !== undefined) {
+      if (updates[key] === undefined) continue;
+      if (NOT_NULL_PLAN_INT_FIELDS.has(key)) {
+        const parsed = Math.trunc(Number(updates[key]));
+        if (Number.isFinite(parsed)) {
+          planUpdates[key] = parsed;
+        }
+      } else if (NULLABLE_PLAN_INT_FIELDS.has(key)) {
+        if (updates[key] === null || updates[key] === '') {
+          planUpdates[key] = null;
+        } else {
+          const parsed = Math.trunc(Number(updates[key]));
+          if (Number.isFinite(parsed)) {
+            planUpdates[key] = parsed;
+          }
+        }
+      } else if (NUMERIC_TEXT_PLAN_FIELDS.has(key)) {
+        planUpdates[key] = updates[key] === null || updates[key] === '' ? '0' : String(updates[key]);
+      } else {
         planUpdates[key] = updates[key];
       }
     }
@@ -378,6 +510,24 @@ export async function PUT(req: NextRequest) {
       const encrypted = await encryptRow('plans', { ...planUpdates, userId }, dek);
       delete encrypted.userId;
       await getDb().update(plans).set(encrypted).where(eq(plans.id, planId));
+    }
+
+    // Handle targeted live account additions / balance syncing
+    if (updates.syncLiveAccounts && typeof updates.syncLiveAccounts === 'object') {
+      await syncPlanAccountsWithLiveFinances(planId, userId, dek, {
+        addAllNew: Boolean(updates.syncLiveAccounts.addAllNew),
+        addLiveAccountIds: Array.isArray(updates.syncLiveAccounts.addLiveAccountIds)
+          ? updates.syncLiveAccounts.addLiveAccountIds
+          : undefined,
+        updateBalances: updates.syncLiveAccounts.updateBalances !== false,
+        accountInclusions: updates.accountInclusions,
+      });
+    } else if (Array.isArray(updates.addLiveAccountIds) && updates.addLiveAccountIds.length > 0) {
+      await syncPlanAccountsWithLiveFinances(planId, userId, dek, {
+        addLiveAccountIds: updates.addLiveAccountIds,
+        updateBalances: false,
+        accountInclusions: updates.accountInclusions,
+      });
     }
 
     // Handle account inclusions map
@@ -422,22 +572,28 @@ export async function PUT(req: NextRequest) {
     }
 
     // Handle settings updates
-    if (updates.settings) {
+    if (updates.settings && typeof updates.settings === 'object') {
+      const pickedUpdates = pickPlanSettingsColumns(updates.settings);
       const settingsRow = await getDb().select().from(planSettings)
         .where(eq(planSettings.planId, planId)).limit(1);
 
       if (settingsRow[0]) {
-        const decSettings = await decryptRow('plan_settings', settingsRow[0], dek);
-        const settingsUpdates = { ...decSettings, ...updates.settings, updatedAt: new Date() };
-        const encSettings = await encryptRow('plan_settings', { ...settingsUpdates, userId, planId }, dek);
-        delete encSettings.userId;
-        delete encSettings.planId;
-        await getDb().update(planSettings).set(encSettings).where(eq(planSettings.planId, planId));
+        if (Object.keys(pickedUpdates).length > 0) {
+          const decSettings = await decryptRow('plan_settings', settingsRow[0], dek);
+          const settingsUpdates = {
+            ...pickPlanSettingsColumns(decSettings),
+            ...pickedUpdates,
+            updatedAt: new Date(),
+          };
+          const encSettings = await encryptRow('plan_settings', { ...settingsUpdates, userId, planId }, dek);
+          delete encSettings.userId;
+          delete encSettings.planId;
+          await getDb().update(planSettings).set(encSettings).where(eq(planSettings.planId, planId));
+        }
       } else {
         const encSettings = await encryptRow('plan_settings', {
-          planId,
-          userId,
-          ...updates.settings,
+          ...buildDefaultPlanSettingsValues(planId, userId),
+          ...pickedUpdates,
         }, dek);
         await getDb().insert(planSettings).values(encSettings);
       }

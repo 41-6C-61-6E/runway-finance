@@ -133,13 +133,37 @@ export function PlanWizardModal({
   }, [availableAccounts]);
 
   const accountsToDisplay = useMemo(() => {
-    const rawList = (initialPlan?.accounts && initialPlan.accounts.length > 0)
-      ? initialPlan.accounts
-      : (defaultPlan?.accounts && defaultPlan.accounts.length > 0)
-      ? defaultPlan.accounts
-      : fireAvailableAccounts;
-    return (rawList || []).filter(isFireEligibleAccount);
-  }, [initialPlan, defaultPlan, fireAvailableAccounts]);
+    const baseRaw = mode === 'edit'
+      ? (initialPlan?.accounts && initialPlan.accounts.length > 0 ? initialPlan.accounts : [])
+      : (initialPlan?.accounts && initialPlan.accounts.length > 0
+          ? initialPlan.accounts
+          : defaultPlan?.accounts && defaultPlan.accounts.length > 0
+          ? defaultPlan.accounts
+          : []);
+    const existingEligible = (baseRaw || [])
+      .filter(isFireEligibleAccount)
+      .map((acc: any) => ({ ...acc, isNewLiveAccount: false }));
+
+    if (existingEligible.length === 0) {
+      return fireAvailableAccounts.map((acc: any) => ({ ...acc, isNewLiveAccount: false }));
+    }
+
+    const existingNormNames = new Set(
+      existingEligible.map((acc: any) => String(acc.name || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const newLiveAccounts = fireAvailableAccounts
+      .filter((liveAcc: any) => {
+        const normName = String(liveAcc.name || '').trim().toLowerCase();
+        return normName.length > 0 && !existingNormNames.has(normName);
+      })
+      .map((liveAcc: any) => ({
+        ...liveAcc,
+        isIncluded: mode === 'create',
+        isNewLiveAccount: true,
+      }));
+
+    return [...existingEligible, ...newLiveAccounts];
+  }, [mode, initialPlan, defaultPlan, fireAvailableAccounts]);
 
   const prevIsOpenRef = React.useRef(false);
 
@@ -176,8 +200,16 @@ export function PlanWizardModal({
       const sSal = parseFloat(sourcePlan.spouseSalary) || 0;
       setPrimarySalary(pSal);
       setSpouseSalary(sSal);
-      setPrimarySalaryRaisePct(sourcePlan.primarySalaryRaisePct || '3.0');
-      setSpouseSalaryRaisePct(sourcePlan.spouseSalaryRaisePct || '3.0');
+      setPrimarySalaryRaisePct(
+        sourcePlan.primarySalaryRaisePct !== undefined && sourcePlan.primarySalaryRaisePct !== null && sourcePlan.primarySalaryRaisePct !== ''
+          ? String(sourcePlan.primarySalaryRaisePct)
+          : '3.0'
+      );
+      setSpouseSalaryRaisePct(
+        sourcePlan.spouseSalaryRaisePct !== undefined && sourcePlan.spouseSalaryRaisePct !== null && sourcePlan.spouseSalaryRaisePct !== ''
+          ? String(sourcePlan.spouseSalaryRaisePct)
+          : '3.0'
+      );
 
       const pSs = parseFloat(sourcePlan.primarySsMonthlyAmount) || calculateSocialSecurityPIA(pSal) || 2500;
       const sSs = parseFloat(sourcePlan.spouseSsMonthlyAmount) || calculateSocialSecurityPIA(sSal) || 2000;
@@ -226,7 +258,7 @@ export function PlanWizardModal({
 
       const incMap: Record<string, boolean> = {};
       accountsToDisplay.forEach((acc: any) => {
-        incMap[acc.id] = acc.isIncluded !== false;
+        incMap[acc.id] = acc.isNewLiveAccount ? mode === 'create' : acc.isIncluded !== false;
       });
       setAccountInclusions(incMap);
     } else {
@@ -277,18 +309,21 @@ export function PlanWizardModal({
     }
   }, [isOpen, mode, initialPlan, defaultPlan]);
 
-  // Sync accountInclusions when accountsToDisplay arrives
+  // Sync accountInclusions when accountsToDisplay arrives or updates while open
   useEffect(() => {
     if (!isOpen) return;
     setAccountInclusions((prev) => {
-      if (Object.keys(prev).length > 0) return prev;
-      const incMap: Record<string, boolean> = {};
+      let changed = false;
+      const next = { ...prev };
       accountsToDisplay.forEach((acc: any) => {
-        incMap[acc.id] = acc.isIncluded !== false;
+        if (next[acc.id] === undefined) {
+          next[acc.id] = acc.isNewLiveAccount ? mode === 'create' : acc.isIncluded !== false;
+          changed = true;
+        }
       });
-      return incMap;
+      return changed ? next : prev;
     });
-  }, [isOpen, accountsToDisplay]);
+  }, [isOpen, accountsToDisplay, mode]);
 
   // Auto-update Primary Social Security estimate when primary salary changes
   const handlePrimarySalaryChange = (val: number | '') => {
@@ -359,6 +394,10 @@ export function PlanWizardModal({
     const computedPrimarySs = Number.isFinite(pSsNum) && pSsNum > 0 ? pSsNum : (pSalNum > 0 ? calculateSocialSecurityPIA(pSalNum) : 2500);
     const computedSpouseSs = Number.isFinite(sSsNum) && sSsNum > 0 ? sSsNum : (sSalNum > 0 ? calculateSocialSecurityPIA(sSalNum) : 2000);
 
+    const addLiveAccountIds = accountsToDisplay
+      .filter((acc: any) => acc.isNewLiveAccount && accountInclusions[acc.id] === true)
+      .map((acc: any) => acc.id);
+
     setSaving(true);
     setErrorMsg(null);
     try {
@@ -403,6 +442,7 @@ export function PlanWizardModal({
           avoidIrmaaCliffs,
         },
         accountInclusions,
+        ...(addLiveAccountIds.length > 0 ? { addLiveAccountIds } : {}),
         sourcePlanId: sourcePlan?.id,
       });
       onClose();

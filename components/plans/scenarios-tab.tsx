@@ -120,16 +120,21 @@ export function ScenariosTab({
     const simTaxOptimized = runRetirementSimulation(stratTaxOptimized);
     const simRothLadder = runRetirementSimulation(stratRothLadder);
 
+    const inflationRate = (Number(plan?.settings?.fixedInflationRate ?? 3.0) || 0) / 100;
+    const disc = (idx: number) => (dollarMode === 'real' ? Math.pow(1 + inflationRate, idx) : 1);
+
     const getSimSummary = (sim: any) => {
-      const lastYr = sim.yearlyResults[sim.yearlyResults.length - 1];
-      const endNW = lastYr?.netWorth || 0;
-      const totalTaxes = sim.yearlyResults.reduce((sum: number, y: any) => sum + (y.taxesPaid || 0), 0);
+      const lastIdx = Math.max(0, sim.yearlyResults.length - 1);
+      const lastYr = sim.yearlyResults[lastIdx];
+      const endNW = (lastYr?.netWorth || 0) / disc(lastIdx);
+      const totalTaxes = sim.yearlyResults.reduce((sum: number, y: any, idx: number) => sum + (y.taxesPaid || 0) / disc(idx), 0);
+      const rawTotalTaxes = sim.yearlyResults.reduce((sum: number, y: any) => sum + (y.taxesPaid || 0), 0);
       const totalRealizedIncome = sim.yearlyResults.reduce((sum: number, y: any) => {
-        const drawdowns = (y.drawdownsByType?.traditional || 0) + (y.drawdownsByType?.taxable || 0) + (y.drawdownsByType?.roth || 0) + (y.drawdownsByType?.cash || 0);
+        const drawdowns = (y.drawdownsByType?.traditional || 0) + (y.drawdownsByType?.taxable || 0) + (y.drawdownsByType?.roth || 0) + (y.drawdownsByType?.cash || 0) + (y.drawdownsByType?.hsa || 0);
         return sum + (y.grossIncome || 0) + drawdowns;
       }, 0);
-      const effectiveTaxRate = totalRealizedIncome > 0 ? (totalTaxes / totalRealizedIncome) * 100 : 0;
-      const maxRmd = Math.max(...sim.yearlyResults.map((y: any) => y.rmdMandatoryDrawdown || y.rmdAmount || 0));
+      const effectiveTaxRate = totalRealizedIncome > 0 ? (rawTotalTaxes / totalRealizedIncome) * 100 : 0;
+      const maxRmd = Math.max(0, ...sim.yearlyResults.map((y: any, idx: number) => (y.rmdMandatoryDrawdown || y.rmdAmount || 0) / disc(idx)));
       const ranOutOfMoney = sim.yearlyResults.some((y: any) => y.netWorth <= 0);
       const depletionYear = sim.yearlyResults.find((y: any) => y.netWorth <= 0);
       const depletionAge = sim.depletionAge || (depletionYear ? (depletionYear.primaryAge ?? depletionYear.age) : undefined);
@@ -227,7 +232,7 @@ export function ScenariosTab({
         },
       },
     ];
-  }, [primaryEnginePlan]);
+  }, [primaryEnginePlan, dollarMode, plan?.settings?.fixedInflationRate]);
 
   // Combined Chart Data for all 5 strategies
   const strategyChartData = useMemo(() => {

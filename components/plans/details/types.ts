@@ -27,6 +27,7 @@ export function getAccountTypeLabel(typeVal: unknown): string {
     hsa: 'HSA',
     529: '529 Plan',
     crypto: 'Crypto Assets',
+    stock_option: 'Stock Options & Equity',
   };
   return labels[type] || type.replace(/_/g, ' ');
 }

@@ -10,10 +10,11 @@ import { formatCurrency, formatPlainPercent } from '@/lib/utils/format';
 export interface YearDetailModalProps {
   isOpen: boolean;
   yearData: PlanChartYear;
+  dollarMode?: 'real' | 'nominal';
   onClose: () => void;
 }
 
-export function YearDetailModal({ isOpen, yearData, onClose }: YearDetailModalProps) {
+export function YearDetailModal({ isOpen, yearData, dollarMode = 'real', onClose }: YearDetailModalProps) {
   if (!isOpen || !yearData) return null;
 
   return (
@@ -30,7 +31,7 @@ export function YearDetailModal({ isOpen, yearData, onClose }: YearDetailModalPr
                 Year {yearData.year} Audit Breakdown (Age {yearData.age})
               </h2>
               <p className="text-xs text-muted-foreground">
-                {yearData.isRetired ? '🌴 Retirement Phase • Distribution' : '📈 Accumulation Phase • Savings'}
+                {yearData.isRetired ? '🌴 Retirement Phase • Distribution' : '📈 Accumulation Phase • Savings'} • {dollarMode === 'real' ? "Today's Dollars (Real)" : 'Future Dollars (Nominal)'}
               </p>
             </div>
           </div>
@@ -77,14 +78,21 @@ export function YearDetailModal({ isOpen, yearData, onClose }: YearDetailModalPr
           <div className="bg-muted/20 border border-border rounded-xl p-3.5 space-y-2 text-xs font-mono">
             <div className="flex justify-between items-center text-muted-foreground font-sans text-[11px]">
               <span>Gross Income:</span>
-              <span className="font-mono font-bold text-foreground">{formatCurrency(yearData.income || 0)}</span>
+              <span className="font-mono font-bold text-foreground">
+                {formatCurrency(yearData.income || 0)}
+                {dollarMode === 'real' && typeof yearData.nominalIncome === 'number' && Math.abs(yearData.nominalIncome - (yearData.income || 0)) >= 100 && (
+                  <span className="ml-1.5 text-muted-foreground font-normal">
+                    (Nominal: {formatCurrency(yearData.nominalIncome)})
+                  </span>
+                )}
+              </span>
             </div>
             <div className="flex justify-between items-center text-rose-400">
               <span className="font-sans">FICA Tax (SS 6.2% + Medicare 1.45%):</span>
               <span>{formatCurrency(yearData.ficaTax || 0)}</span>
             </div>
             <div className="flex justify-between items-center text-rose-400">
-              <span className="font-sans">Federal & State Ordinary Tax:</span>
+              <span className="font-sans">Federal Ordinary Income Tax:</span>
               <span>{formatCurrency(yearData.ordinaryTax || 0)}</span>
             </div>
             {yearData.capGainsTax > 0 && (
@@ -178,11 +186,16 @@ export function YearDetailModal({ isOpen, yearData, onClose }: YearDetailModalPr
                     <th className="p-2">Account</th>
                     <th className="p-2">Category</th>
                     <th className="p-2">Owner</th>
+                    <th className="p-2 text-right">Drawdown</th>
                     <th className="p-2 text-right">Projected Balance</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/50 font-mono">
-                  {yearData.accountBalances.map((acc: Record<string, any>, i: number) => (
+                  {yearData.accountBalances.map((acc: Record<string, any>, i: number) => {
+                    const drawdownAmt = (yearData.accountDrawdowns || [])
+                      .filter((d: any) => d.accountId === acc.id)
+                      .reduce((s: number, d: any) => s + (Number(d.amount) || 0), 0);
+                    return (
                     <tr key={acc.id || i} className="hover:bg-muted/20">
                       <td className="p-2 font-sans font-medium text-foreground">{acc.name}</td>
                       <td className="p-2 font-sans">
@@ -199,9 +212,11 @@ export function YearDetailModal({ isOpen, yearData, onClose }: YearDetailModalPr
                         )}
                       </td>
                       <td className="p-2 font-sans capitalize">{acc.owner}</td>
+                      <td className="p-2 text-right text-amber-500">{drawdownAmt > 0 ? formatCurrency(drawdownAmt) : '—'}</td>
                       <td className="p-2 text-right font-bold text-emerald-500">{formatCurrency(acc.projectedBalance)}</td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
               </TableScroll>
