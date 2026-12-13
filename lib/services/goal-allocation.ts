@@ -218,7 +218,7 @@ export async function computeGoalAllocations(userId: string, dek?: Uint8Array): 
       totalAllocated: totalAllocatedForAccount,
       remaining: remainingAfterReserves,
       goals: goalAllocations,
-      isOverallocated: standardGoals.length > 0 && totalDesiredForAccount > availableBalance,
+      isOverallocated: goalAllocations.some((g) => g.isUnderfunded),
     });
   }
 

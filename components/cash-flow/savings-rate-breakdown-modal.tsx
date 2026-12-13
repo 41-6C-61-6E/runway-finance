@@ -85,8 +85,8 @@ export function SavingsRateBreakdownModal({ selectedPoint, timeframe, onClose }:
                                 <span className="font-medium text-foreground">{tx.description}</span>
                                 <span className="text-[10px] text-muted-foreground">{tx.accountName} • {formatSafeUTCDate(tx.date, { month: 'short', day: 'numeric' })}</span>
                               </div>
-                              <span className="font-mono font-medium text-primary">
-                                +{formatCurrency(Math.abs(tx.amount))}
+                              <span className={`font-mono font-medium ${tx.amount >= 0 ? 'text-primary' : 'text-destructive'}`}>
+                                {tx.amount >= 0 ? '+' : ''}{formatCurrency(tx.amount)}
                               </span>
                             </div>
                           ))
@@ -121,8 +121,8 @@ export function SavingsRateBreakdownModal({ selectedPoint, timeframe, onClose }:
                                 <span className="font-medium text-foreground">{tx.description}</span>
                                 <span className="text-[10px] text-muted-foreground">{tx.accountName} • {formatSafeUTCDate(tx.date, { month: 'short', day: 'numeric' })}</span>
                               </div>
-                              <span className="font-mono font-medium text-primary">
-                                +{formatCurrency(Math.abs(tx.amount))}
+                              <span className={`font-mono font-medium ${tx.amount >= 0 ? 'text-primary' : 'text-destructive'}`}>
+                                {tx.amount >= 0 ? '+' : ''}{formatCurrency(tx.amount)}
                               </span>
                             </div>
                           ))
@@ -157,8 +157,8 @@ export function SavingsRateBreakdownModal({ selectedPoint, timeframe, onClose }:
                                 <span className="font-medium text-foreground">{tx.description}</span>
                                 <span className="text-[10px] text-muted-foreground">{tx.accountName} • {formatSafeUTCDate(tx.date, { month: 'short', day: 'numeric' })}</span>
                               </div>
-                              <span className="font-mono font-medium text-primary">
-                                +{formatCurrency(Math.abs(tx.amount))}
+                              <span className={`font-mono font-medium ${tx.amount >= 0 ? 'text-primary' : 'text-destructive'}`}>
+                                {tx.amount >= 0 ? '+' : ''}{formatCurrency(tx.amount)}
                               </span>
                             </div>
                           ))
@@ -193,8 +193,8 @@ export function SavingsRateBreakdownModal({ selectedPoint, timeframe, onClose }:
                                 <span className="font-medium text-foreground">{tx.description}</span>
                                 <span className="text-[10px] text-muted-foreground">{tx.accountName} • {formatSafeUTCDate(tx.date, { month: 'short', day: 'numeric' })}</span>
                               </div>
-                              <span className="font-mono font-medium text-primary">
-                                +{formatCurrency(Math.abs(tx.amount))}
+                              <span className={`font-mono font-medium ${tx.amount >= 0 ? 'text-primary' : 'text-destructive'}`}>
+                                {tx.amount >= 0 ? '+' : ''}{formatCurrency(tx.amount)}
                               </span>
                             </div>
                           ))

@@ -6,7 +6,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { invalidateAfterGoalChange } from '@/lib/query-invalidation';
 import { GoalCard } from './goal-card';
 import { GoalFormDialog } from './goal-form-drawer';
-import { formatCurrency } from '@/lib/utils/goals';
+import { calcDynamicProjectionMonths, formatCurrency } from '@/lib/utils/goals';
 import { useGoalInflow } from './goal-inflow-context';
 import { useGoalsQuery, useGoalProjectionsQuery } from '@/lib/queries/goals';
 import { api } from '@/lib/utils/api-client';
@@ -49,9 +49,10 @@ export function GoalsList({ targetGoalId }: { targetGoalId?: string | null } = {
   dragStateRef.current = dragState;
 
   const { data: fetchedGoals, isLoading: goalsLoading, error: goalsError, refetch } = useGoalsQuery();
+  const projectionMonths = useMemo(() => calcDynamicProjectionMonths(fetchedGoals), [fetchedGoals]);
   const { data: projData } = useGoalProjectionsQuery({
     accountInflows: savedInflows,
-    projectionMonths: 120,
+    projectionMonths,
     enabled: savedInflows !== undefined,
   });
 
@@ -164,6 +165,19 @@ export function GoalsList({ targetGoalId }: { targetGoalId?: string | null } = {
     [sortedGoals]
   );
 
+  // Precompute true account-level active allocations from ALL goals (not status-filtered)
+  const { activeAllocByAccount, activeMaxReserveByAccount } = useMemo(() => {
+    const allocMap = new Map<string, number>();
+    const reserveMap = new Map<string, number>();
+    for (const g of goals) {
+      if (g.status === 'active' && g.type !== 'payoff' && g.linkedAccountId) {
+        allocMap.set(g.linkedAccountId, (allocMap.get(g.linkedAccountId) ?? 0) + (parseFloat(String(g.allocatedAmount ?? 0)) || 0));
+        reserveMap.set(g.linkedAccountId, Math.max(reserveMap.get(g.linkedAccountId) ?? 0, parseFloat(g.reserve || '0') || 0));
+      }
+    }
+    return { activeAllocByAccount: allocMap, activeMaxReserveByAccount: reserveMap };
+  }, [goals]);
+
   // Group non-completed goals by linkedAccountId so priority order maps clearly to each account waterfall
   const goalGroups = useMemo<GoalGroup[]>(() => {
     const byKey = new Map<string, GoalGroup>();
@@ -176,20 +190,16 @@ export function GoalsList({ targetGoalId }: { targetGoalId?: string | null } = {
           accountId: goal.linkedAccountId,
           accountName: goal.linkedAccountId ? (goal.accountName ?? 'Linked Account') : 'Manual / Unlinked Goals',
           accountBalance: goal.accountBalance ?? null,
-          totalAllocated: 0,
-          maxReserve: 0,
+          totalAllocated: goal.linkedAccountId ? (activeAllocByAccount.get(goal.linkedAccountId) ?? 0) : 0,
+          maxReserve: goal.linkedAccountId ? (activeMaxReserveByAccount.get(goal.linkedAccountId) ?? 0) : 0,
           goals: [],
         };
         byKey.set(key, group);
       }
       group.goals.push(goal);
-      if (goal.status === 'active' && goal.type !== 'payoff') {
-        group.totalAllocated += parseFloat(String(goal.allocatedAmount ?? 0)) || 0;
-        group.maxReserve = Math.max(group.maxReserve, parseFloat(goal.reserve || '0') || 0);
-      }
     }
     return Array.from(byKey.values());
-  }, [nonCompletedGoals]);
+  }, [nonCompletedGoals, activeAllocByAccount, activeMaxReserveByAccount]);
 
   const saveGroupOrder = async (reorderedGroupGoals: Goal[]) => {
     try {

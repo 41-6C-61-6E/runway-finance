@@ -1,9 +1,10 @@
 import 'server-only';
 import { getDb } from '@/lib/db';
-import { customAlertRules, accounts, sentNotifications, monthlyCashFlow } from '@/lib/db/schema';
+import { customAlertRules, accounts, sentNotifications, monthlyCashFlow, userSettings } from '@/lib/db/schema';
 import type { AlertCondition, ConditionOperator, ConditionTreeNode } from '@/lib/db/schema/notifications';
 import { eq, and, desc } from 'drizzle-orm';
 import { decryptField } from '@/lib/crypto';
+import { convertCurrency } from '@/lib/constants/currency-rates';
 import { logger } from '@/lib/logger';
 import { sendPushNotification } from '../transport';
 
@@ -245,7 +246,11 @@ export async function checkTransactionAlerts(
     const db = getDb();
 
     const [acct] = await db
-      .select({ isHidden: accounts.isHidden, isExcludedFromNetWorth: accounts.isExcludedFromNetWorth })
+      .select({
+        currency: accounts.currency,
+        isHidden: accounts.isHidden,
+        isExcludedFromNetWorth: accounts.isExcludedFromNetWorth,
+      })
       .from(accounts)
       .where(and(eq(accounts.userId, userId), eq(accounts.id, tx.accountId)))
       .limit(1);
@@ -265,7 +270,18 @@ export async function checkTransactionAlerts(
 
     if (rules.length === 0) return;
 
-    const txAmount = Math.abs(parseFloat(tx.amount));
+    const [userSet] = await db
+      .select({ currency: userSettings.currency })
+      .from(userSettings)
+      .where(eq(userSettings.userId, userId))
+      .limit(1);
+
+    const baseCurrency = userSet?.currency || 'USD';
+    const txAmount = convertCurrency(
+      Math.abs(parseFloat(tx.amount)),
+      acct.currency || 'USD',
+      baseCurrency
+    );
     const txDescLower = tx.description.toLowerCase();
     const txPayeeLower = tx.payee?.toLowerCase() ?? '';
     const txMemoLower = tx.memo?.toLowerCase() ?? '';
@@ -350,7 +366,13 @@ export async function checkAccountBalanceAlerts(
     if (rules.length === 0) return;
 
     const [acc] = await db
-      .select({ id: accounts.id, name: accounts.name, isHidden: accounts.isHidden, isExcludedFromNetWorth: accounts.isExcludedFromNetWorth })
+      .select({
+        id: accounts.id,
+        name: accounts.name,
+        currency: accounts.currency,
+        isHidden: accounts.isHidden,
+        isExcludedFromNetWorth: accounts.isExcludedFromNetWorth,
+      })
       .from(accounts)
       .where(and(eq(accounts.userId, userId), eq(accounts.id, accountId)))
       .limit(1);
@@ -358,6 +380,14 @@ export async function checkAccountBalanceAlerts(
     if (!acc) return;
     if (acc.isHidden || acc.isExcludedFromNetWorth) return;
     const accName = await decryptField(acc.name, dek);
+
+    const [userSet] = await db
+      .select({ currency: userSettings.currency })
+      .from(userSettings)
+      .where(eq(userSettings.userId, userId))
+      .limit(1);
+    const baseCurrency = userSet?.currency || 'USD';
+    const convertedBalance = convertCurrency(currentBalance, acc.currency || 'USD', baseCurrency);
 
     for (const rule of rules) {
       let matched = false;
@@ -371,19 +401,23 @@ export async function checkAccountBalanceAlerts(
         for (const compId of balanceIds) {
           if (!compareAccountBalances.has(compId)) {
             const [compAcc] = await db
-              .select({ balance: accounts.balance, name: accounts.name })
+              .select({ balance: accounts.balance, name: accounts.name, currency: accounts.currency })
               .from(accounts)
               .where(and(eq(accounts.userId, userId), eq(accounts.id, compId)))
               .limit(1);
             if (compAcc) {
-              compareAccountBalances.set(compId, parseFloat(await decryptField(compAcc.balance, dek)) || 0);
+              const rawCompBal = parseFloat(await decryptField(compAcc.balance, dek)) || 0;
+              compareAccountBalances.set(
+                compId,
+                convertCurrency(rawCompBal, compAcc.currency || 'USD', baseCurrency)
+              );
             }
           }
         }
 
         const ctx: BalanceContext = {
           accountId,
-          currentBalance,
+          currentBalance: convertedBalance,
           compareAccountBalances,
         };
         matched = evaluateConditionTree(rule.conditionTree, evaluateBalanceCondition, ctx);
@@ -400,12 +434,16 @@ export async function checkAccountBalanceAlerts(
             const compId = String(cond.value);
             if (!compareAccountBalances.has(compId)) {
               const [compAcc] = await db
-                .select({ balance: accounts.balance, name: accounts.name })
+                .select({ balance: accounts.balance, name: accounts.name, currency: accounts.currency })
                 .from(accounts)
                 .where(and(eq(accounts.userId, userId), eq(accounts.id, compId)))
                 .limit(1);
               if (compAcc) {
-                compareAccountBalances.set(compId, parseFloat(await decryptField(compAcc.balance, dek)) || 0);
+                const rawCompBal = parseFloat(await decryptField(compAcc.balance, dek)) || 0;
+                compareAccountBalances.set(
+                  compId,
+                  convertCurrency(rawCompBal, compAcc.currency || 'USD', baseCurrency)
+                );
               }
             }
           }
@@ -413,7 +451,7 @@ export async function checkAccountBalanceAlerts(
 
         const ctx: BalanceContext = {
           accountId,
-          currentBalance,
+          currentBalance: convertedBalance,
           compareAccountBalances,
         };
         matched = evaluateConditions(rule.conditions, rule.conditionOperator ?? 'AND', evaluateBalanceCondition, ctx);
@@ -440,28 +478,29 @@ export async function checkAccountBalanceAlerts(
 
         if (crit.compareType === 'value') {
           const val = crit.value ?? 0;
-          if (crit.operator === 'less_than' && currentBalance < val) {
+          if (crit.operator === 'less_than' && convertedBalance < val) {
             matched = true;
             compareDescription = `fell below $${val}`;
-          } else if (crit.operator === 'greater_than' && currentBalance > val) {
+          } else if (crit.operator === 'greater_than' && convertedBalance > val) {
             matched = true;
             compareDescription = `rose above $${val}`;
           }
         } else if (crit.compareType === 'account' && crit.compareAccountId) {
           const [compAcc] = await db
-            .select({ balance: accounts.balance, name: accounts.name })
+            .select({ balance: accounts.balance, name: accounts.name, currency: accounts.currency })
             .from(accounts)
             .where(and(eq(accounts.userId, userId), eq(accounts.id, crit.compareAccountId)))
             .limit(1);
 
           if (compAcc) {
-            const compBalance = parseFloat(await decryptField(compAcc.balance, dek)) || 0;
+            const rawCompBal = parseFloat(await decryptField(compAcc.balance, dek)) || 0;
+            const compBalance = convertCurrency(rawCompBal, compAcc.currency || 'USD', baseCurrency);
             const compName = await decryptField(compAcc.name, dek);
 
-            if (crit.operator === 'less_than' && currentBalance < compBalance) {
+            if (crit.operator === 'less_than' && convertedBalance < compBalance) {
               matched = true;
               compareDescription = `fell below ${compName} balance ($${compBalance.toFixed(2)})`;
-            } else if (crit.operator === 'greater_than' && currentBalance > compBalance) {
+            } else if (crit.operator === 'greater_than' && convertedBalance > compBalance) {
               matched = true;
               compareDescription = `rose above ${compName} balance ($${compBalance.toFixed(2)})`;
             }
@@ -475,7 +514,7 @@ export async function checkAccountBalanceAlerts(
         await sendPushNotification(
           rule.userId,
           `Balance Alert: ${rule.name}`,
-          `Account "${accName}" balance ($${currentBalance.toFixed(2)}) ${compareDescription}.`,
+          `Account "${accName}" balance ($${convertedBalance.toFixed(2)}) ${compareDescription}.`,
           `/accounts?accountId=${encodeURIComponent(accountId)}`,
           'custom_balance_alert',
           crossingKey

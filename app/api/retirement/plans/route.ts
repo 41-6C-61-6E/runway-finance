@@ -28,6 +28,7 @@ const PLAN_SETTINGS_TEXT_KEYS = new Set([
   'administrativeCostRate',
   'charitableGiving',
   'charitableAllocationStrategy',
+  'rothConversionTargetCeiling',
 ]);
 
 const VALID_PLAN_SETTINGS_KEYS = new Set([
@@ -56,6 +57,9 @@ const VALID_PLAN_SETTINGS_KEYS = new Set([
   'charitableGiving',
   'charitableAllocationStrategy',
   'allowPenaltyWithdrawals',
+  'enableRothConversions',
+  'rothConversionTargetCeiling',
+  'avoidIrmaaCliffs',
 ]);
 
 function pickPlanSettingsColumns(obj: Record<string, any> | null | undefined): Record<string, any> {

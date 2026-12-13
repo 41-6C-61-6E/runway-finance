@@ -171,7 +171,7 @@ export function IncomeDividendsPanel({ value, onValueChange, onFocusActivity }: 
         (visibleSeries.withdrawals ? d.withdrawals : 0) +
         (visibleSeries.losses ? d.losses : 0);
       max = Math.max(max, up);
-      min = Math.min(min, -down);
+      min = Math.min(min, down);
     }
     if (max === 0 && min === 0) return [0, 1000];
     const pad = Math.max((max - min) * 0.08, 100);
@@ -722,8 +722,9 @@ export function MonthDetailModal({
     Math.abs(monthDatum.growth) > 0 ||
     Math.abs(monthDatum.losses) > 0;
 
-  const totalIn = monthDatum.income + monthDatum.contributions;
+  const totalIn = monthDatum.income + monthDatum.contributions + monthDatum.growth;
   const totalOut = monthDatum.withdrawals + monthDatum.losses;
+  const recordedNet = monthDatum.contributions - monthDatum.withdrawals + monthDatum.income;
 
   const [startDay, endExclusive] = [`${month}-01`, `${addMonthsClamped(month, 1)}-01`];
 
@@ -766,9 +767,9 @@ export function MonthDetailModal({
           {monthDatum.delta !== null && (
             <div className="text-xs text-muted-foreground bg-muted/30 border border-border/20 rounded-xl p-3 leading-relaxed">
               Balance moved <span className={`font-semibold blur-number ${monthDatum.delta >= 0 ? 'text-chart-1' : 'text-destructive'}`}>{monthDatum.delta >= 0 ? '+' : '−'}{formatCurrency(Math.abs(monthDatum.delta))}</span>.
-              {Math.abs(monthDatum.delta - monthDatum.net) > 0.01 ? (
+              {Math.abs(monthDatum.delta - recordedNet) > 0.01 ? (
                 <span>
-{' '}The ±{formatCurrency(Math.abs(monthDatum.delta - monthDatum.net))} gap between measured and recorded change is absorbed by growth/losses (the snapshot residual).
+{' '}The {monthDatum.delta - recordedNet >= 0 ? '+' : '−'}{formatCurrency(Math.abs(monthDatum.delta - recordedNet))} gap between balance change and recorded cash flows/income is absorbed by growth/losses (the snapshot residual).
                 </span>
               ) : (
                 <span> Recorded flows fully explain the measured change.</span>

@@ -20,6 +20,11 @@ export interface BuildEnginePlanOptions {
   allowPenaltyWithdrawals?: boolean;
 }
 
+function parseNumOr(val: unknown, fallback: number): number {
+  const n = typeof val === 'number' ? val : parseFloat(String(val ?? ''));
+  return Number.isFinite(n) ? n : fallback;
+}
+
 export function buildEnginePlan(plan: any, options: BuildEnginePlanOptions = {}): EnginePlan {
   const planAccountsList = Array.isArray(plan?.accounts) ? plan.accounts : [];
   const activeAccounts = planAccountsList.filter((a: any) => a.isIncluded !== false && isFireEligibleAccount(a));
@@ -59,6 +64,7 @@ export function buildEnginePlan(plan: any, options: BuildEnginePlanOptions = {})
     filingStatus: plan?.filingStatus || 'single',
     retirementAge: options.retirementAge ?? (Number(plan?.retirementAge) || 60),
     lifeExpectancyAge: Number(plan?.lifeExpectancyAge) || 100,
+    fiTargetMultiplier: parseNumOr(plan?.fiTargetMultiplier, 25),
     withdrawalMethod: options.withdrawalMethod || plan?.withdrawalMethod || plan?.settings?.withdrawalMethod || 'textbook',
     customWithdrawalOrder: Array.isArray(plan?.customWithdrawalOrder) ? plan.customWithdrawalOrder : undefined,
     primarySalary: parseFloat(plan?.primarySalary) || 0,
@@ -88,7 +94,7 @@ export function buildEnginePlan(plan: any, options: BuildEnginePlanOptions = {})
           : (options.expectedGrowthRate !== undefined ? options.expectedGrowthRate - effectiveYield : effectiveGrowth),
         dividendYield: effectiveYield,
         reinvestDividends: a.reinvestDividends !== false,
-        qualifiedDividendRatio: parseFloat(a.qualifiedDividendRatio) || 1.0,
+        qualifiedDividendRatio: parseNumOr(a.qualifiedDividendRatio, 1.0),
         rothPercentage: a.rothPercentage,
         contributionMode: (a.contributionMode as any) || 'none',
         contributionValue: a.contributionValue ? parseFloat(a.contributionValue) : undefined,
@@ -142,10 +148,10 @@ export function buildEnginePlan(plan: any, options: BuildEnginePlanOptions = {})
       salarySource: f.salarySource as any,
     })),
     settings: {
-      fixedInflationRate: options.fixedInflationRate ?? (parseFloat(plan?.settings?.fixedInflationRate || '3.0')),
-      withholdingDeferred: parseFloat(plan?.settings?.withholdingDeferred || '20.0'),
-      withholdingTaxable: parseFloat(plan?.settings?.withholdingTaxable || '10.0'),
-      incomeTaxModifier: parseFloat(plan?.settings?.incomeTaxModifier || '0.0'),
+      fixedInflationRate: options.fixedInflationRate ?? parseNumOr(plan?.settings?.fixedInflationRate, 3.0),
+      withholdingDeferred: parseNumOr(plan?.settings?.withholdingDeferred, 20.0),
+      withholdingTaxable: parseNumOr(plan?.settings?.withholdingTaxable, 10.0),
+      incomeTaxModifier: parseNumOr(plan?.settings?.incomeTaxModifier, 0.0),
       // ── L-1: optional graduated state table (absent → flat fallback).
       stateTaxBrackets: Array.isArray(plan?.settings?.stateTaxBrackets)
         ? plan.settings.stateTaxBrackets
@@ -157,16 +163,17 @@ export function buildEnginePlan(plan: any, options: BuildEnginePlanOptions = {})
         ? parseFloat(plan.settings.stateGrossFloorRate)
         : undefined,
       stateCode: plan?.settings?.stateCode || undefined,
+      exemptSocialSecurityFromStateTax: plan?.settings?.exemptSocialSecurityFromStateTax,
       // T-2: per-year statutory rule selection (default: inflationEscalated).
       projectionMode: plan?.settings?.projectionMode === 'statutory' ? 'statutory' : 'inflationEscalated',
       // T-5: opt-in AMT (default off → bit-identical legacy output).
       enableAmt: Boolean(plan?.settings?.enableAmt),
-      capGainsTaxModifier: parseFloat(plan?.settings?.capGainsTaxModifier || '0.0'),
-      heirFlatIncomeTaxRate: parseFloat(plan?.settings?.heirFlatIncomeTaxRate || '25.0'),
+      capGainsTaxModifier: parseNumOr(plan?.settings?.capGainsTaxModifier, 0.0),
+      heirFlatIncomeTaxRate: parseNumOr(plan?.settings?.heirFlatIncomeTaxRate, 25.0),
       stepUpBasis: plan?.settings?.stepUpBasis ?? true,
-      realEstateLiquidationRate: parseFloat(plan?.settings?.realEstateLiquidationRate || '6.0'),
-      administrativeCostRate: parseFloat(plan?.settings?.administrativeCostRate || '1.0'),
-      charitableGiving: parseFloat(plan?.settings?.charitableGiving || '0.0'),
+      realEstateLiquidationRate: parseNumOr(plan?.settings?.realEstateLiquidationRate, 6.0),
+      administrativeCostRate: parseNumOr(plan?.settings?.administrativeCostRate, 1.0),
+      charitableGiving: parseNumOr(plan?.settings?.charitableGiving, 0.0),
       withdrawalMethod: options.withdrawalMethod || plan?.settings?.withdrawalMethod || plan?.withdrawalMethod || 'textbook',
       enableRothConversions: options.enableRothConversions ?? Boolean(plan?.settings?.enableRothConversions),
       rothConversionTargetCeiling: options.rothConversionTargetCeiling || plan?.settings?.rothConversionTargetCeiling || 'top_of_12',

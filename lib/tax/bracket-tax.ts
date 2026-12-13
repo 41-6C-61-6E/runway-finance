@@ -63,6 +63,8 @@ export interface StateTaxConfig {
   stateGrossFloorRate?: number;
   /** MFJ threshold multiplier (2 for married filing jointly). Default 1. */
   bracketMultOverride?: number;
+  /** Whether the state exempts federally taxable Social Security benefits (CA, NY, NJ, etc.). */
+  exemptSocialSecurityFromStateTax?: boolean;
 }
 
 /**
@@ -84,23 +86,31 @@ export function computeStateTax(
   incomeTaxModifier: number,
   cfg: StateTaxConfig | undefined,
   scale: number = 1,
-  federalAgi?: number
+  federalAgi?: number,
+  taxableSs: number = 0
 ): number {
   const modifierRate = (incomeTaxModifier || 0) / 100;
   const brackets = cfg?.stateTaxBrackets;
 
+  const stateCodeUpper = cfg?.stateCode?.toUpperCase();
+  const exemptSs = cfg?.exemptSocialSecurityFromStateTax
+    ?? (stateCodeUpper ? STATE_TAX_TABLE_PRESETS[stateCodeUpper]?.exemptSocialSecurity : false);
+  const ssOffset = exemptSs ? Math.max(0, taxableSs) : 0;
+
   if (!brackets || brackets.length === 0) {
-    // Flat-modifier fallback — legacy behavior, unchanged for existing plans.
-    return taxableOrdinary * modifierRate;
+    // Flat-modifier fallback — legacy behavior, unchanged unless state exempts SS.
+    const taxableBase = Math.max(0, taxableOrdinary - ssOffset);
+    return taxableBase * modifierRate;
   }
 
   const scaleFactor = scale * (cfg.bracketMultOverride ?? 1);
   const stdDed = (cfg.stateTaxStandardDeduction || 0) * scaleFactor;
   const floorRate = (cfg.stateGrossFloorRate || 0) / 100;
   // If federalAgi is provided, use it so the federal standard deduction is not double-deducted
-  const stateAgi = federalAgi !== undefined ? federalAgi : taxableOrdinary;
+  const stateAgi = Math.max(0, (federalAgi !== undefined ? federalAgi : taxableOrdinary) - ssOffset);
+  const adjustedGross = Math.max(0, grossIncome - ssOffset);
   const base = Math.max(0, stateAgi - stdDed);
-  return grossIncome * floorRate + computeBracketTax(base, brackets, scaleFactor);
+  return adjustedGross * floorRate + computeBracketTax(base, brackets, scaleFactor);
 }
 
 /**
@@ -112,7 +122,7 @@ export function computeStateTax(
  */
 export const STATE_TAX_TABLE_PRESETS: Record<
   string,
-  { name: string; brackets: TaxBracket[]; stdDeduction: number; grossFloorRate?: number }
+  { name: string; brackets: TaxBracket[]; stdDeduction: number; grossFloorRate?: number; exemptSocialSecurity?: boolean }
 > = {
   CA: {
     name: 'California',
@@ -128,23 +138,24 @@ export const STATE_TAX_TABLE_PRESETS: Record<
       { threshold: 437226, rate: 0.123 },
       { threshold: 619224, rate: 0.133 },
     ],
-    stdDeduction: 5363,
+    stdDeduction: 5706,
+    exemptSocialSecurity: true,
   },
   NY: {
     name: 'New York',
     brackets: [
       { threshold: 0, rate: 0.04 },
-      { threshold: 8500, rate: 0.055 },
-      { threshold: 11700, rate: 0.06 },
-      { threshold: 13900, rate: 0.0685 },
-      { threshold: 80650, rate: 0.0585 },
-      { threshold: 215400, rate: 0.0882 },
-      { threshold: 806500, rate: 0.0965 },
-      { threshold: 2500000, rate: 0.103 },
-      { threshold: 5000000, rate: 0.109 },
-      { threshold: 25000000, rate: 0.14 },
+      { threshold: 8500, rate: 0.045 },
+      { threshold: 11700, rate: 0.0525 },
+      { threshold: 13900, rate: 0.055 },
+      { threshold: 80650, rate: 0.06 },
+      { threshold: 215400, rate: 0.0685 },
+      { threshold: 1077550, rate: 0.0965 },
+      { threshold: 5000000, rate: 0.103 },
+      { threshold: 25000000, rate: 0.109 },
     ],
-    stdDeduction: 0,
+    stdDeduction: 8000,
+    exemptSocialSecurity: true,
   },
   NJ: {
     name: 'New Jersey',
@@ -158,12 +169,15 @@ export const STATE_TAX_TABLE_PRESETS: Record<
       { threshold: 1000000, rate: 0.1075 },
     ],
     stdDeduction: 0,
+    exemptSocialSecurity: true,
   },
-  FL: { name: 'Florida (no state income tax)', brackets: [], stdDeduction: 0 },
-  CO: { name: 'Colorado (flat)', brackets: [{ threshold: 0, rate: 0.044 }], stdDeduction: 0 },
+  TX: { name: 'Texas (no state income tax)', brackets: [], stdDeduction: 0, exemptSocialSecurity: true },
+  FL: { name: 'Florida (no state income tax)', brackets: [], stdDeduction: 0, exemptSocialSecurity: true },
+  CO: { name: 'Colorado (flat)', brackets: [{ threshold: 0, rate: 0.044 }], stdDeduction: 0, exemptSocialSecurity: false },
   TN: {
-    name: 'Tennessee (BUT: flat ~0.25% on income, tax-free after 2025)',
-    brackets: [{ threshold: 0, rate: 0.0025 }],
+    name: 'Tennessee (no state income tax)',
+    brackets: [],
     stdDeduction: 0,
+    exemptSocialSecurity: true,
   },
 };

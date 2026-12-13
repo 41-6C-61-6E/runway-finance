@@ -7,16 +7,12 @@ import { useQuery } from '@tanstack/react-query';
 import { Landmark } from 'lucide-react';
 import { PageHeader } from '@/components/page-header';
 import PageContent from '@/components/page-content';
-import { useSyntheticData } from '@/lib/hooks/use-synthetic-data';
 import { apiFetch } from '@/lib/utils/api-client';
 import type { Account, TagItem } from '@/components/features/accounts/account-types';
 import AccountHierarchyTree from '@/components/features/accounts/account-hierarchy-tree';
 
 function AccountsContent() {
   const { data: session } = useSession();
-  const { isEnabled } = useSyntheticData();
-  const isNetWorthEnabled = isEnabled('netWorth');
-  const isRealEstateEnabled = isEnabled('realEstate');
 
   const searchParams = useSearchParams();
   const targetAccountId = searchParams.get('accountId') || searchParams.get('account');
@@ -44,24 +40,13 @@ function AccountsContent() {
 
   const historyData = historyRes?.data || [];
 
-  // Filter accounts according to net worth & real estate synthetic toggles
+  // Filter accounts according to excluded flag (real manual accounts are always shown)
   const filteredAllAccounts = useMemo(() => {
     return allAccounts.filter((acc) => {
       if (acc.isExcludedFromNetWorth) return false;
-      if (!isNetWorthEnabled && !acc.connectionId && !acc.plaidConnectionId) return false;
-      const isRealEstate = [
-        'realestate',
-        'primaryhome',
-        'secondaryhome',
-        'rentalproperty',
-        'commercial',
-        'land',
-        'otherrealestate',
-      ].includes(acc.type.toLowerCase());
-      if (isRealEstate && !isRealEstateEnabled && !acc.connectionId && !acc.plaidConnectionId) return false;
       return true;
     });
-  }, [allAccounts, isNetWorthEnabled, isRealEstateEnabled]);
+  }, [allAccounts]);
 
   return (
     <div className="min-h-screen bg-background text-foreground pb-12">

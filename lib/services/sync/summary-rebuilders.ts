@@ -14,6 +14,8 @@ import { getUserTransactionsFromCache } from "@/lib/services/search-cache";
 import { invalidateUserServerCache } from "@/lib/server-cache";
 import { formatToCents } from "@/lib/utils/format";
 import { toCashFlowAmount } from "@/lib/utils/account-scope";
+import { convertCurrency } from "@/lib/constants/currency-rates";
+import { isExcludedFromReports } from "@/lib/finance/cash-flow-classify";
 import { getEffectiveYearMonth } from "@/lib/utils/date";
 import { logger } from "@/lib/logger";
 
@@ -115,21 +117,23 @@ export async function updateMonthlyCashFlowSummaries(userId: string, dek: Uint8A
     catById.set(cat.id.toString(), cat);
   }
 
-  // Map account id → type so liability accounts (payments stored as
-  // POSITIVE amounts) can be normalized before the income split.
+  // Map account id → type and currency
   const accountTypeById = new Map<string, string>();
+  const accountCurrencyById = new Map<string, string>();
   for (const acc of userAccounts) {
     accountTypeById.set(acc.id.toString(), String(acc.type ?? ''));
+    accountCurrencyById.set(acc.id.toString(), String(acc.currency || 'USD'));
   }
 
   const decryptedTxns = await getUserTransactionsFromCache(userId, dek);
 
   const [settings] = await getDb()
-    .select({ paystubEnabled: userSettings.paystubEnabled })
+    .select({ paystubEnabled: userSettings.paystubEnabled, currency: userSettings.currency })
     .from(userSettings)
     .where(eq(userSettings.userId, userId))
     .limit(1);
   const isPaystubEnabled = settings?.paystubEnabled ?? false;
+  const baseCurrency = settings?.currency || 'USD';
 
   const monthlyData: Record<string, { income: number; expenses: number; count: number }> = {};
   let transactionsProcessed = 0;
@@ -138,19 +142,16 @@ export async function updateMonthlyCashFlowSummaries(userId: string, dek: Uint8A
     if (tx.ignored || tx.pending) continue;
     if (!isPaystubEnabled && tx.source === 'paystub') continue;
     if (!tx.accountId) continue;
+    const accIdStr = tx.accountId.toString();
+    if (!accountTypeById.has(accIdStr)) continue;
 
     const category = tx.categoryId ? catById.get(tx.categoryId.toString()) : undefined;
-
-    let excluded = category?.excludeFromReports ?? false;
-    if (!excluded && category?.parentId) {
-      const parent = catById.get(category.parentId.toString());
-      if (parent?.excludeFromReports) excluded = true;
-    }
-    if (excluded) continue;
+    if (isExcludedFromReports(category, catById)) continue;
 
     const yearMonth = getEffectiveYearMonth(tx);
-    const rawAmount = parseFloat(tx.amount);
-    if (isNaN(rawAmount)) continue;
+    const parsedAmt = parseFloat(tx.amount);
+    if (isNaN(parsedAmt)) continue;
+    const rawAmount = convertCurrency(parsedAmt, accountCurrencyById.get(accIdStr) || 'USD', baseCurrency);
 
     if (!monthlyData[yearMonth]) {
       monthlyData[yearMonth] = { income: 0, expenses: 0, count: 0 };
@@ -248,21 +249,23 @@ export async function updateCategorySpendingSummaries(userId: string, dek: Uint8
     catById.set(cat.id.toString(), cat);
   }
 
-  // Map account id → type so liability accounts (payments stored as
-  // POSITIVE amounts) can be normalized to the standard cash-flow sign.
+  // Map account id → type and currency
   const accountTypeById = new Map<string, string>();
+  const accountCurrencyById = new Map<string, string>();
   for (const acc of userAccounts) {
     accountTypeById.set(acc.id.toString(), String(acc.type ?? ''));
+    accountCurrencyById.set(acc.id.toString(), String(acc.currency || 'USD'));
   }
 
   const decryptedTxns = await getUserTransactionsFromCache(userId, dek);
 
   const [settings] = await getDb()
-    .select({ paystubEnabled: userSettings.paystubEnabled })
+    .select({ paystubEnabled: userSettings.paystubEnabled, currency: userSettings.currency })
     .from(userSettings)
     .where(eq(userSettings.userId, userId))
     .limit(1);
   const isPaystubEnabled = settings?.paystubEnabled ?? false;
+  const baseCurrency = settings?.currency || 'USD';
 
   const categoryByMonthAndAccount: Record<
     string,
@@ -276,22 +279,19 @@ export async function updateCategorySpendingSummaries(userId: string, dek: Uint8
   for (const tx of decryptedTxns) {
     if (!tx.categoryId || tx.ignored || tx.pending) continue;
     if (!isPaystubEnabled && tx.source === 'paystub') continue;
+    if (!tx.accountId) continue;
+    const accountId = tx.accountId.toString();
+    if (!accountTypeById.has(accountId)) continue;
 
     const category = catById.get(tx.categoryId.toString());
     if (!category) continue;
     if (category.categoryType === 'transfer') continue;
     if (category.isIncome && category.categoryType !== 'compound') continue;
 
-    let excluded = category.excludeFromReports && category.categoryType !== 'compound';
-    if (!excluded && category.parentId && category.categoryType !== 'compound') {
-      const parent = catById.get(category.parentId.toString());
-      if (parent?.excludeFromReports) excluded = true;
-    }
-    if (excluded) continue;
+    if (category.categoryType !== 'compound' && isExcludedFromReports(category, catById)) continue;
 
     const yearMonth = getEffectiveYearMonth(tx);
     const catId = tx.categoryId.toString();
-    const accountId = tx.accountId.toString();
 
     uniqueCategories.add(catId);
 
@@ -310,8 +310,9 @@ export async function updateCategorySpendingSummaries(userId: string, dek: Uint8
         yearMonth,
       };
     }
-      const rawAmount = parseFloat(tx.amount);
-      if (isNaN(rawAmount)) continue;
+      const parsedAmt = parseFloat(tx.amount);
+      if (isNaN(parsedAmt)) continue;
+      const rawAmount = convertCurrency(parsedAmt, accountCurrencyById.get(accountId) || 'USD', baseCurrency);
       const absVal = category.categoryType === 'compound'
         ? Math.abs(rawAmount)
         : -rawAmount;
@@ -395,21 +396,23 @@ export async function updateCategoryIncomeSummaries(userId: string, dek: Uint8Ar
     catById.set(cat.id.toString(), cat);
   }
 
-  // Map account id → type so liability accounts (payments stored as
-  // POSITIVE amounts) can be normalized to the standard cash-flow sign.
+  // Map account id → type and currency
   const accountTypeById = new Map<string, string>();
+  const accountCurrencyById = new Map<string, string>();
   for (const acc of userAccounts) {
     accountTypeById.set(acc.id.toString(), String(acc.type ?? ''));
+    accountCurrencyById.set(acc.id.toString(), String(acc.currency || 'USD'));
   }
 
   const decryptedTxns = await getUserTransactionsFromCache(userId, dek);
 
   const [settings] = await getDb()
-    .select({ paystubEnabled: userSettings.paystubEnabled })
+    .select({ paystubEnabled: userSettings.paystubEnabled, currency: userSettings.currency })
     .from(userSettings)
     .where(eq(userSettings.userId, userId))
     .limit(1);
   const isPaystubEnabled = settings?.paystubEnabled ?? false;
+  const baseCurrency = settings?.currency || 'USD';
 
   const categoryByMonthAndAccount: Record<string, Record<string, Record<string, { amount: number; count: number; categoryId: string; accountId: string; yearMonth: string }>>> = {};
   const uniqueCategories = new Set<string>();
@@ -418,28 +421,28 @@ export async function updateCategoryIncomeSummaries(userId: string, dek: Uint8Ar
     if (tx.ignored || tx.pending) continue;
     if (!isPaystubEnabled && tx.source === 'paystub') continue;
 
-    // categoryId / accountId columns are non-null uuids with FKs — skip
-    // transactions whose category is missing or no longer exists.
     if (!tx.categoryId) continue;
 
     const category = tx.categoryId ? catById.get(tx.categoryId.toString()) : undefined;
     if (!category) continue;
+    if (category.categoryType === 'transfer') continue;
 
     if (!tx.accountId) continue;
+    const accountId = tx.accountId.toString();
+    if (!accountTypeById.has(accountId)) continue;
 
-    let excluded = category?.excludeFromReports ?? false;
-    if (category && category.isIncome === false) {
+    let excluded = isExcludedFromReports(category, catById);
+    if (category.isIncome === false && category.categoryType !== 'compound') {
       excluded = true;
     }
     if (excluded) continue;
 
-  const yearMonth = getEffectiveYearMonth(tx);
-  const catId = tx.categoryId.toString();
-  const accountId = tx.accountId.toString();
+    const yearMonth = getEffectiveYearMonth(tx);
+    const catId = tx.categoryId.toString();
 
-    const rawAmount = parseFloat(tx.amount);
-    if (isNaN(rawAmount)) continue;
-    if (category?.categoryType !== 'compound' && rawAmount <= 0) continue;
+    const parsedAmt = parseFloat(tx.amount);
+    if (isNaN(parsedAmt)) continue;
+    const rawAmount = convertCurrency(parsedAmt, accountCurrencyById.get(accountId) || 'USD', baseCurrency);
 
     uniqueCategories.add(catId);
 

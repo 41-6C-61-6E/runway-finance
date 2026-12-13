@@ -128,62 +128,39 @@ export function AutoBudgetDialog({ open, onClose, periodType, periodKey }: AutoB
 
       const targetCatId = inspectItem.categoryId;
 
-      setProposalItems((prevItems) =>
-        prevItems.map((item) => {
-          if (item.categoryId !== targetCatId) return item;
-
-          const updatedTxList = (item.sampleTransactions || []).map((t) =>
-            t.id === txId ? { ...t, isExcluded: true } : t
-          );
-          const activeTxList = updatedTxList.filter((t) => !t.isExcluded);
-
-          const monthlySumMap = new Map<string, number>();
-          for (const t of activeTxList) {
-            const dateStr = typeof t.date === 'string' ? t.date : String(t.date || '');
-            const ym = dateStr.substring(0, 7);
-            const current = monthlySumMap.get(ym) || 0;
-            monthlySumMap.set(ym, current + t.amount);
-          }
-
-          const monthlySums = Array.from(monthlySumMap.values()).map((sum) =>
-            item.isIncome ? sum : Math.max(0, sum)
-          );
-
-          const divisor = Math.max(0.5, meta?.actualMonthsAvailable || lookbackMonths);
-          const total = monthlySums.reduce((s, a) => s + a, 0);
-          const monthlyAverage = total / divisor;
-
-          const sorted = [...monthlySums].sort((a, b) => a - b);
-          let monthlyMedian = 0;
-          if (sorted.length > 0) {
-            const mid = Math.floor(sorted.length / 2);
-            monthlyMedian = sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-          }
-          const monthlyMax = sorted.length > 0 ? Math.max(...sorted) : 0;
-
-          const newAvg = Math.round(monthlyAverage * periodScale);
-          const newMedian = Math.round(monthlyMedian * periodScale);
-          const newMax = Math.round(monthlyMax * periodScale);
-
-          let baseAmount = newAvg;
-          if (calculationMethod === 'median') baseAmount = newMedian;
-          else if (calculationMethod === 'max') baseAmount = newMax;
-
-          const newProposed = Math.round(baseAmount * (1 + bufferPercentage / 100));
-
-          const updatedItem: ProposalItem = {
-            ...item,
-            historicalAverage: newAvg,
-            historicalMedian: newMedian,
-            historicalMax: newMax,
-            proposedAmount: Math.max(0, newProposed),
-            sampleTransactions: updatedTxList,
-          };
-
-          setInspectItem(updatedItem);
-          return updatedItem;
-        })
-      );
+      const proposalRes = await fetch('/api/budgets/auto-budget/proposal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          lookbackMonths,
+          calculationMethod,
+          bufferPercentage,
+          excludeOutliers,
+          excludeVirtualAccounts,
+          groupSmallCategories,
+          smallCategoryThreshold,
+          includeIncome,
+          onlyUnbudgeted,
+          periodType,
+          periodKey,
+        }),
+      });
+      if (proposalRes.ok) {
+        const proposalData = await proposalRes.json();
+        const freshItems: ProposalItem[] = proposalData.proposal || [];
+        setProposalItems((prevItems) => {
+          const selectedMap = new Map(prevItems.map((p) => [p.categoryId, { isSelected: p.isSelected, amount: p.proposedAmount }]));
+          return freshItems.map((fi) => {
+            const prev = selectedMap.get(fi.categoryId);
+            if (fi.categoryId === targetCatId || !prev) return fi;
+            return { ...fi, isSelected: prev.isSelected };
+          });
+        });
+        if (proposalData.meta) setMeta(proposalData.meta);
+        const updatedTarget = freshItems.find((i) => i.categoryId === targetCatId) || null;
+        setInspectItem(updatedTarget);
+      }
 
       toast.success('Transaction excluded from budget calculation');
     } catch (err) {

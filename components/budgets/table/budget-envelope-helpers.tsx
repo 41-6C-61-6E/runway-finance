@@ -23,7 +23,7 @@ export const renderEnvelopeBadge = (b: BudgetData): React.ReactNode => {
 };
 
 export const renderBudgetCell = (b: BudgetData, periodType?: string): React.ReactNode => {
-  if (!isEnvelope(b)) return <>{formatCurrency(b.budgeted)}</>;
+  if (!isEnvelope(b)) return <>{formatCurrency(b.availableBudget ?? b.budgeted)}</>;
   return (
     <span
       className="text-muted-foreground"
@@ -38,7 +38,11 @@ export const renderBudgetCell = (b: BudgetData, periodType?: string): React.Reac
 export const envelopeSubText = (b: BudgetData): string | null => {
   if (!isEnvelope(b) || b.envelopeSpent == null || b.envelopeRemaining == null || b.nativeAmount == null) return null;
   const per = b.nativePeriodType === 'quarterly' ? 'qt' : 'yr';
-  if (b.envelopeRemaining < 0) return `${formatCurrency(Math.abs(b.envelopeRemaining))} over ${formatCurrency(b.nativeAmount)}/${per}`;
+  if (b.envelopeRemaining < 0) {
+    return b.type === 'income'
+      ? `${formatCurrency(Math.abs(b.envelopeRemaining))} above ${formatCurrency(b.nativeAmount)}/${per}`
+      : `${formatCurrency(Math.abs(b.envelopeRemaining))} over ${formatCurrency(b.nativeAmount)}/${per}`;
+  }
   if (b.envelopeStatus === 'nearlyUsed') return `${formatCurrency(b.envelopeRemaining)} of ${formatCurrency(b.nativeAmount)}/${per} left`;
   return `${formatCurrency(b.envelopeRemaining)} of ${formatCurrency(b.nativeAmount)}/${per}`;
 };

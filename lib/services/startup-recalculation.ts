@@ -10,15 +10,8 @@ import { invalidateUserSearchCache } from '@/lib/services/search-cache';
 import { readApiConfig } from '@/lib/services/manual-accounts';
 import { logger } from '@/lib/logger';
 
-import { REAL_ESTATE_SUBTYPES } from '@/lib/constants/account-types';
-
-const MODEL_SNAPSHOT_TYPES = [
-  ...REAL_ESTATE_SUBTYPES,
-  'other',
-  'vehicle',
-  'metals',
-  'mortgage'
-];
+import { MODEL_SNAPSHOT_TYPES } from '@/lib/utils/account-scope';
+import { invalidateUserServerCache } from '@/lib/server-cache';
 
 function formatRecalculationError(err: unknown): string {
   if (err instanceof Error) {
@@ -137,7 +130,12 @@ export async function runBackgroundRecalculation(
           await new Promise(resolve => setTimeout(resolve, 20));
 
           try {
-            if (MODEL_SNAPSHOT_TYPES.includes(account.type)) {
+            if (account.type === 'stock_option') {
+              const { syncEquityAccountAndSnapshots } = await import('@/lib/services/equity-grants');
+              if (dek) {
+                await syncEquityAccountAndSnapshots(account.id, userId, dek);
+              }
+            } else if ((MODEL_SNAPSHOT_TYPES as readonly string[]).includes(account.type)) {
               const meta = typeof account.metadata === 'string'
                 ? JSON.parse(account.metadata)
                 : (typeof account.metadata === 'object' && account.metadata !== null ? account.metadata : {});
@@ -148,7 +146,7 @@ export async function runBackgroundRecalculation(
               const fromDate = await getAccountEarliestCalculationDate(
                 account.id,
                 userId,
-                account.metadata,
+                account.metadata as string | Record<string, unknown> | null,
                 dek
               );
               await generateHistoricalAccountSnapshots(account.id, userId, fromDate, today, dek);
@@ -163,7 +161,7 @@ export async function runBackgroundRecalculation(
         }
         await recalculateNetWorthSnapshots(userId, dek);
       } else if (specificType === 'realEstate') {
-        const relevant = decrypted.filter(a => MODEL_SNAPSHOT_TYPES.includes(a.type));
+        const relevant = decrypted.filter(a => (MODEL_SNAPSHOT_TYPES as readonly string[]).includes(a.type));
         for (const account of relevant) {
           await new Promise(resolve => setTimeout(resolve, 20));
           try {
@@ -198,6 +196,7 @@ export async function runBackgroundRecalculation(
       }
 
       invalidateUserSearchCache(userId);
+      invalidateUserServerCache(userId);
       logger.info('[startup-recalculation] Completed recalculation for user', { userId });
     } catch (userErr) {
       const errMsg = `User ${userId}: ${formatRecalculationError(userErr)}`;

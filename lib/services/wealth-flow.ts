@@ -73,7 +73,7 @@ const GROUP_CONFIG: Record<string, AccountGroupConfig> = {
 function getAccountGroup(type: string): string {
   const t = type.toLowerCase();
   if (['checking', 'savings', 'cash', 'hsachecking'].includes(t)) return 'cash';
-  if (['investment', 'brokerage', 'retirement', 'rothira', 'traditionalira', '401k', '403b', 'sepira', 'simpleira', 'hsa', 'health', '529', 'crypto', 'metals', 'otherinvestment', 'otherInvestment'].includes(t)) return 'investments';
+  if (['investment', 'brokerage', 'retirement', 'rothira', 'traditionalira', '401k', '403b', 'sepira', 'simpleira', 'hsa', 'health', '529', 'crypto', 'metals', 'stock_option', 'otherinvestment', 'otherInvestment'].includes(t)) return 'investments';
   if (isRealEstateType(t)) return 'real_estate';
   if (t === 'mortgage') return 'mortgage';
   if (['credit', 'loan', 'studentloan', 'autoloan', 'otherloan', 'otherliability', 'otherLiability', 'personal_loan', 'heloc'].includes(t) || isLiabilityAccount(t)) return 'credit_loans';

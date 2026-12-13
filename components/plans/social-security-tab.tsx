@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { runRetirementSimulation, EnginePlan } from '@/lib/services/retirement-engine';
 import { DEFAULT_2026_RULES } from '@/lib/constants/retirement-defaults';
 import { buildEnginePlan } from '@/lib/utils/build-engine-plan';
+import { getSsClaimingMultiplier, calculateSpousalSsMultiplier } from '@/lib/utils/social-security';
 import { formatCurrency } from '@/lib/utils/format';
 import { formatCompactCurrency } from '@/lib/utils/format';
 import {
@@ -99,24 +100,17 @@ export function SocialSecurityTab({
     });
   };
 
-  // SS Claiming Multipliers
-  const getSsMult = (claimingAge: number) => {
-    if (claimingAge <= 62) return 0.70;
-    if (claimingAge === 63) return 0.75;
-    if (claimingAge === 64) return 0.80;
-    if (claimingAge === 65) return 0.867;
-    if (claimingAge === 66) return 0.933;
-    if (claimingAge === 67) return 1.0;
-    if (claimingAge === 68) return 1.08;
-    if (claimingAge === 69) return 1.16;
-    return 1.24; // 70+
-  };
-
-  const primaryMonthlyAmount = primaryMonthlyPIA * getSsMult(primaryAge);
-  const effectiveSpousePIA = (enableSpousal && isMfj && primaryMonthlyPIA > 0)
-    ? Math.max(primaryMonthlyPIA * 0.5, spouseMonthlyPIA)
-    : spouseMonthlyPIA;
-  const spouseMonthlyAmount = effectiveSpousePIA * getSsMult(spouseAge);
+  const primaryMonthlyAmount = primaryMonthlyPIA * getSsClaimingMultiplier(primaryAge);
+  const spouseOwnMonthly = spouseMonthlyPIA * getSsClaimingMultiplier(spouseAge);
+  const spouseSpousalMonthly =
+    enableSpousal && isMfj && primaryMonthlyPIA > 0
+      ? primaryMonthlyPIA * 0.5 * calculateSpousalSsMultiplier(spouseAge)
+      : 0;
+  const spouseUsesSpousal = spouseSpousalMonthly > spouseOwnMonthly;
+  const spouseDisplayMult = spouseUsesSpousal
+    ? calculateSpousalSsMultiplier(spouseAge)
+    : getSsClaimingMultiplier(spouseAge);
+  const spouseMonthlyAmount = Math.max(spouseOwnMonthly, spouseSpousalMonthly);
   const totalAnnualHouseholdSS = (primaryMonthlyAmount + (isMfj ? spouseMonthlyAmount : 0)) * 12;
 
   // Run simulations for trajectories
@@ -184,7 +178,7 @@ export function SocialSecurityTab({
             Age {primaryAge}
           </div>
           <span className="text-[10px] text-muted-foreground block font-medium">
-            {(getSsMult(primaryAge) * 100).toFixed(0)}% of Full PIA
+            {(getSsClaimingMultiplier(primaryAge) * 100).toFixed(0)}% of Full PIA
           </span>
         </div>
 
@@ -211,7 +205,7 @@ export function SocialSecurityTab({
               {formatCurrency(spouseMonthlyAmount)}<span className="text-xs font-normal text-muted-foreground">/mo</span>
             </div>
             <span className="text-[10px] text-muted-foreground block font-medium">
-              Age {spouseAge} ({(getSsMult(spouseAge) * 100).toFixed(0)}% PIA)
+              Age {spouseAge} ({(spouseDisplayMult * 100).toFixed(0)}% {spouseUsesSpousal ? 'Spousal' : 'PIA'})
             </span>
           </div>
         )}
@@ -318,7 +312,7 @@ export function SocialSecurityTab({
                     Primary Claiming Age: <span className="font-mono text-primary text-sm">{primaryAge}</span>
                   </span>
                   <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-primary/10 text-primary">
-                    {formatCurrency(primaryMonthlyAmount)}/mo ({(getSsMult(primaryAge) * 100).toFixed(0)}%)
+                    {formatCurrency(primaryMonthlyAmount)}/mo ({(getSsClaimingMultiplier(primaryAge) * 100).toFixed(0)}%)
                   </span>
                 </div>
                 <Slider
@@ -348,7 +342,7 @@ export function SocialSecurityTab({
                       Spouse Claiming Age: <span className="font-mono text-purple-500 text-sm">{spouseAge}</span>
                     </span>
                     <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-purple-500/10 text-purple-500">
-                      {formatCurrency(spouseMonthlyAmount)}/mo ({(getSsMult(spouseAge) * 100).toFixed(0)}%)
+                      {formatCurrency(spouseMonthlyAmount)}/mo ({(spouseDisplayMult * 100).toFixed(0)}%)
                     </span>
                   </div>
                   <Slider

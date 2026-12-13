@@ -3,6 +3,7 @@ import { getDb } from '@/lib/db';
 import { categoryIncomeSummary, categories, paystubs } from '@/lib/db/schema';
 import { eq, and, gte, lte } from 'drizzle-orm';
 import { decryptRows, decryptField } from '@/lib/crypto';
+import { getDaysInYearMonth } from '@/lib/utils/date';
 import { formatDollar } from '../redact';
 import type { FinanceContext } from '@/lib/finance/context';
 import type { AskPack } from './index';
@@ -55,21 +56,26 @@ export const incomeBreakdownPack: AskPack<IncomeBreakdownParams> = {
     }
 
     // 2. Paystub totals (strictly no employer names or line item names)
+    const paystubEnabled = (ctx.settings as any)?.paystubEnabled !== false;
     const startDateFull = `${startStr}-01`;
-    const stubs = await db
-      .select({
-        gross: paystubs.grossCurrent,
-        taxes: paystubs.taxesCurrent,
-        deductions: paystubs.deductionsCurrent,
-        net: paystubs.netCurrent,
-      })
-      .from(paystubs)
-      .where(
-        and(
-          eq(paystubs.userId, ctx.userId),
-          gte(paystubs.checkDate, startDateFull)
-        )
-      );
+    const endDateFull = `${endStr}-${String(getDaysInYearMonth(endStr)).padStart(2, '0')}`;
+    const stubs = paystubEnabled
+      ? await db
+          .select({
+            gross: paystubs.grossCurrent,
+            taxes: paystubs.taxesCurrent,
+            deductions: paystubs.deductionsCurrent,
+            net: paystubs.netCurrent,
+          })
+          .from(paystubs)
+          .where(
+            and(
+              eq(paystubs.userId, ctx.userId),
+              gte(paystubs.checkDate, startDateFull),
+              lte(paystubs.checkDate, endDateFull)
+            )
+          )
+      : [];
 
     const decryptedStubs = await decryptRows('paystubs', stubs, ctx.dek);
     let totalGross = 0;

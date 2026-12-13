@@ -106,16 +106,18 @@ export async function GET(request: Request) {
         });
 
         const propertyValue = parseFloat(property.balance);
-        const totalMortgageBalance = linkedMortgages.reduce(
-          (sum, m) => sum + parseFloat(m.balance),
-          0
-        );
-        const equity = propertyValue - Math.abs(totalMortgageBalance);
-        const ltv = propertyValue > 0 ? (Math.abs(totalMortgageBalance) / propertyValue) * 100 : 0;
+        const totalMortgageBalance = linkedMortgages.reduce((sum, m) => {
+          const mMeta = parseMetadata(m.metadata);
+          const status = typeof mMeta.mortgageStatus === 'string' ? mMeta.mortgageStatus : 'active';
+          if (status === 'paid_off' || status === 'refinanced') return sum;
+          return sum + Math.abs(parseFloat(m.balance) || 0);
+        }, 0);
+        const equity = propertyValue - totalMortgageBalance;
+        const ltv = propertyValue > 0 ? (totalMortgageBalance / propertyValue) * 100 : 0;
         const sellerClosingCostPercent = typeof meta.sellerClosingCostPercent === 'number' && meta.sellerClosingCostPercent >= 0
           ? meta.sellerClosingCostPercent
           : 8.0;
-        const saleProceeds = propertyValue * (1 - sellerClosingCostPercent / 100) - Math.abs(totalMortgageBalance);
+        const saleProceeds = propertyValue * (1 - sellerClosingCostPercent / 100) - totalMortgageBalance;
 
         const snapshotsConditions = [
           eq(accountSnapshots.userId, userId),
@@ -197,7 +199,7 @@ export async function GET(request: Request) {
           equity,
           ltv,
           sellerClosingCostPercent,
-          saleProceeds: Math.max(0, saleProceeds),
+          saleProceeds,
           snapshots: decryptedSnapshots,
           mortgageSnapshots: decryptedMortgageSnapshots,
         };
@@ -205,7 +207,7 @@ export async function GET(request: Request) {
     );
 
     const totalValue = properties.reduce((s, p) => s + p.value, 0);
-    const totalMortgage = properties.reduce((s, p) => s + p.linkedMortgages.reduce((ms, m) => ms + Math.abs(m.balance), 0), 0);
+    const totalMortgage = properties.reduce((s, p) => s + p.mortgageBalance, 0);
     const totalEquity = properties.reduce((s, p) => s + p.equity, 0);
     const overallLtv = totalValue > 0 ? (totalMortgage / totalValue) * 100 : 0;
 

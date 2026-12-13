@@ -18,7 +18,7 @@ export type { QuoteData };
 const cache = new Map<string, { data: QuoteData; expiresAt: number }>();
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 
-const QUOTE_TICKER_RE = /^[A-Z][A-Z0-9.\-]{0,11}$/;
+const QUOTE_TICKER_RE = /^[A-Z0-9][A-Z0-9.\-=]{0,11}$/;
 
 function isValidTickerInput(input: string): boolean {
   return QUOTE_TICKER_RE.test(input);

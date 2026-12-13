@@ -120,7 +120,8 @@ export function ScenariosTab({
     const simTaxOptimized = runRetirementSimulation(stratTaxOptimized);
     const simRothLadder = runRetirementSimulation(stratRothLadder);
 
-    const inflationRate = (Number(plan?.settings?.fixedInflationRate ?? 3.0) || 0) / 100;
+    const parsedInf = parseFloat(plan?.settings?.fixedInflationRate);
+    const inflationRate = (Number.isFinite(parsedInf) ? parsedInf : 3.0) / 100;
     const disc = (idx: number) => (dollarMode === 'real' ? Math.pow(1 + inflationRate, idx) : 1);
 
     const getSimSummary = (sim: any) => {
@@ -136,8 +137,8 @@ export function ScenariosTab({
       }, 0);
       const effectiveTaxRate = totalRealizedIncome > 0 ? (rawTotalTaxes / totalRealizedIncome) * 100 : 0;
       const maxRmd = Math.max(0, ...sim.yearlyResults.map((y: any, idx: number) => (y.rmdMandatoryDrawdown || y.rmdAmount || 0) / disc(idx)));
-      const ranOutOfMoney = sim.yearlyResults.some((y: any) => y.netWorth <= 0);
-      const depletionYear = sim.yearlyResults.find((y: any) => y.netWorth <= 0);
+      const ranOutOfMoney = sim.yearlyResults.some((y: any) => y.netWorth <= 0 || (y.shortfall ?? 0) > 1);
+      const depletionYear = sim.yearlyResults.find((y: any) => y.netWorth <= 0 || (y.shortfall ?? 0) > 1);
       const depletionAge = sim.depletionAge || (depletionYear ? (depletionYear.primaryAge ?? depletionYear.age) : undefined);
       return {
         endNW,

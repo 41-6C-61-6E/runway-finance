@@ -156,14 +156,57 @@ export function calcRemaining(
  * Caps at `remaining` when <= 30 days remain (never extrapolates 1-day shortfalls to absurd monthly rates).
  * Returns null if no target date or remaining is 0.
  */
-export function calcMonthlySavings(remaining: number, daysRemaining: number | null): number | null {
+export function calcMonthlySavings(
+  remaining: number,
+  daysRemaining: number | null,
+  expectedAnnualReturn?: number,
+  currentAmount?: number,
+  targetAmount?: number
+): number | null {
   if (remaining <= 0 || daysRemaining === null || daysRemaining <= 0) return null;
   if (daysRemaining <= 30) {
     return Math.ceil(remaining * 100) / 100;
   }
   const months = daysRemaining / 30.4375;
   if (months <= 0) return null;
+  const annualRate = expectedAnnualReturn && expectedAnnualReturn > 0 ? expectedAnnualReturn : 0;
+  if (annualRate > 0) {
+    const rm = Math.pow(1 + annualRate / 100, 1 / 12) - 1;
+    const compoundFactor = Math.pow(1 + rm, months);
+    const inferredTarget = targetAmount !== undefined && targetAmount > 0
+      ? targetAmount
+      : (currentAmount ?? 0) + remaining;
+    const inferredCurrent = currentAmount !== undefined
+      ? currentAmount
+      : Math.max(0, inferredTarget - remaining);
+    const fvCurrent = inferredCurrent * compoundFactor;
+    if (fvCurrent >= inferredTarget) return 0;
+    const denom = compoundFactor - 1;
+    if (denom > 0) {
+      return Math.ceil((((inferredTarget - fvCurrent) * rm) / denom) * 100) / 100;
+    }
+  }
   return Math.ceil((remaining / months) * 100) / 100;
+}
+
+/**
+ * Compute dynamic projection horizon (120–240 months) from goal target dates.
+ */
+export function calcDynamicProjectionMonths(
+  goals: Array<{ status?: string | null; targetDate?: string | null }> | null | undefined,
+  defaultMonths: number = 120,
+  maxMonths: number = 240
+): number {
+  if (!goals || goals.length === 0) return defaultMonths;
+  let horizon = defaultMonths;
+  for (const g of goals) {
+    if (g.status && g.status !== 'active') continue;
+    const months = getMonthsUntilDate(g.targetDate);
+    if (months !== null && months > horizon) {
+      horizon = months;
+    }
+  }
+  return Math.min(maxMonths, Math.max(defaultMonths, horizon));
 }
 
 /**

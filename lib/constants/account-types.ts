@@ -4,6 +4,7 @@ export { REAL_ESTATE_SUBTYPES };
 export const TYPE_HIERARCHY: Record<string, { group: string; subGroup: string; icon: string }> = {
   checking:   { group: 'Banking',       subGroup: 'Cash & Checking',  icon: '🏦' },
   savings:    { group: 'Banking',       subGroup: 'Savings',          icon: '🏦' },
+  cash:       { group: 'Banking',       subGroup: 'Cash',             icon: '💵' },
   other:      { group: 'Banking',       subGroup: 'Cash & Checking',  icon: '🏦' },
   credit:     { group: 'Credit',        subGroup: 'Credit Cards',     icon: '💳' },
   investment: { group: 'Investments',   subGroup: 'Taxable Brokerage', icon: '📈' },
@@ -49,12 +50,13 @@ export const TYPE_HIERARCHY: Record<string, { group: string; subGroup: string; i
 export const GROUP_ORDER: string[] = ['Banking', 'Credit', 'Investments', 'Real Estate', 'Loans', 'Liabilities', 'Assets'];
 
 export function getHierarchy(type: string): { group: string; subGroup: string; icon: string } {
-  return TYPE_HIERARCHY[type] || { group: 'Other', subGroup: 'Other', icon: '📁' };
+  return TYPE_HIERARCHY[type] || TYPE_HIERARCHY[type.toLowerCase()] || { group: 'Other', subGroup: 'Other', icon: '📁' };
 }
 
 export const ACCOUNT_TYPE_LABELS: Record<string, string> = {
   checking: 'Checking',
   savings: 'Savings',
+  cash: 'Cash',
   other: 'Other',
   credit: 'Credit',
   loan: 'Loan',

@@ -99,7 +99,8 @@ export function FireProjectionsSidePanel({
         }, 0) / totalBal
       : 7.0;
 
-    const inflation = parseFloat(plan?.settings?.fixedInflationRate || '3.0');
+    const parsedInf = parseFloat(String(plan?.settings?.fixedInflationRate ?? ''));
+    const inflation = Number.isFinite(parsedInf) ? parsedInf : 3.0;
     const realReturnRate = Math.max(0.5, weightedGrowth - inflation);
     const coastTarget = fireNumber > 0 ? fireNumber / Math.pow(1 + realReturnRate / 100, yearsToRetire) : 0;
     const progress = coastTarget > 0 ? Math.min(100, (currentNetWorth / coastTarget) * 100) : 0;

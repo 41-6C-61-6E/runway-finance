@@ -160,8 +160,12 @@ export const GET = withAuthAndDek(async (req: Request, { userId, dek }) => {
 
     const allocatedAmount = alloc
       ? alloc.allocatedAmount
-      : goal.linkedAccountId && persistedAlloc > 0
-        ? persistedAlloc
+      : goal.linkedAccountId
+        ? goal.status === 'completed'
+          ? persistedAlloc
+          : goal.status === 'paused' || goal.status === 'pending'
+            ? 0
+            : (persistedAlloc > 0 ? persistedAlloc : currentAmt)
         : currentAmt;
 
     return {
@@ -205,8 +209,8 @@ export const POST = withAuthAndDek(async (req: Request, { userId, dek }) => {
     ? NaN
     : Number(targetAmount);
 
-  if (!name || !type || !Number.isFinite(parsedTarget) || parsedTarget < 0) {
-    return apiBadRequest('name, type, and a non-negative targetAmount are required');
+  if (!name || !type || !Number.isFinite(parsedTarget) || parsedTarget < 0 || (type !== 'payoff' && parsedTarget <= 0)) {
+    return apiBadRequest(type === 'payoff' ? 'name, type, and a non-negative targetAmount are required' : 'name, type, and a positive targetAmount are required');
   }
 
   let resolvedSortOrder = sortOrder != null && sortOrder !== '' ? Number(sortOrder) : NaN;
@@ -222,11 +226,33 @@ export const POST = withAuthAndDek(async (req: Request, { userId, dek }) => {
     resolvedSortOrder = maxSort + 1;
   }
 
-  const parsedCurrent = parseFloat(String(currentAmount ?? 0)) || 0;
-  const parsedInitial =
+  const parsedCurrent = Math.max(0, parseFloat(String(currentAmount ?? 0)) || 0);
+  let parsedInitial =
     initialAmount !== undefined && initialAmount !== null && initialAmount !== ''
-      ? parseFloat(String(initialAmount)) || 0
+      ? Math.max(0, parseFloat(String(initialAmount)) || 0)
       : parsedCurrent;
+
+  if (type === 'payoff' && linkedAccountId && parsedInitial <= 0) {
+    try {
+      const [acctRow] = await getDb()
+        .select({ balance: accounts.balance })
+        .from(accounts)
+        .where(and(eq(accounts.id, linkedAccountId), eq(accounts.userId, userId)))
+        .limit(1);
+      if (acctRow?.balance !== undefined) {
+        const acctBal = parseFloat(await decryptField(acctRow.balance, dek));
+        if (Number.isFinite(acctBal) && Math.abs(acctBal) > 0) {
+          parsedInitial = Math.abs(acctBal);
+        }
+      }
+    } catch {
+      // Ignore lookup fallback errors
+    }
+  }
+
+  const clampedPercentage = percentage != null && percentage !== ''
+    ? Math.max(0, Math.min(100, parseFloat(String(percentage)) || 0))
+    : 100;
 
   const encryptedValues = await encryptRow(
     'financial_goals',
@@ -242,8 +268,8 @@ export const POST = withAuthAndDek(async (req: Request, { userId, dek }) => {
       categoryId: categoryId || null,
       status: status || 'active',
       linkedAccountId: linkedAccountId || null,
-      percentage: percentage != null && percentage !== '' ? String(percentage) : '100',
-      reserve: reserve != null && reserve !== '' ? formatToCents(parseFloat(String(reserve)) || 0) : '0.00',
+      percentage: String(clampedPercentage),
+      reserve: reserve != null && reserve !== '' ? formatToCents(Math.max(0, parseFloat(String(reserve)) || 0)) : '0.00',
       sortOrder: resolvedSortOrder,
       spendOnCompletion: typeof spendOnCompletion === 'boolean' ? spendOnCompletion : null,
       expectedAnnualReturn:
@@ -304,12 +330,22 @@ export const PATCH = withAuthAndDek(async (req: Request, { userId, dek }) => {
   if (updates.name !== undefined) updateData.name = updates.name;
   if (updates.description !== undefined) updateData.description = updates.description;
   if (updates.type !== undefined) updateData.type = updates.type;
-  if (updates.targetAmount !== undefined) updateData.targetAmount = formatToCents(Math.max(0, parseFloat(String(updates.targetAmount)) || 0));
+  const effectiveType = updates.type ?? existing[0].type;
+  if (updates.targetAmount !== undefined) {
+    const parsedTargetPatch = parseFloat(String(updates.targetAmount));
+    if (!Number.isFinite(parsedTargetPatch) || parsedTargetPatch < 0 || (effectiveType !== 'payoff' && parsedTargetPatch <= 0)) {
+      return apiBadRequest(effectiveType === 'payoff' ? 'targetAmount must be non-negative' : 'targetAmount must be positive');
+    }
+    updateData.targetAmount = formatToCents(parsedTargetPatch);
+  }
   if (updates.currentAmount !== undefined) updateData.currentAmount = formatToCents(Math.max(0, parseFloat(String(updates.currentAmount)) || 0));
   if (updates.initialAmount !== undefined) updateData.initialAmount = formatToCents(Math.max(0, parseFloat(String(updates.initialAmount)) || 0));
   if (updates.targetDate !== undefined) updateData.targetDate = updates.targetDate || null;
   if (updates.categoryId !== undefined) updateData.categoryId = updates.categoryId || null;
-  if (updates.percentage !== undefined) updateData.percentage = String(updates.percentage);
+  if (updates.percentage !== undefined) {
+    const clampedPct = Math.max(0, Math.min(100, parseFloat(String(updates.percentage)) || 0));
+    updateData.percentage = String(clampedPct);
+  }
   if (updates.reserve !== undefined) updateData.reserve = formatToCents(Math.max(0, parseFloat(String(updates.reserve)) || 0));
   if (updates.status !== undefined) updateData.status = updates.status;
   if (updates.sortOrder !== undefined) updateData.sortOrder = Number(updates.sortOrder);
@@ -332,7 +368,9 @@ export const PATCH = withAuthAndDek(async (req: Request, { userId, dek }) => {
 
   const effectiveLinkedId =
     updates.linkedAccountId !== undefined ? updates.linkedAccountId : existing[0].linkedAccountId;
-  if (updates.status === 'completed' && effectiveLinkedId) {
+  if ((updates.status === 'paused' || updates.status === 'pending') && effectiveLinkedId) {
+    updateData.allocatedAmount = '0.00';
+  } else if (updates.status === 'completed' && effectiveLinkedId) {
     try {
       const currentAllocation = await getGoalAllocation(goalId, userId, dek);
       if (currentAllocation) {

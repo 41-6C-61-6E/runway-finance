@@ -1,4 +1,5 @@
 import type { PlanData } from '../details/types';
+import { getRmdStartAge } from '@/lib/constants/retirement-defaults';
 import React from 'react';
 import {
   Palmtree,
@@ -49,18 +50,23 @@ export function buildMilestoneCallouts({
       note: 'Primary career end • Distribution phase begins',
     },
     ...(Boolean(plan?.hasSpouse || plan?.filingStatus === 'married_joint')
-      ? [
-          {
-            age: localSpouseRetirementAge,
-            title: `${plan?.spouseName || 'Spouse'} Retirement`,
-            year: (plan?.spouseBirthYear ? Number(plan.spouseBirthYear) : birthYear) + localSpouseRetirementAge,
-            icon: Users,
-            emoji: '👥',
-            color: 'text-indigo-500',
-            stroke: '#6366f1',
-            note: `${plan?.spouseName || 'Spouse'} target career end`,
-          },
-        ]
+      ? (() => {
+          const spouseBirth = plan?.spouseBirthYear ? Number(plan.spouseBirthYear) : birthYear;
+          const spouseRetYear = spouseBirth + localSpouseRetirementAge;
+          const spouseRetPrimaryAge = spouseRetYear - birthYear;
+          return [
+            {
+              age: spouseRetPrimaryAge,
+              title: `${plan?.spouseName || 'Spouse'} Retirement`,
+              year: spouseRetYear,
+              icon: Users,
+              emoji: '👥',
+              color: 'text-indigo-500',
+              stroke: '#6366f1',
+              note: `${plan?.spouseName || 'Spouse'} target career end (spouse age ${localSpouseRetirementAge})`,
+            },
+          ];
+        })()
       : []),
     {
       age: 50,
@@ -70,7 +76,7 @@ export function buildMilestoneCallouts({
       emoji: '💡',
       color: 'text-blue-500',
       stroke: '#3b82f6',
-      note: 'IRA +$1k & 401(k) +$7.5k annual catch-up limits unlocked',
+      note: 'IRA +$1.1k & 401(k) +$8k annual catch-up limits unlocked',
     },
     {
       age: 55,
@@ -102,16 +108,21 @@ export function buildMilestoneCallouts({
       stroke: '#06b6d4',
       note: '100% Full Retirement Age SS benefit payout',
     },
-    {
-      age: 73,
-      title: 'RMD Mandatory Start',
-      year: birthYear + 73,
-      icon: Flag,
-      emoji: '🚩',
-      color: 'text-rose-500',
-      stroke: '#f43f5e',
-      note: 'Required Minimum Distributions start for tax-deferred accounts',
-    },
+    ...(() => {
+      const rmdAge = getRmdStartAge(birthYear);
+      return [
+        {
+          age: rmdAge,
+          title: 'RMD Mandatory Start',
+          year: birthYear + rmdAge,
+          icon: Flag,
+          emoji: '🚩',
+          color: 'text-rose-500',
+          stroke: '#f43f5e',
+          note: `Required Minimum Distributions start at age ${rmdAge} for tax-deferred accounts`,
+        },
+      ];
+    })(),
   ];
 
   return list

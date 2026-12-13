@@ -20,6 +20,7 @@ import {
 import { formatCurrency, formatPercent } from '@/lib/utils/format';
 import { formatSafeUTCDate } from '@/lib/utils/date';
 import { usePrivacyMode } from '@/components/privacy-mode-provider';
+import { useUserSettings } from '@/components/user-settings-provider';
 import { formatChartYAxisCurrency, formatChartXAxisDate, getChartXTicksUnified, formatChartDateRange } from '@/lib/utils/chart-format';
 import {
   computeMovingAverage,
@@ -74,6 +75,8 @@ import { usePersistentState } from '@/lib/hooks/use-persistent-state';
 export function NetWorthChart() {
   const router = useRouter();
   const { privacyMode } = usePrivacyMode();
+  const { settings } = useUserSettings() ?? {};
+  const baseCurrency = settings?.currency || 'USD';
   const {
     timeframe, setTimeframe,
     windowEnd, setWindowEnd,
@@ -110,6 +113,11 @@ export function NetWorthChart() {
   });
   
   const chartData = chartResponse?.data || [];
+  const rawByDate = useMemo(() => {
+    const map = new Map<string, ChartPoint>();
+    for (const pt of chartData) map.set(pt.date, pt);
+    return map;
+  }, [chartData]);
   const error = queryError ? (queryError instanceof Error ? queryError.message : 'Unknown error') : null;
 
   const processedData = useMemo(() => {
@@ -180,13 +188,13 @@ export function NetWorthChart() {
   }, [chartData, timeframe]);
 
   const srSummary = useMemo(() => {
-    if (processedData.length === 0) return '';
-    const latestPoint = processedData[processedData.length - 1];
-    const firstPoint = processedData[0];
+    if (chartData.length === 0) return '';
+    const latestPoint = chartData[chartData.length - 1];
+    const firstPoint = chartData[0];
     const diff = latestPoint.netWorth - firstPoint.netWorth;
     const direction = diff >= 0 ? 'increased' : 'decreased';
-    return `Net Worth is currently ${formatCurrency(latestPoint.netWorth)} as of ${formatSafeUTCDate(latestPoint.date, { month: 'long', day: 'numeric', year: 'numeric' })}. Over the selected timeframe, it has ${direction} by ${formatCurrency(Math.abs(diff))}.`;
-  }, [processedData]);
+    return `Net Worth is currently ${formatCurrency(latestPoint.netWorth, baseCurrency)} as of ${formatSafeUTCDate(latestPoint.date, { month: 'long', day: 'numeric', year: 'numeric' })}. Over the selected timeframe, it has ${direction} by ${formatCurrency(Math.abs(diff), baseCurrency)}.`;
+  }, [chartData, baseCurrency]);
 
   const { barData, bucketSize } = useMemo(
     () => chartResponse?.changeBars ?? computeNetWorthChangeBarData(chartData),
@@ -299,32 +307,33 @@ export function NetWorthChart() {
   }, [bucketSize, timeframe]);
 
   const formatAreaYTick = useCallback((v: number) => {
-    return formatChartYAxisCurrency(v, areaYDomain[0], areaYDomain[1]);
-  }, [areaYDomain]);
+    return formatChartYAxisCurrency(v, areaYDomain[0], areaYDomain[1], baseCurrency);
+  }, [areaYDomain, baseCurrency]);
 
   const formatBarYTick = useCallback((v: number) => {
     if (showPercent) {
       return formatPercent(v, 1);
     }
-    return formatChartYAxisCurrency(v, barYDomain[0], barYDomain[1]);
-  }, [barYDomain, showPercent]);
+    return formatChartYAxisCurrency(v, barYDomain[0], barYDomain[1], baseCurrency);
+  }, [barYDomain, showPercent, baseCurrency]);
 
   const AreaTooltip = useCallback(({ active, payload }: any) => {
     if (!active || !payload || !payload.length) return null;
-    const point = payload[0].payload;
+    const smoothedPoint = payload[0].payload;
+    const point = rawByDate.get(smoothedPoint.date) || smoothedPoint;
     return (
       <ChartTooltip>
         <TooltipHeader>{formatSafeUTCDate(point.date, { month: 'short', day: 'numeric', year: 'numeric' })}</TooltipHeader>
         <TooltipRow
           label="Net Worth"
-          value={formatCurrency(point.netWorth)}
+          value={formatCurrency(point.netWorth, baseCurrency)}
           color={point.netWorth >= 0 ? 'var(--color-chart-1)' : 'var(--color-status-negative)'}
         />
-        <TooltipRow label="Total Assets" value={formatCurrency(point.totalAssets)} color="var(--color-chart-1)" />
-        <TooltipRow label="Total Liabilities" value={formatCurrency(point.totalLiabilities)} color="var(--color-destructive)" />
+        <TooltipRow label="Total Assets" value={formatCurrency(point.totalAssets, baseCurrency)} color="var(--color-chart-1)" />
+        <TooltipRow label="Total Liabilities" value={formatCurrency(point.totalLiabilities, baseCurrency)} color="var(--color-destructive)" />
       </ChartTooltip>
     );
-  }, []);
+  }, [rawByDate, baseCurrency]);
 
   const BarTooltip = useCallback(({ active, payload }: any) => {
     if (!active || !payload || !payload.length) return null;
@@ -346,30 +355,30 @@ export function NetWorthChart() {
           <>
             <TooltipRow
               label="Change (%)"
-              value={formatPercent(point.percentChange)}
+              value={point.startNetWorth === 0 && point.change !== 0 ? '—' : formatPercent(point.percentChange)}
               color={point.percentChange >= 0 ? 'var(--color-chart-1)' : 'var(--color-status-negative)'}
             />
             <TooltipRow
               label="Change"
-              value={`${point.change >= 0 ? '+' : ''}${formatCurrency(point.change)}`}
+              value={`${point.change >= 0 ? '+' : ''}${formatCurrency(point.change, baseCurrency)}`}
               color={point.change >= 0 ? 'var(--color-chart-1)' : 'var(--color-status-negative)'}
             />
           </>
         ) : (
           <TooltipRow
             label="Change"
-            value={`${point.change >= 0 ? '+' : ''}${formatCurrency(point.change)}`}
+            value={`${point.change >= 0 ? '+' : ''}${formatCurrency(point.change, baseCurrency)}`}
             color={point.change >= 0 ? 'var(--color-chart-1)' : 'var(--color-status-negative)'}
           />
         )}
-        <TooltipRow label="Starting Net Worth" value={formatCurrency(point.startNetWorth)} color="var(--color-chart-1)" />
-        <TooltipRow label="Ending Net Worth" value={formatCurrency(point.endNetWorth)} color="var(--color-chart-1)" />
+        <TooltipRow label="Starting Net Worth" value={formatCurrency(point.startNetWorth, baseCurrency)} color="var(--color-chart-1)" />
+        <TooltipRow label="Ending Net Worth" value={formatCurrency(point.endNetWorth, baseCurrency)} color="var(--color-chart-1)" />
         <div className="mt-1.5 pt-1 border-t border-border/30 text-[10px] text-muted-foreground/80">
           Click bar to view wealth flow
         </div>
       </ChartTooltip>
     );
-  }, [showPercent]);
+  }, [showPercent, baseCurrency]);
 
   if (loading) {
     return (

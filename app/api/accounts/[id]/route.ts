@@ -5,7 +5,7 @@ import { accounts, accountTags, tags, simplifinConnections, plaidConnections, ac
 import { eq, and, or } from 'drizzle-orm';
 import { logger } from '@/lib/logger';
 import { getSessionDEK } from '@/lib/crypto-context';
-import { decryptRow, encryptRow, decryptField } from '@/lib/crypto';
+import { decryptRow, encryptRow, decryptField, encryptField } from '@/lib/crypto';
 import {
   createAccountSnapshots,
   createNetWorthSnapshot,
@@ -13,6 +13,9 @@ import {
   updateCategorySpendingSummaries,
   updateMonthlyCashFlowSummaries,
 } from '@/lib/services/sync';
+import { recalculateNetWorthSnapshots } from '@/lib/services/account-history';
+import { MODEL_SNAPSHOT_TYPES } from '@/lib/utils/account-scope';
+import { formatToCents } from '@/lib/utils/format';
 import { invalidateUserServerCache } from '@/lib/server-cache';
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -114,7 +117,17 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   if (body.isExcludedFromNetWorth !== undefined) updateData.isExcludedFromNetWorth = body.isExcludedFromNetWorth;
   if (body.displayOrder !== undefined) updateData.displayOrder = body.displayOrder;
   if (body.type !== undefined) updateData.type = body.type;
-  if (body.balance !== undefined) updateData.balance = String(body.balance);
+  if (body.balance !== undefined) {
+    const parsedBal = typeof body.balance === 'number' ? body.balance : parseFloat(String(body.balance));
+    if (!Number.isFinite(parsedBal)) {
+      return NextResponse.json(
+        { error: 'validation_error', message: 'Invalid balance value' },
+        { status: 400 }
+      );
+    }
+    updateData.balance = formatToCents(parsedBal);
+    updateData.balanceDate = new Date();
+  }
   if (body.metadata !== undefined) updateData.metadata = body.metadata;
   if (body.connectionId !== undefined) updateData.connectionId = body.connectionId;
   if (body.plaidConnectionId !== undefined) updateData.plaidConnectionId = body.plaidConnectionId;
@@ -292,8 +305,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     // Run historical snapshots regeneration in background
     (async () => {
       try {
-        const SNAPSHOT_TYPES = ['realestate', 'primaryhome', 'secondaryhome', 'rentalproperty', 'commercial', 'land', 'otherrealestate', 'vehicle', 'metals', 'mortgage'];
-        if (SNAPSHOT_TYPES.includes(decrypted.type)) {
+        if ((MODEL_SNAPSHOT_TYPES as readonly string[]).includes(decrypted.type)) {
           const { readApiConfig } = await import('@/lib/services/manual-accounts');
           const { generateAssetHistorySnapshots } = await import('@/lib/services/asset-estimator');
           const apiConfig = await readApiConfig(userId);
@@ -356,9 +368,15 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     body.type !== undefined
   ) {
     const today = new Date().toISOString().split('T')[0];
+    const shouldRecalcHistory =
+      body.isHidden !== undefined ||
+      body.isExcludedFromNetWorth !== undefined ||
+      body.type !== undefined;
     Promise.all([
       createAccountSnapshots(userId, dek, today),
-      createNetWorthSnapshot(userId, dek, today, { skipNotifications: true }),
+      shouldRecalcHistory
+        ? recalculateNetWorthSnapshots(userId, dek)
+        : createNetWorthSnapshot(userId, dek, today, { skipNotifications: true }),
       updateMonthlyCashFlowSummaries(userId, dek),
       updateCategorySpendingSummaries(userId, dek),
       updateCategoryIncomeSummaries(userId, dek),
@@ -412,25 +430,36 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     );
   }
 
+  const dek = await getSessionDEK();
+
   // Delete the account and cascade cleanup of snapshots, tags, and cross-linked metadata
   const db = getDb();
   await db.transaction(async (tx) => {
-    // Clean up cross-linked mortgage / property metadata
+    // Clean up cross-linked mortgage / property metadata (decrypting first!)
     if (account.type === 'mortgage') {
       const userAccts = await tx
         .select()
         .from(accounts)
         .where(eq(accounts.userId, userId));
       for (const a of userAccts) {
-        let metaObj: any = null;
-        if (typeof a.metadata === 'string') {
-          try { metaObj = JSON.parse(a.metadata); } catch {}
-        } else if (a.metadata && typeof a.metadata === 'object') {
-          metaObj = a.metadata;
+        if (!a.metadata) continue;
+        let metaObj: Record<string, unknown> | null = null;
+        try {
+          const decryptedMeta = dek && typeof a.metadata === 'string'
+            ? await decryptField(a.metadata, dek)
+            : a.metadata;
+          if (typeof decryptedMeta === 'string') {
+            metaObj = JSON.parse(decryptedMeta) as Record<string, unknown>;
+          } else if (decryptedMeta && typeof decryptedMeta === 'object') {
+            metaObj = decryptedMeta as Record<string, unknown>;
+          }
+        } catch {
+          metaObj = null;
         }
         if (metaObj && Array.isArray(metaObj.mortgageAccountIds) && metaObj.mortgageAccountIds.includes(id)) {
-          metaObj.mortgageAccountIds = metaObj.mortgageAccountIds.filter((mid: string) => mid !== id);
-          const updatedMeta = JSON.stringify(metaObj);
+          metaObj.mortgageAccountIds = metaObj.mortgageAccountIds.filter((mid: unknown) => mid !== id);
+          const jsonStr = JSON.stringify(metaObj);
+          const updatedMeta = dek ? await encryptField(jsonStr, dek) : jsonStr;
           await tx.update(accounts).set({ metadata: updatedMeta }).where(eq(accounts.id, a.id));
         }
       }
@@ -440,15 +469,24 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
         .from(accounts)
         .where(and(eq(accounts.userId, userId), eq(accounts.type, 'mortgage')));
       for (const m of userMortgages) {
-        let mMetaObj: any = null;
-        if (typeof m.metadata === 'string') {
-          try { mMetaObj = JSON.parse(m.metadata); } catch {}
-        } else if (m.metadata && typeof m.metadata === 'object') {
-          mMetaObj = m.metadata;
+        if (!m.metadata) continue;
+        let mMetaObj: Record<string, unknown> | null = null;
+        try {
+          const decryptedMeta = dek && typeof m.metadata === 'string'
+            ? await decryptField(m.metadata, dek)
+            : m.metadata;
+          if (typeof decryptedMeta === 'string') {
+            mMetaObj = JSON.parse(decryptedMeta) as Record<string, unknown>;
+          } else if (decryptedMeta && typeof decryptedMeta === 'object') {
+            mMetaObj = decryptedMeta as Record<string, unknown>;
+          }
+        } catch {
+          mMetaObj = null;
         }
         if (mMetaObj && mMetaObj.linkedPropertyId === id) {
           delete mMetaObj.linkedPropertyId;
-          const updatedMeta = JSON.stringify(mMetaObj);
+          const jsonStr = JSON.stringify(mMetaObj);
+          const updatedMeta = dek ? await encryptField(jsonStr, dek) : jsonStr;
           await tx.update(accounts).set({ metadata: updatedMeta }).where(eq(accounts.id, m.id));
         }
       }
@@ -465,14 +503,12 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
   invalidateUserSearchCache(userId);
   invalidateUserServerCache(userId);
 
-
   // Recalculate snapshots and summaries in the background
-  const dek = await getSessionDEK();
   const today = new Date().toISOString().split('T')[0];
   try {
     await Promise.all([
       createAccountSnapshots(userId, dek, today),
-      createNetWorthSnapshot(userId, dek, today, { skipNotifications: true }),
+      recalculateNetWorthSnapshots(userId, dek),
       updateMonthlyCashFlowSummaries(userId, dek),
       updateCategorySpendingSummaries(userId, dek),
       updateCategoryIncomeSummaries(userId, dek),

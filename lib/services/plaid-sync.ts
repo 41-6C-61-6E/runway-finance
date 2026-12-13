@@ -255,8 +255,9 @@ export async function syncPlaidConnection(
             merchant_name: it.type ? `Investment ${it.type}` : 'Investment Transaction',
             pending: false,
             payment_meta: {
-              reference_number: it.subtype || null,
+              reference_number: it.subtype || it.type || null,
             },
+            _invType: it.type || null,
           };
           addedTxns.push(pt);
         }
@@ -547,7 +548,7 @@ export async function syncPlaidConnection(
                 accountId: upserted.id,
                 snapshotDate: todayStr,
                 securityId: h.securityId,
-                ticker: h.ticker,
+                ticker: h.ticker ? await encryptField(h.ticker, dek) : null,
                 name: encryptedName,
                 quantity: encryptedQty,
                 price: encryptedPrice,
@@ -603,6 +604,18 @@ export async function syncPlaidConnection(
     const plaidLargeTxEnabled = plaidLargeTxSettingsRow?.notifyLargeTransactions ?? false;
     const plaidLargeTxThreshold = plaidLargeTxSettingsRow?.largeTransactionThreshold ?? 100;
 
+    // Resolve user's transfer category once so internal investment trades & Plaid
+    // TRANSFER_IN / TRANSFER_OUT / LOAN_PAYMENTS don't pollute household spending/income.
+    let defaultTransferCategoryId: string | null = null;
+    try {
+      const [transferCat] = await getDb()
+        .select({ id: categories.id })
+        .from(categories)
+        .where(and(eq(categories.userId, userId), eq(categories.categoryType, 'transfer')))
+        .limit(1);
+      defaultTransferCategoryId = transferCat?.id ?? null;
+    } catch { /* non-fatal */ }
+
     for (const pt of allIncomingTxns) {
       const accountId = externalIdToAccountId.get(pt.account_id);
       if (!accountId) continue;
@@ -614,6 +627,15 @@ export async function syncPlaidConnection(
 
       const txDate = pt.authorized_date || pt.date;
       const txPostedDate = pt.date || null;
+
+      const invType = (pt as { _invType?: string | null })._invType;
+      const pfcPrimary = pt.personal_finance_category?.primary;
+      const isAutoTransfer =
+        invType === 'buy' ||
+        invType === 'sell' ||
+        pfcPrimary === 'TRANSFER_IN' ||
+        pfcPrimary === 'TRANSFER_OUT' ||
+        pfcPrimary === 'LOAN_PAYMENTS';
 
       const txData = {
         userId: userId,
@@ -633,6 +655,7 @@ export async function syncPlaidConnection(
             ? await encryptField(`[${pt.personal_finance_category.primary}]`, dek)
             : null,
         pending: isPending,
+        ...(isAutoTransfer && defaultTransferCategoryId ? { categoryId: defaultTransferCategoryId } : {}),
       };
 
       rawTxData.push({
@@ -912,6 +935,11 @@ export async function syncPlaidConnection(
       logger.error(`${LOG_TAG} Failed to delete old pending transactions (non-fatal):`, err);
     });
 
+    // Invalidate search cache BEFORE rebuilding summary tables so rebuilders read fresh DB state
+    if (transactionsNew > 0 || transactionsUpdated > 0 || removedTxns.length > 0) {
+      invalidateUserSearchCache(userId);
+    }
+
     // Rebuild summary tables (coalesced); wait for the fresh data before running alerts
     const summariesReady = triggerUserSummariesRebuild(userId, dek);
 
@@ -955,10 +983,6 @@ export async function syncPlaidConnection(
           logger.warn(`${LOG_TAG} Failed to load recurring detection:`, err);
         }
       }
-    }
-
-    if (transactionsNew > 0 || transactionsUpdated > 0) {
-      invalidateUserSearchCache(userId);
     }
 
     logger.info(`${LOG_TAG} Plaid Sync completed successfully`, {

@@ -24,6 +24,7 @@ interface BudgetData {
   categoryId: string;
   categoryName: string;
   budgeted: number;
+  availableBudget?: number;
   actual: number;
   remaining: number;
   percentUsed: number;
@@ -194,7 +195,7 @@ export function BudgetSummary() {
   const totalIncomeActual = incomeBudgets.filter((b) => !isEnvelope(b)).reduce((s, b) => s + b.actual, 0);
   const incomePercent = totalIncomeBudgeted > 0 ? (totalIncomeActual / totalIncomeBudgeted) * 100 : 0;
 
-  const totalExpenseBudgeted = coreExpenseBudgets.reduce((s, b) => s + b.budgeted, 0);
+  const totalExpenseBudgeted = coreExpenseBudgets.reduce((s, b) => s + (b.availableBudget ?? b.budgeted), 0);
   const totalExpenseActual = coreExpenseBudgets.reduce((s, b) => s + b.actual, 0);
   const expenseRemaining = coreExpenseBudgets.reduce((s, b) => s + b.remaining, 0);
   const expensePercent = totalExpenseBudgeted > 0 ? (totalExpenseActual / totalExpenseBudgeted) * 100 : 0;
@@ -224,17 +225,18 @@ export function BudgetSummary() {
   const fixedExpenseBudgets = coreExpenseBudgets.filter((b) => b.isDiscretionary === false);
   const variableExpenseBudgets = coreExpenseBudgets.filter((b) => b.isDiscretionary !== false);
 
-  const fixedBudgeted = fixedExpenseBudgets.reduce((s, b) => s + b.budgeted, 0);
+  const fixedBudgeted = fixedExpenseBudgets.reduce((s, b) => s + (b.availableBudget ?? b.budgeted), 0);
   const fixedActual = fixedExpenseBudgets.reduce((s, b) => s + b.actual, 0);
 
-  const variableBudgeted = variableExpenseBudgets.reduce((s, b) => s + b.budgeted, 0);
+  const variableBudgeted = variableExpenseBudgets.reduce((s, b) => s + (b.availableBudget ?? b.budgeted), 0);
   const variableActual = variableExpenseBudgets.reduce((s, b) => s + b.actual, 0);
 
-  // Variable daily rate & period projection with warmup dampener for first 3 days
+  // Variable daily rate & period projection with proportional warmup dampener
+  const warmupDays = Math.max(4, Math.ceil(totalDays * 0.1));
   let variableDailyRate = daysElapsed > 0 ? variableActual / daysElapsed : 0;
-  if (periodType === 'monthly' && daysElapsed > 0 && daysElapsed < 4 && variableBudgeted > 0) {
+  if (daysElapsed > 0 && daysElapsed < warmupDays && variableBudgeted > 0) {
     const expectedDailyBudget = variableBudgeted / totalDays;
-    const weight = daysElapsed / 4;
+    const weight = daysElapsed / warmupDays;
     variableDailyRate = weight * variableDailyRate + (1 - weight) * expectedDailyBudget;
   }
 
@@ -244,19 +246,22 @@ export function BudgetSummary() {
       ? variableBudgeted
       : variableDailyRate * totalDays;
 
-  // Fixed expenses (Rent, Mortgage, Utilities, Insurance, Subscriptions) are committed amounts
-  const fixedEffectiveProjection = Math.max(fixedActual, fixedBudgeted);
+  // Fixed expenses (Rent, Mortgage, Utilities, Insurance, Subscriptions) are committed amounts evaluated per category
+  const fixedEffectiveProjection = fixedExpenseBudgets.reduce(
+    (s, b) => s + Math.max(b.actual, b.availableBudget ?? b.budgeted),
+    0
+  );
   const projectedExpenseTotal = fixedEffectiveProjection + projectedVariableTotal;
 
   const totalExpenseCushion = Math.max(0, totalExpenseBudgeted - totalExpenseActual);
   const projectedSurplusOrDeficit = totalExpenseBudgeted - projectedExpenseTotal;
 
-  // Budgeted vs Actual Savings Rate
+  // Budgeted vs Actual Savings Rate (preserve negative deficit rates)
   const budgetedSavingsRate = totalIncomeBudgeted > 0
-    ? Math.max(0, ((totalIncomeBudgeted - totalExpenseBudgeted) / totalIncomeBudgeted) * 100)
+    ? ((totalIncomeBudgeted - totalExpenseBudgeted) / totalIncomeBudgeted) * 100
     : 0;
   const actualSavingsRate = totalIncomeActual > 0
-    ? Math.max(0, ((totalIncomeActual - totalExpenseActual) / totalIncomeActual) * 100)
+    ? ((totalIncomeActual - totalExpenseActual) / totalIncomeActual) * 100
     : 0;
 
   // Period-scaled thresholds
@@ -313,7 +318,7 @@ export function BudgetSummary() {
     };
   }
   // Rule 2: Watch Budget Pace (Amber) — discretionary spending is pacing ahead of schedule
-  else if (!isPast && !isFuture && daysElapsed < totalDays && (variableBudgeted > 0 ? (variableActual / variableBudgeted) * 100 > timePercent + 15 : false)) {
+  else if (!isPast && !isFuture && daysElapsed >= warmupDays && daysElapsed < totalDays && (variableBudgeted > 0 ? (variableActual / variableBudgeted) * 100 > timePercent + 15 : false)) {
     healthStatus = {
       label: 'Watch Budget Pace',
       badgeClass: 'bg-amber-500/10 text-amber-500 border-amber-500/20',

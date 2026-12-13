@@ -129,6 +129,7 @@ describe('Search Cache Service', () => {
       accountId: 'acc_checking_123',
       date: '2026-05-29',
       ignored: false,
+      isImported: false,
       source: 'simplefin',
       parentId: undefined,
       pending: false,

@@ -29,7 +29,8 @@ import {
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { IconTip } from '@/components/ui/icon-tip';
 import type { QuoteData } from '@/lib/types/investments';
-import { getDisplayTicker } from '@/lib/types/investments';
+import { getDisplayTicker, computeLiveHoldingValue, isProxyQuote } from '@/lib/types/investments';
+import { isConstantPriceTicker } from '@/lib/utils/ticker-mappings';
 
 interface Holding {
   accountId: string;
@@ -71,11 +72,21 @@ type AssetTypeFilter = 'all' | 'Stock' | 'ETF' | 'Mutual Fund' | 'Cash' | 'Other
 
 // Ticker heuristics for Asset Class/Type
 function getAssetType(ticker: string | null, name: string): 'Stock' | 'ETF' | 'Mutual Fund' | 'Cash' | 'Other' {
-  if (!ticker) return 'Other';
-  const t = ticker.toUpperCase();
-  if (t === 'CASH' || t.includes('USD') || name.toLowerCase().includes('cash') || name.toLowerCase().includes('money market')) {
+  const t = (ticker ?? '').trim().toUpperCase();
+  const n = name.toLowerCase();
+  if (
+    isConstantPriceTicker(t) ||
+    t === 'CASH' ||
+    t.includes('USD') ||
+    n.includes('cash') ||
+    n.includes('money market') ||
+    n.includes('sweep') ||
+    n.includes('settlement fund') ||
+    n.includes('stable value')
+  ) {
     return 'Cash';
   }
+  if (!t) return 'Other';
   if (t.length === 5 && t.endsWith('X')) {
     return 'Mutual Fund';
   }
@@ -167,7 +178,7 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
     return holdings.reduce((sum, h) => {
       const dt = getDisplayTicker(h);
       const q = dt ? quotesMap.get(dt) : null;
-      const val = q?.price ? q.price * h.quantity : h.value;
+      const val = computeLiveHoldingValue(h, q);
       return sum + val;
     }, 0);
   }, [holdings, quotesMap]);
@@ -184,7 +195,7 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
     for (const h of holdings) {
       const dt = getDisplayTicker(h);
       const q = dt ? quotesMap.get(dt) : null;
-      const val = q?.price ? q.price * h.quantity : h.value;
+      const val = computeLiveHoldingValue(h, q);
       if (!map[h.accountId]) {
         map[h.accountId] = { count: 0, value: 0 };
       }
@@ -278,8 +289,8 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
       const dtB = getDisplayTicker(b);
       const qA = dtA ? quotesMap.get(dtA) : null;
       const qB = dtB ? quotesMap.get(dtB) : null;
-      const liveValA = qA?.price ? qA.price * a.quantity : a.value;
-      const liveValB = qB?.price ? qB.price * b.quantity : b.value;
+      const liveValA = computeLiveHoldingValue(a, qA);
+      const liveValB = computeLiveHoldingValue(b, qB);
 
       switch (sortField) {
         case 'security':
@@ -350,8 +361,9 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
     const rows = sortedHoldings.map((h) => {
       const dt = getDisplayTicker(h);
       const q = dt ? quotesMap.get(dt) : null;
-      const price = q?.price ?? h.price;
-      const val = q?.price ? q.price * h.quantity : h.value;
+      const proxy = isProxyQuote(h, q);
+      const price = !proxy && q?.price ? q.price : h.price;
+      const val = computeLiveHoldingValue(h, q);
       const cost = h.costBasis;
       const gain = cost != null && cost > 0 ? val - cost : '';
       const retPct = cost != null && cost > 0 ? ((val - cost) / cost) * 100 : '';
@@ -628,8 +640,9 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
 
                 // Fetch live quote stats and calculate live value and live returns
                 const quote = displayTicker ? quotesMap.get(displayTicker) : null;
-                const price = quote?.price ?? h.price;
-                const value = quote?.price && h.quantity ? quote.price * h.quantity : h.value;
+                const proxy = isProxyQuote(h, quote);
+                const price = !proxy && quote?.price ? quote.price : h.price;
+                const value = h.quantity ? computeLiveHoldingValue(h, quote) : h.value;
                 const cost = h.costBasis;
                 const hasReturn = cost !== null && cost > 0;
                 const gainLoss = hasReturn ? value - cost : h.unrealizedGainLoss;
@@ -815,8 +828,9 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
             const assetType = getAssetType(displayTicker, h.name);
 
             const quote = displayTicker ? quotesMap.get(displayTicker) : null;
-            const price = quote?.price ?? h.price;
-            const value = quote?.price && h.quantity ? quote.price * h.quantity : h.value;
+            const proxy = isProxyQuote(h, quote);
+            const price = !proxy && quote?.price ? quote.price : h.price;
+            const value = h.quantity ? computeLiveHoldingValue(h, quote) : h.value;
             const cost = h.costBasis;
             const hasReturn = cost !== null && cost > 0;
             const gainLoss = hasReturn ? value - cost : h.unrealizedGainLoss;

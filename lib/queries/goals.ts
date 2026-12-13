@@ -52,7 +52,7 @@ export function useGoalProjectionsQuery(params: {
 } = {}) {
   const {
     accountInflows,
-    projectionMonths = 120,
+    projectionMonths,
     lookbackMonths = 3,
     enabled = true,
   } = params;
@@ -69,10 +69,12 @@ export function useGoalProjectionsQuery(params: {
     : '';
 
   return useQuery<ProjectionsResult>({
-    queryKey: [...queryKeys.goals.projections, inflowsKey, projectionMonths, lookbackMonths] as const,
+    queryKey: [...queryKeys.goals.projections, inflowsKey, projectionMonths ?? 'auto', lookbackMonths] as const,
     queryFn: async () => {
       const search = new URLSearchParams();
-      search.set('projectionMonths', String(projectionMonths));
+      if (projectionMonths !== undefined) {
+        search.set('projectionMonths', String(projectionMonths));
+      }
       search.set('lookbackMonths', String(lookbackMonths));
       if (inflowsKey) {
         search.set('accountInflows', inflowsKey);

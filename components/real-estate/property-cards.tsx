@@ -135,6 +135,7 @@ export function PropertyCards() {
         body: JSON.stringify({
           propertyId,
           valuationMethod: meta.valuationMethod || undefined,
+          redfinEstimateTier: meta.redfinEstimateTier || undefined,
         }),
       });
       const data = await res.json();
@@ -273,6 +274,8 @@ export function PropertyCards() {
       else delete metadata.initialValue;
       if (propertyEditMeta.valuationMethod) metadata.valuationMethod = propertyEditMeta.valuationMethod;
       else delete metadata.valuationMethod;
+      if (propertyEditMeta.redfinEstimateTier) metadata.redfinEstimateTier = propertyEditMeta.redfinEstimateTier;
+      else delete metadata.redfinEstimateTier;
       // The only lookup input is the Redfin property ID. Migrate IDs still
       // sitting in the legacy address field so existing users change nothing.
       const redfinPropertyId =

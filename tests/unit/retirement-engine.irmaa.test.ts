@@ -9,14 +9,14 @@ describe('Retirement Engine IRMAA & Statutory Threshold Tests', () => {
     expect(thresholds).toHaveLength(6); // Tier 0 (base) + 5 surcharge tiers
     expect(thresholds[0].partBMonthly).toBe(0);
     expect(thresholds[0].partDMonthly).toBe(0);
-    expect(thresholds[1].magiSingle).toBe(103000);
-    expect(thresholds[1].magiJoint).toBe(206000);
-    expect(thresholds[1].partBMonthly).toBe(69.90);
-    expect(thresholds[4].magiSingle).toBe(193000);
-    expect(thresholds[4].magiJoint).toBe(386000);
+    expect(thresholds[1].magiSingle).toBe(109000);
+    expect(thresholds[1].magiJoint).toBe(218000);
+    expect(thresholds[1].partBMonthly).toBe(81.20);
+    expect(thresholds[4].magiSingle).toBe(205000);
+    expect(thresholds[4].magiJoint).toBe(410000);
     expect(thresholds[5].magiSingle).toBe(500000);
     expect(thresholds[5].magiJoint).toBe(750000);
-    expect(thresholds[5].partBMonthly).toBe(419.30);
+    expect(thresholds[5].partBMonthly).toBe(487.00);
   });
 
   it('queues IRMAA surcharges with 2-year lookback and does not overcharge base Medicare premiums', () => {
@@ -64,12 +64,12 @@ describe('Retirement Engine IRMAA & Statutory Threshold Tests', () => {
     };
 
     const res = runRetirementSimulation(plan);
-    // At age 63 (year 0), primary salary was 150k (which breached Tier 2: $129k-$161k limit).
-    // Age 65 (year 2) should have Tier 2 surcharge queued: (174.70 + 33.30) * 12 = $2,496.
+    // At age 63 (year 0), primary salary was 150k (which breached Tier 2: $137k-$171k limit).
+    // Age 65 (year 2) should have Tier 2 surcharge queued: (202.90 + 37.50) * 12 = $2,884.80.
     const year65 = res.yearlyResults.find((y) => y.primaryAge === 65);
     expect(year65).toBeDefined();
     if (year65) {
-      expect(year65.irmaaSurchargeAnnual).toBeCloseTo((174.70 + 33.30) * 12, 0);
+      expect(year65.irmaaSurchargeAnnual).toBeCloseTo((202.90 + 37.50) * 12, 0);
     }
   });
 

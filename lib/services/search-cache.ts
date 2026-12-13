@@ -20,9 +20,11 @@ export interface CachedTransaction {
   date: string;
   accountingMonth?: string | null;
   ignored: boolean;
+  isImported?: boolean;
   source: string | null;
   parentId: string | null;
   pending: boolean;
+  memo?: string | null;
 }
 
 export interface UserCacheEntry {
@@ -153,9 +155,11 @@ export async function hydrateUserSearchCache(userId: string, dek: Uint8Array): P
           date: transactions.date,
           accountingMonth: transactions.accountingMonth,
           ignored: transactions.ignored,
+          isImported: transactions.isImported,
           pending: transactions.pending,
           source: transactions.source,
           parentId: transactions.parentId,
+          memo: transactions.memo,
           categoryName: categories.name,
           accountName: accounts.name,
         })
@@ -202,6 +206,7 @@ export async function hydrateUserSearchCache(userId: string, dek: Uint8Array): P
             const categoryName = row.categoryName ? (categoryNameMap.get(row.categoryName) ?? '') : '';
             const accountName = row.accountName ? (accountNameMap.get(row.accountName) ?? '') : '';
             const amount = row.amount ? await decryptField(row.amount, dek) : '0';
+            const memo = row.memo ? await decryptField(row.memo, dek) : '';
 
             transactionsMap.set(row.id, {
               description: String(description).toLowerCase(),
@@ -215,9 +220,11 @@ export async function hydrateUserSearchCache(userId: string, dek: Uint8Array): P
               date: row.date,
               ...(row.accountingMonth ? { accountingMonth: row.accountingMonth } : {}),
               ignored: row.ignored ?? false,
+              isImported: row.isImported ?? false,
               pending: row.pending ?? false,
               source: row.source,
               parentId: row.parentId,
+              ...(memo ? { memo: String(memo).toLowerCase() } : {}),
             });
           })
         );

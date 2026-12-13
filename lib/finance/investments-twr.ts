@@ -4,6 +4,7 @@ export interface RawTransactionInput {
   externalId?: string | null;
   description?: string | null;
   payee?: string | null;
+  memo?: string | null;
   categoryName?: string | null;
   amount: number;
 }
@@ -28,7 +29,7 @@ export function filterAndClassifyCashFlow(tx: RawTransactionInput): number | nul
   }
 
   const cat = tx.categoryName ?? '';
-  if (cat === 'Transfer' || cat === 'Balance Adjustments') {
+  if (cat === 'Balance Adjustments') {
     return null;
   }
 
@@ -37,7 +38,18 @@ export function filterAndClassifyCashFlow(tx: RawTransactionInput): number | nul
     return null;
   }
 
-  const txType = classifyTransaction(desc, tx.payee ?? null, tx.amount);
+  const txType = classifyTransaction(desc, tx.payee ?? null, tx.amount, tx.memo ?? null);
+
+  // Investment fees & margin interest are internal portfolio drag, not external withdrawals
+  if (txType === 'fee') {
+    return null;
+  }
+
+  // Only skip Transfer-categorized transactions when they aren't explicit external contributions/withdrawals
+  if (cat === 'Transfer' && txType !== 'deposit' && txType !== 'withdrawal') {
+    return null;
+  }
+
   const bucketResult = bucketCashFlow(txType, tx.amount);
 
   if (!bucketResult) return null;
@@ -99,7 +111,15 @@ export function computeTwrDailyPoints(
       const netCashFlow = dailyCashFlows.get(dateStr) || 0;
 
       if (prevTotalValue > 0) {
-        const r_t = (totalValue - netCashFlow) / prevTotalValue - 1;
+        let r_t = (totalValue - netCashFlow) / prevTotalValue - 1;
+        // T+1 flow/snapshot lag guard: when a flow & snapshot timestamp mismatch would crush the
+        // sub-period factor near zero despite positive ending value, fall back to Modified Dietz
+        // or dampen the anomalous sub-period instead of zeroing cumulativeTwrFactor.
+        if (netCashFlow !== 0 && totalValue > 0 && 1 + r_t <= 0.05) {
+          const denom = prevTotalValue + 0.5 * netCashFlow;
+          const r_md = denom > 1 ? (totalValue - prevTotalValue - netCashFlow) / denom : 0;
+          r_t = 1 + r_md > 0.05 ? r_md : 0;
+        }
         const factor = Math.max(0, 1 + r_t);
 
         if (cumulativeTwrFactor === 0 && totalValue > 0) {

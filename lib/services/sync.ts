@@ -300,16 +300,20 @@ export async function syncConnection(connectionId: string, userId: string, dekOv
           const currentSyncTxs = (sfAccount.transactions || []).map((t) => parseFloat(t.amount) || 0);
 
           const allTxs = [...decryptedDbTxs, ...currentSyncTxs];
-          const negativeSum = allTxs.filter((amt) => amt < 0).reduce((sum, amt) => sum + amt, 0);
+          // For liability accounts (oldBalanceNum < 0), payoffs are positive transactions (amt > 0);
+          // for asset accounts (oldBalanceNum > 0), outflows are negative transactions (amt < 0).
+          const directionalSum = oldBalanceNum < 0
+            ? allTxs.filter((amt) => amt > 0).reduce((sum, amt) => sum + amt, 0)
+            : allTxs.filter((amt) => amt < 0).reduce((sum, amt) => sum + amt, 0);
 
           const expectedDrop = Math.abs(oldBalanceNum);
-          const actualDrop = Math.abs(negativeSum);
+          const actualDrop = Math.abs(directionalSum);
 
           if (actualDrop < expectedDrop * 0.5) {
             logger.warn(`${LOG_TAG} Suspected transient zero balance dropout for account ${sfAccount.name} (${sfAccount.id}). Skipping balance update to 0.`, {
               oldBalance: oldBalanceNum,
               newBalance: newBalanceNum,
-              negativeTxVolume: negativeSum,
+              directionalTxVolume: directionalSum,
             });
             skipBalanceUpdate = true;
             targetBalance = existingAccount.balance;
@@ -437,7 +441,7 @@ export async function syncConnection(connectionId: string, userId: string, dekOv
             externalId: sfTx.id,
             date: txDate,
             postedDate: txPostedDate,
-            amount: String(amountNum),
+            amount: await encryptField(formatToCents(amountNum), dek),
             description: await encryptField(sfTx.description, dek),
             payee: sfTx.payee ? await encryptField(sfTx.payee, dek) : null,
             memo: sfTx.memo ? await encryptField(sfTx.memo, dek) : null,
@@ -750,6 +754,11 @@ export async function syncConnection(connectionId: string, userId: string, dekOv
       logger.error(`${LOG_TAG} Failed to delete old pending transactions (non-fatal):`, err);
     });
 
+    // Invalidate search cache BEFORE rebuilding summary tables so rebuilders read fresh DB state
+    if (transactionsNew > 0 || transactionsUpdated > 0) {
+      invalidateUserSearchCache(userId);
+    }
+
     // Rebuild summary tables (coalesced); wait for the fresh data before running alerts
     const summariesReady = triggerUserSummariesRebuild(userId, dek);
 
@@ -798,9 +807,6 @@ export async function syncConnection(connectionId: string, userId: string, dekOv
 
 
     const totalDurationMs = Date.now() - startedAt;
-    if (transactionsNew > 0 || transactionsUpdated > 0) {
-      invalidateUserSearchCache(userId);
-    }
 
     logger.info(`${LOG_TAG} Sync completed successfully`, {
       connectionId,
@@ -867,7 +873,12 @@ export async function syncConnection(connectionId: string, userId: string, dekOv
 
 function inferAccountType(sfAccount: { name: string }): string {
   const name = sfAccount.name.toLowerCase();
-  if (name.includes('credit') || name.includes('loan')) return 'credit';
+  if (name.includes('mortgage')) return 'mortgage';
+  if (name.includes('student')) return 'studentloan';
+  if (name.includes('auto loan') || name.includes('car loan')) return 'autoloan';
+  if (name.includes('heloc')) return 'heloc';
+  if (name.includes('credit')) return 'credit';
+  if (name.includes('loan')) return 'loan';
   if (name.includes('savings') || name.includes('save')) return 'savings';
   if (name.includes('investment') || name.includes('brokerage')) return 'investment';
   if (name.includes('checking') || name.includes('deposit')) return 'checking';

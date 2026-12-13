@@ -576,11 +576,11 @@ export function runPlanDiagnostics(
   let taxableContribAnnual = 0;
 
   const isWorkingNow = currentAge < enginePlan.retirementAge;
-  const k401BaseCap = rules.contributionLimits?.k401 ?? 23500;
-  const iraBaseCap = rules.contributionLimits?.ira ?? 7000;
+  const k401BaseCap = rules.contributionLimits?.k401 ?? DEFAULT_2026_RULES.contributionLimits.k401;
+  const iraBaseCap = rules.contributionLimits?.ira ?? DEFAULT_2026_RULES.contributionLimits.ira;
   const hsaBaseCap = isMfj
-    ? (rules.contributionLimits?.hsaFamily ?? 8550)
-    : (rules.contributionLimits?.hsaSingle ?? 4300);
+    ? (rules.contributionLimits?.hsaFamily ?? DEFAULT_2026_RULES.contributionLimits.hsaFamily)
+    : (rules.contributionLimits?.hsaSingle ?? DEFAULT_2026_RULES.contributionLimits.hsaSingle);
 
   let used401k = 0;
   let usedIra = 0;
@@ -598,13 +598,19 @@ export function runPlanDiagnostics(
       let cap = Infinity;
       if (t.includes('401k') || t.includes('403b')) {
         has401k = true;
-        cap = k401BaseCap + (ownerAge >= 50 ? (rules.contributionLimits?.k401CatchUp ?? 7500) : 0);
+        const catchup =
+          ownerAge >= 60 && ownerAge <= 63 && rules.contributionLimits?.k401SpecialCatchUp
+            ? rules.contributionLimits.k401SpecialCatchUp
+            : ownerAge >= 50
+              ? (rules.contributionLimits?.k401CatchUp ?? DEFAULT_2026_RULES.contributionLimits.k401CatchUp)
+              : 0;
+        cap = k401BaseCap + catchup;
       } else if (t === 'hsa') {
         hasHsa = true;
-        cap = hsaBaseCap + (ownerAge >= 55 ? (rules.contributionLimits?.hsaCatchUp ?? 1000) : 0);
+        cap = hsaBaseCap + (ownerAge >= 55 ? (rules.contributionLimits?.hsaCatchUp ?? DEFAULT_2026_RULES.contributionLimits.hsaCatchUp) : 0);
       } else if (t.includes('ira')) {
         hasIra = true;
-        cap = iraBaseCap + (ownerAge >= 50 ? (rules.contributionLimits?.iraCatchUp ?? 1000) : 0);
+        cap = iraBaseCap + (ownerAge >= 50 ? (rules.contributionLimits?.iraCatchUp ?? DEFAULT_2026_RULES.contributionLimits.iraCatchUp) : 0);
       }
 
       const mode = acc.contributionMode || 'none';

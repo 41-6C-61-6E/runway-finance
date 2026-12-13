@@ -67,7 +67,7 @@ const DEFINITIONS: Record<string, { title: string; formula: string; rules: strin
     title: 'Real Estate Equity & LTV',
     formula: 'Property Equity = Estimated Property Value - Outstanding Mortgage Balance; LTV = (Outstanding Mortgage / Estimated Property Value) * 100',
     rules:
-      'Home values are determined via automated valuation models (AVM, e.g. RentCast/FHFA) or user-specified manual values. Mortgage liabilities are tracked as debt.',
+      'Home values are determined via automated valuation models (AVM, e.g. Redfin/FHFA) or user-specified manual values. Mortgage liabilities are tracked as debt.',
   },
   debtToAsset: {
     title: 'Debt-to-Asset Leverage Ratio',

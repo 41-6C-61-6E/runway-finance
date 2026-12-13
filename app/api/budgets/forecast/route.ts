@@ -2,12 +2,15 @@ import { NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { accounts, budgets, categories, transactions, userSettings, accountSnapshots, accountTags, tags } from '@/lib/db/schema';
-import { eq, and, sql, inArray, desc } from 'drizzle-orm';
+import { eq, and, or, isNull, isNotNull, sql, inArray, gte, lte } from 'drizzle-orm';
 import { logger } from '@/lib/logger';
 import { getSessionDEK } from '@/lib/crypto-context';
-import { decryptField, decryptRow, decryptRows } from '@/lib/crypto';
+import { decryptField, decryptRows } from '@/lib/crypto';
 import { toCashFlowAmount } from '@/lib/utils/account-scope';
-import { classifyCashFlowAmount } from '@/lib/finance/cash-flow-classify';
+import { classifyCashFlowAmount, isExcludedFromReports } from '@/lib/finance/cash-flow-classify';
+import { formatInTimezone } from '@/lib/utils/timeframe';
+import { isValidYearMonth } from '@/lib/utils/date';
+import { parsePeriodRange } from '@/lib/services/budgets/budget-calculator';
 
 function normalizeToMonthly(amount: number, periodType: string): number {
   if (periodType === 'quarterly') return amount / 3;
@@ -22,7 +25,7 @@ export async function GET(request: Request) {
   const userId = session.user.id;
   const dek = await getSessionDEK();
   const { searchParams } = new URL(request.url);
-  const months = parseInt(searchParams.get('months') || '6', 10);
+  const months = Math.max(1, Math.min(60, parseInt(searchParams.get('months') || '6', 10) || 6));
 
   const db = getDb();
 
@@ -33,12 +36,14 @@ export async function GET(request: Request) {
         forecastMode: userSettings.forecastMode,
         forecastLookbackMonths: userSettings.forecastLookbackMonths,
         showImportedData: userSettings.showImportedData,
+        timezone: userSettings.timezone,
       })
       .from(userSettings)
       .where(eq(userSettings.userId, userId))
       .limit(1);
 
     const userSetting = settingsRows[0];
+    const userTz = userSetting?.timezone || 'America/New_York';
     const rawShowImported = userSetting?.showImportedData;
     const importSettings = {
       global: true,
@@ -53,7 +58,7 @@ export async function GET(request: Request) {
 
     // Allow query params to override settings
     const forecastMode = searchParams.get('forecastMode') || settingsRows[0]?.forecastMode || 'hybrid';
-    const lookbackMonths = parseInt(searchParams.get('lookbackMonths') || String(settingsRows[0]?.forecastLookbackMonths || 3), 10);
+    const lookbackMonths = Math.max(1, Math.min(24, parseInt(searchParams.get('lookbackMonths') || String(settingsRows[0]?.forecastLookbackMonths || 3), 10) || 3));
 
     // ── Fetch accounts with filtering ──────────────────────────────────
     const userAccounts = await db
@@ -91,6 +96,8 @@ export async function GET(request: Request) {
         amount: budgets.amount,
         periodType: budgets.periodType,
         isRecurring: budgets.isRecurring,
+        effectiveFrom: budgets.effectiveFrom,
+        effectiveTo: budgets.effectiveTo,
         fundingAccountId: budgets.fundingAccountId,
         categoryId: budgets.categoryId,
         categoryName: categories.name,
@@ -114,17 +121,55 @@ export async function GET(request: Request) {
     })));
 
     // ── Fetch transactions for historical analysis ─────────────────────
+    const now = new Date();
+    const todayStr = formatInTimezone(now, userTz);
+    const todayY = parseInt(todayStr.slice(0, 4), 10);
+    const todayM = parseInt(todayStr.slice(5, 7), 10);
+    const todayD = parseInt(todayStr.slice(8, 10), 10);
+    const currentYm = `${todayY}-${String(todayM).padStart(2, '0')}`;
+    const lookbackAnchor = new Date(Date.UTC(todayY, todayM - 1 - lookbackMonths, todayD));
+    const lookbackStartStr = lookbackAnchor.toISOString().split('T')[0];
+    const lookbackStartYm = lookbackStartStr.slice(0, 7);
+
     const fundingAccountIds = fundingAccounts.map((a: any) => a.id);
+    const creditAccountIds = (!accountIdsParam && accountType === 'banking')
+      ? (decryptedAccounts as any[])
+          .filter((a) => (a.type || '').toLowerCase() === 'credit')
+          .map((a) => a.id)
+      : [];
+    const txAccountIds = Array.from(new Set([...fundingAccountIds, ...creditAccountIds]));
+    const primaryCheckingId = (fundingAccounts.find((a: any) => a.type === 'checking') || fundingAccounts[0])?.id as string | undefined;
+
     const allCategories = await db
       .select()
       .from(categories)
       .where(eq(categories.userId, userId));
     const catById = new Map(allCategories.map((cat) => [cat.id.toString(), cat]));
 
+    const activeBudgetRowsForCurrent = decryptedBudgetRows.filter((b) => {
+      const cat = b.categoryId ? catById.get(String(b.categoryId)) : undefined;
+      if (cat && (cat.categoryType === 'transfer' || isExcludedFromReports(cat, catById))) return false;
+      const fromStart = b.effectiveFrom ? parsePeriodRange(b.effectiveFrom).start : '1970-01-01';
+      const toEnd = b.effectiveTo ? parsePeriodRange(b.effectiveTo).end : '9999-12-31';
+      const curRange = parsePeriodRange(currentYm);
+      return fromStart <= curRange.end && toEnd >= curRange.start;
+    });
+
     const txConditions = [
       eq(transactions.userId, userId),
-      sql`${transactions.date} >= CURRENT_DATE - make_interval(months => ${lookbackMonths})`,
-      inArray(transactions.accountId, fundingAccountIds),
+      or(
+        and(
+          isNotNull(transactions.accountingMonth),
+          gte(transactions.accountingMonth, lookbackStartYm),
+          lte(transactions.accountingMonth, currentYm),
+        ),
+        and(
+          isNull(transactions.accountingMonth),
+          gte(transactions.date, lookbackStartStr),
+          lte(transactions.date, todayStr),
+        ),
+      )!,
+      inArray(transactions.accountId, txAccountIds),
       eq(transactions.pending, false),
       eq(transactions.ignored, false),
       eq(transactions.deleted, false),
@@ -134,7 +179,13 @@ export async function GET(request: Request) {
     }
 
     const allTxns = await db
-      .select({ amount: transactions.amount, accountId: transactions.accountId, categoryId: transactions.categoryId })
+      .select({
+        amount: transactions.amount,
+        accountId: transactions.accountId,
+        categoryId: transactions.categoryId,
+        date: transactions.date,
+        accountingMonth: transactions.accountingMonth,
+      })
       .from(transactions)
       .where(and(...txConditions));
 
@@ -149,37 +200,38 @@ export async function GET(request: Request) {
     const incomeByAccount = new Map<string, number[]>();
     const expenseByAccount = new Map<string, number[]>();
     const expenseByAccountAndCategory = new Map<string, Map<string, number[]>>();
+    const fundingAccountIdSet = new Set(fundingAccountIds);
 
     for (const txn of allTxns) {
-      const rawAmount = parseFloat(await decryptField(txn.amount, dek));
-      const accId = txn.accountId;
-      const category = txn.categoryId ? catById.get(txn.categoryId.toString()) : undefined;
-      let excluded = category?.excludeFromReports ?? false;
-      if (!excluded && category?.parentId) {
-        const parent = catById.get(category.parentId.toString());
-        if (parent?.excludeFromReports) excluded = true;
+      if (!isValidYearMonth(txn.accountingMonth) && txn.date) {
+        const dStr = typeof txn.date === 'string' ? txn.date : String(txn.date);
+        if (dStr > todayStr) continue;
       }
-      if (excluded) continue;
+      const rawAmount = parseFloat(await decryptField(txn.amount, dek));
+      const isCreditSource = !fundingAccountIdSet.has(txn.accountId);
+      const targetAccId = isCreditSource ? (primaryCheckingId ?? txn.accountId) : txn.accountId;
+      const category = txn.categoryId ? catById.get(txn.categoryId.toString()) : undefined;
+      if (isExcludedFromReports(category, catById)) continue;
 
-      const amount = toCashFlowAmount(rawAmount, accountTypeById.get(String(accId)));
+      const amount = toCashFlowAmount(rawAmount, accountTypeById.get(String(txn.accountId)));
       const classification = classifyCashFlowAmount(amount, category);
       if (classification.isTransfer) continue;
 
-      if (classification.income !== 0) {
-        if (!incomeByAccount.has(accId)) incomeByAccount.set(accId, []);
-        incomeByAccount.get(accId)!.push(classification.income);
+      if (!isCreditSource && classification.income !== 0) {
+        if (!incomeByAccount.has(targetAccId)) incomeByAccount.set(targetAccId, []);
+        incomeByAccount.get(targetAccId)!.push(classification.income);
       }
 
       if (classification.expenses !== 0) {
-        if (!expenseByAccount.has(accId)) expenseByAccount.set(accId, []);
-        expenseByAccount.get(accId)!.push(classification.expenses);
+        if (!expenseByAccount.has(targetAccId)) expenseByAccount.set(targetAccId, []);
+        expenseByAccount.get(targetAccId)!.push(classification.expenses);
 
         if (txn.categoryId) {
-          if (!expenseByAccountAndCategory.has(accId)) expenseByAccountAndCategory.set(accId, new Map());
-          if (!expenseByAccountAndCategory.get(accId)!.has(txn.categoryId)) {
-            expenseByAccountAndCategory.get(accId)!.set(txn.categoryId, []);
+          if (!expenseByAccountAndCategory.has(targetAccId)) expenseByAccountAndCategory.set(targetAccId, new Map());
+          if (!expenseByAccountAndCategory.get(targetAccId)!.has(txn.categoryId)) {
+            expenseByAccountAndCategory.get(targetAccId)!.set(txn.categoryId, []);
           }
-          expenseByAccountAndCategory.get(accId)!.get(txn.categoryId)!.push(classification.expenses);
+          expenseByAccountAndCategory.get(targetAccId)!.get(txn.categoryId)!.push(classification.expenses);
         }
       }
     }
@@ -205,16 +257,35 @@ export async function GET(request: Request) {
       categoryExpenseByAccount.set(accId, result);
     }
 
+    // Build covered descendants map so hybrid mode counts descendant category spending under budgeted parent
+    const childCatsByParent = new Map<string, string[]>();
+    for (const cat of allCategories) {
+      if (cat.parentId) {
+        const pid = cat.parentId.toString();
+        const list = childCatsByParent.get(pid) || [];
+        list.push(cat.id.toString());
+        childCatsByParent.set(pid, list);
+      }
+    }
+    const expandCategoryDescendants = (catId: string, out: Set<string>) => {
+      if (out.has(catId)) return;
+      out.add(catId);
+      for (const childId of childCatsByParent.get(catId) || []) {
+        expandCategoryDescendants(childId, out);
+      }
+    };
+
     const budgetedCategoriesByAccount = new Map<string, Set<string>>();
-    for (const b of decryptedBudgetRows) {
+    for (const b of activeBudgetRowsForCurrent) {
       if (!b.fundingAccountId || !b.categoryId) continue;
       if (!budgetedCategoriesByAccount.has(b.fundingAccountId)) {
         budgetedCategoriesByAccount.set(b.fundingAccountId, new Set());
       }
-      budgetedCategoriesByAccount.get(b.fundingAccountId)!.add(b.categoryId);
+      expandCategoryDescendants(String(b.categoryId), budgetedCategoriesByAccount.get(b.fundingAccountId)!);
     }
 
-    const now = new Date();
+    const daysInCurrentMonth = new Date(Date.UTC(todayY, todayM, 0)).getUTCDate();
+    const month0ProrationFactor = Math.max(0, (daysInCurrentMonth - todayD + 1) / daysInCurrentMonth);
 
     // ── Forecast projections ───────────────────────────────────────────
     const forecastMonths: Array<{
@@ -231,9 +302,18 @@ export async function GET(request: Request) {
     }> = [];
 
     for (let i = 0; i < months; i++) {
-      const forecastDate = new Date(now.getFullYear(), now.getMonth() + i, 1);
-      const ym = `${forecastDate.getFullYear()}-${String(forecastDate.getMonth() + 1).padStart(2, '0')}`;
-      const label = forecastDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+      const forecastDate = new Date(Date.UTC(todayY, todayM - 1 + i, 1));
+      const ym = `${forecastDate.getUTCFullYear()}-${String(forecastDate.getUTCMonth() + 1).padStart(2, '0')}`;
+      const monthRange = parsePeriodRange(ym);
+      const label = forecastDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+      const activeMonthBudgets = decryptedBudgetRows.filter((b) => {
+        const cat = b.categoryId ? catById.get(String(b.categoryId)) : undefined;
+        if (cat && (cat.categoryType === 'transfer' || isExcludedFromReports(cat, catById))) return false;
+        const fromStart = b.effectiveFrom ? parsePeriodRange(b.effectiveFrom).start : '1970-01-01';
+        const toEnd = b.effectiveTo ? parsePeriodRange(b.effectiveTo).end : '9999-12-31';
+        return fromStart <= monthRange.end && toEnd >= monthRange.start;
+      });
+      const proration = i === 0 ? month0ProrationFactor : 1;
 
       const accountProjections = fundingAccounts.map((acc: any) => {
         let estInflows: number;
@@ -243,25 +323,30 @@ export async function GET(request: Request) {
           estInflows = avgMonthlyIncome.get(acc.id) || 0;
           budgetedOutflows = avgMonthlyExpense.get(acc.id) || 0;
         } else if (forecastMode === 'budget') {
-          estInflows = decryptedBudgetRows
+          estInflows = activeMonthBudgets
             .filter((b: any) => b.fundingAccountId === acc.id && b.isIncome)
             .reduce((sum: number, b: any) => sum + normalizeToMonthly(parseFloat(b.amount), b.periodType), 0);
-          budgetedOutflows = decryptedBudgetRows
+          budgetedOutflows = activeMonthBudgets
             .filter((b: any) => b.fundingAccountId === acc.id && !b.isIncome)
             .reduce((sum: number, b: any) => sum + normalizeToMonthly(parseFloat(b.amount), b.periodType), 0);
         } else {
           estInflows = avgMonthlyIncome.get(acc.id) || 0;
 
-          const budgetedCats = budgetedCategoriesByAccount.get(acc.id) || new Set();
+          const monthBudgetedCats = new Set<string>();
+          for (const b of activeMonthBudgets) {
+            if (b.fundingAccountId === acc.id && b.categoryId) {
+              expandCategoryDescendants(String(b.categoryId), monthBudgetedCats);
+            }
+          }
           const historicalCats = categoryExpenseByAccount.get(acc.id) || new Map();
 
-          const budgetedPart = decryptedBudgetRows
+          const budgetedPart = activeMonthBudgets
             .filter((b: any) => b.fundingAccountId === acc.id && !b.isIncome)
             .reduce((sum: number, b: any) => sum + normalizeToMonthly(parseFloat(b.amount), b.periodType), 0);
 
           const totalHistorical = avgMonthlyExpense.get(acc.id) || 0;
           const totalBudgetedHistorical = Array.from(historicalCats.entries())
-            .filter(([catId]) => budgetedCats.has(catId))
+            .filter(([catId]) => monthBudgetedCats.has(catId))
             .reduce((sum, [, avgAmt]) => sum + avgAmt, 0);
           const unbudgetedHistorical = Math.max(0, totalHistorical - totalBudgetedHistorical);
 
@@ -273,8 +358,8 @@ export async function GET(request: Request) {
           accountName: acc.name,
           startingBalance: 0,
           projectedBalance: 0,
-          inflows: estInflows,
-          outflows: budgetedOutflows,
+          inflows: estInflows * proration,
+          outflows: budgetedOutflows * proration,
         };
       });
 
@@ -293,7 +378,7 @@ export async function GET(request: Request) {
     }
 
     // ── Fetch historical snapshots for chart ────────────────────────────
-    const snapshotStart = new Date(now.getFullYear(), now.getMonth() - 11, 1);
+    const snapshotStart = new Date(Date.UTC(todayY, todayM - 12, 1));
     const snapshotStartStr = snapshotStart.toISOString().split('T')[0];
     const snapshotConditions = [
       eq(accountSnapshots.userId, userId),
@@ -354,8 +439,8 @@ export async function GET(request: Request) {
       const projectedPoints: Array<{ x: string; y: number }> = [];
 
       for (let i = 11; i >= 0; i--) {
-        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        const d = new Date(Date.UTC(todayY, todayM - 1 - i, 1));
+        const ym = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
         const bal = accountHistorical.get(ym);
         if (bal !== undefined) {
           historicalPoints.push({ x: ym, y: bal });

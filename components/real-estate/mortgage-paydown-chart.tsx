@@ -56,6 +56,7 @@ interface MortgagePaydownChartProps {
   mortgage: MortgageDetail;
   propertyName?: string;
   propertyPurchaseDate?: string;
+  propertyPurchasePrice?: number;
   allLinkedMortgages?: MortgageDetail[];
   mortgageSnapshots?: MortgageSnapshotPoint[];
   propertySnapshots?: PropertySnapshotPoint[];
@@ -72,6 +73,7 @@ export function MortgagePaydownChart({
   mortgage,
   propertyName,
   propertyPurchaseDate,
+  propertyPurchasePrice,
   allLinkedMortgages,
   mortgageSnapshots,
   propertySnapshots,
@@ -118,6 +120,7 @@ export function MortgagePaydownChart({
   const metaPurchasePrice = getMortgageMetadataNumber(mortgage.metadata, 'purchasePrice');
   const originalPropertyPrice =
     (metaPurchasePrice && metaPurchasePrice > 0 ? metaPurchasePrice : undefined) ||
+    (propertyPurchasePrice && propertyPurchasePrice > 0 ? propertyPurchasePrice : undefined) ||
     (mortgage.originalLoanAmount > 0 ? mortgage.originalLoanAmount / 0.8 : undefined);
 
   const hasStoredSnapshotForSelected = useMemo(() => {

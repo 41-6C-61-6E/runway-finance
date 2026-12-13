@@ -4,6 +4,7 @@ import { eq, and, gte, lte } from 'drizzle-orm';
 import { decryptRows } from '@/lib/crypto';
 import { computeNetWorthTotals, computeCategoryBreakdown } from '@/lib/utils/account-scope';
 import { formatInTimezone } from '@/lib/utils/timeframe';
+import { shiftYearMonth } from '@/lib/utils/date/accounting';
 import type { FinanceContext } from './context';
 
 export interface CurrentNetWorthResult {
@@ -48,10 +49,9 @@ export async function getNetWorthSeries(
   const db = getDb();
   const months = options?.months ?? 24;
   const now = ctx.now;
-  const startDate = new Date(now.getFullYear(), now.getMonth() - months + 1, 1);
-  const startStr = startDate.toISOString().split('T')[0];
   const userTz = ctx.settings?.timezone || 'America/New_York';
   const todayStr = formatInTimezone(now, userTz);
+  const startStr = `${shiftYearMonth(todayStr.slice(0, 7), -(months - 1))}-01`;
 
   const snapshots = await db
     .select({

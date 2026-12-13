@@ -1,10 +1,13 @@
 import { z } from 'zod';
 import { getDb } from '@/lib/db';
 import { transactions, categories } from '@/lib/db/schema';
-import { eq, and, gte, lte } from 'drizzle-orm';
+import { eq, and, gte, lte, isNull } from 'drizzle-orm';
 import { decryptRows } from '@/lib/crypto';
 import { normalizeMerchantName } from '@/lib/utils/recurring';
-import { toCashFlowAmount } from '@/lib/utils/account-scope';
+import { filterReportableAccounts, toCashFlowAmount } from '@/lib/utils/account-scope';
+import { isExcludedFromReports } from '@/lib/finance/cash-flow-classify';
+import { convertCurrency } from '@/lib/constants/currency-rates';
+import { getDaysInYearMonth } from '@/lib/utils/date';
 import { formatDollar } from '../redact';
 import type { FinanceContext } from '@/lib/finance/context';
 import type { AskPack } from './index';
@@ -61,11 +64,10 @@ export const topMerchantsPack: AskPack<TopMerchantsParams> = {
     }
 
     const startDateStr = `${startMonth}-01`;
-    const [endY, endM] = endMonth.split('-').map(Number);
-    const lastDay = new Date(endY, endM, 0).getDate();
+    const lastDay = getDaysInYearMonth(endMonth);
     const endDateStr = `${endMonth}-${String(lastDay).padStart(2, '0')}`;
 
-    const [rawTxs, allCats, accountsList] = await Promise.all([
+    const [rawTxs, allCats, rawAccountsList] = await Promise.all([
       db
         .select({
           id: transactions.id,
@@ -81,6 +83,8 @@ export const topMerchantsPack: AskPack<TopMerchantsParams> = {
             eq(transactions.userId, ctx.userId),
             eq(transactions.deleted, false),
             eq(transactions.ignored, false),
+            eq(transactions.pending, false),
+            isNull(transactions.parentId),
             gte(transactions.date, startDateStr),
             lte(transactions.date, endDateStr)
           )
@@ -91,7 +95,10 @@ export const topMerchantsPack: AskPack<TopMerchantsParams> = {
 
     const decCats = await decryptRows('categories', allCats, ctx.dek);
     const catMap = new Map(decCats.map((c) => [c.id, c]));
+    const accountsList = filterReportableAccounts(rawAccountsList);
     const accountTypeMap = new Map(accountsList.map((a) => [a.id, a.type]));
+    const accountCurrencyMap = new Map(accountsList.map((a) => [a.id, a.currency || 'USD']));
+    const baseCurrency = ctx.settings?.currency || 'USD';
 
     const decTxs = await decryptRows('transactions', rawTxs, ctx.dek);
 
@@ -100,12 +107,17 @@ export const topMerchantsPack: AskPack<TopMerchantsParams> = {
     let totalAllMerchants = 0;
 
     for (const tx of decTxs) {
+      if (!accountTypeMap.has(tx.accountId)) continue;
       const cat = tx.categoryId ? catMap.get(tx.categoryId) : undefined;
-      if (cat?.excludeFromReports || cat?.categoryType === 'transfer') continue;
+      if (cat?.categoryType === 'transfer' || isExcludedFromReports(cat, catMap)) continue;
 
       const rawAmount = parseFloat(tx.amount) || 0;
       const accType = accountTypeMap.get(tx.accountId);
-      const cfAmount = toCashFlowAmount(rawAmount, accType);
+      const cfAmount = convertCurrency(
+        toCashFlowAmount(rawAmount, accType),
+        accountCurrencyMap.get(tx.accountId) || 'USD',
+        baseCurrency
+      );
 
       // Only aggregate outflows / expenses (cfAmount < 0)
       if (cfAmount >= 0) continue;

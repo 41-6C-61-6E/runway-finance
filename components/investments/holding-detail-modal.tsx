@@ -38,7 +38,7 @@ import {
   X,
 } from 'lucide-react';
 import type { QuoteData } from '@/lib/types/investments';
-import { getDisplayTicker } from '@/lib/types/investments';
+import { getDisplayTicker, isProxyQuote, computeLiveHoldingValue } from '@/lib/types/investments';
 
 interface Holding {
   accountId: string;
@@ -119,10 +119,7 @@ export function HoldingDetailSheet({
   // The quote may be proxied through a public-equivalent (priceSource) — in
   // that case its shortName describes the *proxy* security, not this one, so
   // fall back to the holding's own name.
-  const isProxiedQuote =
-    !!quote &&
-    !!quote.priceSource &&
-    quote.priceSource.toUpperCase() !== (quote.ticker ?? '').trim().toUpperCase();
+  const isProxiedQuote = isProxyQuote(holding, quote);
   const nameLabel = !isProxiedQuote && quote?.shortName ? quote.shortName : holding?.name;
 
   // Overrides-local draft state (only meaningful when onOverridesChange is
@@ -225,26 +222,61 @@ export function HoldingDetailSheet({
   }, [crossAccountPositions, holding]);
 
   const currentLivePrice = useMemo(() => {
-    if (quote?.price != null && quote.price > 0) return quote.price;
+    if (!isProxiedQuote && quote?.price != null && quote.price > 0) return quote.price;
     if (holding?.price != null && holding.price > 0) return holding.price;
     if (holding?.value && holding?.quantity && holding.quantity > 0) return holding.value / holding.quantity;
     return 0;
-  }, [quote, holding]);
+  }, [quote, holding, isProxiedQuote]);
 
   const totalValue = useMemo(() => {
+    if (isProxiedQuote) {
+      if (crossAccountPositions.length > 0) {
+        return crossAccountPositions.reduce((s, h) => s + computeLiveHoldingValue(h, quote), 0);
+      }
+      return holding ? computeLiveHoldingValue(holding, quote) : 0;
+    }
     if (totalQuantity > 0 && currentLivePrice > 0) {
       return totalQuantity * currentLivePrice;
     }
-    return holding?.value || 0;
-  }, [totalQuantity, currentLivePrice, holding]);
+    return crossAccountPositions.length > 0
+      ? crossAccountPositions.reduce((s, h) => s + (h.value || 0), 0)
+      : (holding?.value || 0);
+  }, [totalQuantity, currentLivePrice, holding, isProxiedQuote, crossAccountPositions, quote]);
 
-  const totalCostBasis = useMemo(() => {
-    const sum = crossAccountPositions.reduce((s, h) => s + (h.costBasis || 0), 0);
-    return sum > 0 ? sum : holding?.costBasis;
+  const { totalCostBasis, valueWithCostBasis } = useMemo(() => {
+    if (crossAccountPositions.length > 0) {
+      let basisSum = 0;
+      let valSum = 0;
+      let hasAnyBasis = false;
+      for (const h of crossAccountPositions) {
+        if (h.costBasis != null && h.costBasis > 0) {
+          hasAnyBasis = true;
+          basisSum += h.costBasis;
+          valSum += isProxiedQuote
+            ? computeLiveHoldingValue(h, quote)
+            : (h.quantity > 0 && currentLivePrice > 0 ? h.quantity * currentLivePrice : (h.value || 0));
+        }
+      }
+      return {
+        totalCostBasis: hasAnyBasis ? basisSum : null,
+        valueWithCostBasis: valSum,
+      };
+    }
+    if (holding?.costBasis != null && holding.costBasis > 0) {
+      return { totalCostBasis: holding.costBasis, valueWithCostBasis: totalValue };
+    }
+    return { totalCostBasis: null, valueWithCostBasis: 0 };
+  }, [crossAccountPositions, holding, isProxiedQuote, quote, currentLivePrice, totalValue]);
+
+  const totalPortfolioWeight = useMemo(() => {
+    if (crossAccountPositions.length > 0) {
+      return crossAccountPositions.reduce((s, h) => s + (h.portfolioWeight || 0), 0);
+    }
+    return holding?.portfolioWeight ?? 0;
   }, [crossAccountPositions, holding]);
 
   const totalGainLoss = totalCostBasis != null && totalCostBasis > 0
-    ? totalValue - totalCostBasis
+    ? valueWithCostBasis - totalCostBasis
     : null;
 
   const totalReturnPct = totalCostBasis != null && totalCostBasis > 0 && totalGainLoss != null
@@ -333,7 +365,7 @@ export function HoldingDetailSheet({
                 <div className="text-right">
                   <span className="text-[10px] text-muted-foreground uppercase tracking-wider block">Portfolio Weight</span>
                   <span className="text-sm font-bold text-foreground blur-number">
-                    {formatPlainPercent(holding.portfolioWeight ?? 0)}
+                    {formatPlainPercent(totalPortfolioWeight)}
                   </span>
                 </div>
               </div>

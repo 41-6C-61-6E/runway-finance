@@ -6,11 +6,12 @@ import { logger } from '@/lib/logger';
 import { ensureSystemCategories, ensureCompoundCategories, ensureEmployerContributions } from '@/lib/db/seed-categories';
 import { invalidateUserSearchCache } from '@/lib/services/search-cache';
 import { generateAssetHistorySnapshots } from '@/lib/services/asset-estimator';
-import { decryptField, encryptField, encryptRow } from '@/lib/crypto';
+import { decryptField, decryptRows, encryptField, encryptRow } from '@/lib/crypto';
 import { getSessionDEK } from '@/lib/crypto-context';
 import type { ApiConfig } from '@/lib/services/asset-estimator';
 import { API_KEY_DEFAULTS } from '@/config/defaults';
-import { computeNetWorthTotals, computeCategoryBreakdown, type NetWorthAccountInput } from '@/lib/utils/account-scope';
+import { computeNetWorthTotals, computeCategoryBreakdown, MODEL_SNAPSHOT_TYPES, type NetWorthAccountInput } from '@/lib/utils/account-scope';
+import { invalidateUserServerCache } from '@/lib/server-cache';
 import { TYPE_HIERARCHY } from '@/lib/constants/account-types';
 import { generateHistoricalAccountSnapshots, recalculateNetWorthSnapshots, convertCurrency, roundToCents, getAccountEarliestCalculationDate, formatToCents } from '@/lib/services/account-history';
 import { fetchSecure, validateEndpointUrl } from '@/lib/utils/ssrf';
@@ -253,8 +254,12 @@ export async function syncManualAccount(
         const estimates = await fetchRedfinValuationDetails({
           propertyId: storedPropertyId,
         }, apiConfig);
-        const method = (meta.valuationMethod as 'conservative' | 'normal' | 'optimistic' | undefined) || 'normal';
-        const selectedValue = estimates[method];
+        const candidateTier = meta.redfinEstimateTier ?? meta.valuationMethod;
+        const tier: 'conservative' | 'normal' | 'optimistic' =
+          candidateTier === 'conservative' || candidateTier === 'normal' || candidateTier === 'optimistic'
+            ? candidateTier
+            : 'normal';
+        const selectedValue = estimates[tier];
         if (selectedValue === undefined || selectedValue === null || isNaN(selectedValue)) {
           throw new Error(`Redfin parse error: No valid valuation field returned in response.`);
         }
@@ -370,22 +375,23 @@ export async function syncManualAccount(
   await createAccountSnapshotsForUser(userId, dek);
   await updateNetWorthSnapshot(userId, dek);
 
-  // Regenerate synthetic history for real estate and mortgages to keep HPI/amortization curves aligned
-  const REAL_ESTATE_TYPES = [
-    'realestate', 'primaryhome', 'secondaryhome', 'rentalproperty', 'commercial', 'land', 'otherrealestate',
-    'single-family', 'condo', 'townhouse', 'multi-family', 'other',
-    'mortgage'
-  ];
-  if (REAL_ESTATE_TYPES.includes(account.type) || account.type === 'metals') {
+  // Regenerate synthetic real estate / mortgage history if applicable
+  if ((MODEL_SNAPSHOT_TYPES as readonly string[]).includes(account.type)) {
     try {
+      const [freshAcc] = await getDb()
+        .select({ metadata: accounts.metadata })
+        .from(accounts)
+        .where(eq(accounts.id, accountId))
+        .limit(1);
+      const rawMetaSource = freshAcc?.metadata ?? account.metadata;
       let rawMeta: string | Record<string, unknown>;
-      if (dek && account.metadata) {
-        const decrypted = await decryptField(account.metadata, dek);
+      if (dek && typeof rawMetaSource === 'string') {
+        const decrypted = await decryptField(rawMetaSource, dek);
         rawMeta = decrypted || '{}';
-      } else if (typeof account.metadata === 'string') {
-        rawMeta = account.metadata || '{}';
+      } else if (typeof rawMetaSource === 'string') {
+        rawMeta = rawMetaSource || '{}';
       } else {
-        rawMeta = account.metadata || {};
+        rawMeta = rawMetaSource || {};
       }
       const meta = JSON.parse(typeof rawMeta === 'string' ? rawMeta : JSON.stringify(rawMeta)) as Record<string, unknown>;
       await generateAssetHistorySnapshots(accountId, userId, account.type, meta, apiConfig, dek);
@@ -400,6 +406,7 @@ export async function syncManualAccount(
   if (changed) {
     invalidateUserSearchCache(userId);
   }
+  invalidateUserServerCache(userId);
 
   try {
     const { healSyncAlerts } = await import('@/lib/services/notifications');
@@ -647,13 +654,7 @@ export async function addAccountSnapshot(
   });
 
   // Regenerate history for this account
-  const MODEL_SNAPSHOT_TYPES = [
-    'realestate', 'primaryhome', 'secondaryhome', 'rentalproperty', 'commercial', 'land', 'otherrealestate',
-    'single-family', 'condo', 'townhouse', 'multi-family', 'other',
-    'vehicle', 'metals', 'mortgage'
-  ];
-
-  if (MODEL_SNAPSHOT_TYPES.includes(account.type)) {
+  if ((MODEL_SNAPSHOT_TYPES as readonly string[]).includes(account.type)) {
     try {
       const latestMeta = account.type === 'metals' && amountOz !== undefined ? { ...meta, amountOz } : meta;
       await generateAssetHistorySnapshots(accountId, userId, account.type, latestMeta, apiConfig, dek);
@@ -675,6 +676,7 @@ export async function addAccountSnapshot(
   await recalculateNetWorthSnapshots(userId, dek);
 
   invalidateUserSearchCache(userId);
+  invalidateUserServerCache(userId);
 
   return {
     status: 'success',
@@ -714,6 +716,7 @@ export async function deleteManualAccount(
   }
 
   invalidateUserSearchCache(userId);
+  invalidateUserServerCache(userId);
 }
 
 async function createAccountSnapshotsForUser(userId: string, dek?: Uint8Array) {
@@ -738,7 +741,7 @@ async function createAccountSnapshotsForUser(userId: string, dek?: Uint8Array) {
         const meta = rawMeta ? JSON.parse(typeof rawMeta === 'string' ? rawMeta : JSON.stringify(rawMeta)) : {};
         const status = meta.mortgageStatus;
         const endEventDateStr = status === 'paid_off' ? meta.payoffDate : (status === 'refinanced' ? meta.refinanceDate : undefined);
-        if (endEventDateStr && today >= endEventDateStr) {
+        if (endEventDateStr && today > endEventDateStr) {
           continue;
         }
       } catch (e) {
@@ -781,17 +784,15 @@ async function updateNetWorthSnapshot(userId: string, dek?: Uint8Array) {
       eq(accounts.isExcludedFromNetWorth, false)
     ));
 
-  const decryptedAccountInputs: NetWorthAccountInput[] = [];
-  for (const acc of userAccounts) {
-    decryptedAccountInputs.push({
-      type: acc.type,
-      balance: parseFloat(dek ? await decryptField(acc.balance, dek) : acc.balance.toString()),
-      isHidden: acc.isHidden,
-      isExcludedFromNetWorth: acc.isExcludedFromNetWorth,
-      currency: acc.currency,
-      metadata: acc.metadata,
-    });
-  }
+  const decryptedRowsList = dek ? await decryptRows('accounts', userAccounts, dek) : userAccounts;
+  const decryptedAccountInputs: NetWorthAccountInput[] = decryptedRowsList.map((acc) => ({
+    type: String(acc.type),
+    balance: parseFloat(String(acc.balance ?? '0')) || 0,
+    isHidden: Boolean(acc.isHidden),
+    isExcludedFromNetWorth: Boolean(acc.isExcludedFromNetWorth),
+    currency: typeof acc.currency === 'string' ? acc.currency : 'USD',
+    metadata: acc.metadata,
+  }));
 
   const today = nowISO();
 
@@ -802,13 +803,22 @@ async function updateNetWorthSnapshot(userId: string, dek?: Uint8Array) {
   const totalAssets = totals.totalAssets;
   const totalLiabilities = totals.totalLiabilities;
   const netWorth = totals.netWorth;
-  const nwValues: any = {
+  const nwValues: {
+    userId: string;
+    snapshotDate: string;
+    totalAssets: string;
+    totalLiabilities: string;
+    netWorth: string;
+    breakdown: string;
+    currency: string;
+  } = {
     userId,
     snapshotDate: today,
     totalAssets: String(totalAssets),
     totalLiabilities: String(totalLiabilities),
     netWorth: String(netWorth),
     breakdown: typeof breakdown === 'string' ? breakdown : JSON.stringify(breakdown),
+    currency: baseCurrency,
   };
   const encryptedNw = dek ? await encryptRow('net_worth_snapshots', nwValues, dek) : nwValues;
 

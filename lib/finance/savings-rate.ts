@@ -5,6 +5,10 @@ import { decryptRows } from '@/lib/crypto';
 import { getUserTransactionsFromCache } from '@/lib/services/search-cache';
 import { toCashFlowAmount, isCashFlowRelevantAccount, isReportableAccount } from '@/lib/utils/account-scope';
 import { getEffectiveYearMonth } from '@/lib/utils/date';
+import { shiftYearMonth } from '@/lib/utils/date/accounting';
+import { formatInTimezone } from '@/lib/utils/timeframe';
+import { convertCurrency } from '@/lib/constants/currency-rates';
+import { isExcludedFromReports } from './cash-flow-classify';
 import type { FinanceContext } from './context';
 
 export interface SavingsRateOptions {
@@ -55,8 +59,18 @@ export async function getSavingsRate(
   const adjustIncomeDenominator = options?.adjustIncomeDenominator === true;
 
   const now = ctx.now;
-  const startDate = new Date(now.getFullYear(), now.getMonth() - months + 1, 1);
-  const startYearMonth = `${startDate.getFullYear()}-${String(startDate.getMonth() + 1).padStart(2, '0')}`;
+  const userTz = ctx.settings?.timezone || 'America/New_York';
+  const baseCurrency = ctx.settings?.currency || 'USD';
+  const currentYm = formatInTimezone(now, userTz).slice(0, 7);
+  const startYearMonth = shiftYearMonth(currentYm, -(months - 1));
+
+  const rawShowImported = ctx.settings?.showImportedData;
+  const importSettings = {
+    global: true,
+    cashFlowProjections: true,
+    ...(typeof rawShowImported === 'object' && rawShowImported !== null ? rawShowImported : {}),
+  } as Record<string, boolean>;
+  const isImportTransactionsEnabled = importSettings.global !== false && importSettings.cashFlowProjections !== false;
 
   const db = getDb();
 
@@ -109,8 +123,12 @@ export async function getSavingsRate(
       expenses: number;
       retirement: number;
       paystubRetirement: number;
+      paystubRetirementInExpenses: number;
+      paystubRetirementInIncome: number;
       hsa: number;
       paystubHsa: number;
+      paystubHsaInExpenses: number;
+      paystubHsaInIncome: number;
       brokerage: number;
       savingsAccount: number;
       hasPaystubEarnings: boolean;
@@ -145,16 +163,19 @@ export async function getSavingsRate(
 
   for (const tx of decryptedTxns) {
     if (tx.ignored || tx.pending) continue;
+    if (!isImportTransactionsEnabled && tx.isImported === true) continue;
     if (!activeAccountIds.has(tx.accountId)) continue;
     if (!isPaystubEnabled && tx.source === 'paystub') continue;
 
     const yearMonth = getEffectiveYearMonth(tx);
     if (yearMonth < startYearMonth) continue;
 
-    const amount = parseFloat(tx.amount);
-    if (isNaN(amount)) continue;
+    const parsedAmt = parseFloat(tx.amount);
+    if (isNaN(parsedAmt)) continue;
+    const acc = accountMap.get(tx.accountId);
+    const amount = convertCurrency(parsedAmt, acc?.currency || 'USD', baseCurrency);
 
-    const cfAmount = toCashFlowAmount(amount, accountMap.get(tx.accountId)?.type);
+    const cfAmount = toCashFlowAmount(amount, acc?.type);
 
     if (!monthlyStats[yearMonth]) {
       monthlyStats[yearMonth] = {
@@ -162,8 +183,12 @@ export async function getSavingsRate(
         expenses: 0,
         retirement: 0,
         paystubRetirement: 0,
+        paystubRetirementInExpenses: 0,
+        paystubRetirementInIncome: 0,
         hsa: 0,
         paystubHsa: 0,
+        paystubHsaInExpenses: 0,
+        paystubHsaInIncome: 0,
         brokerage: 0,
         savingsAccount: 0,
         hasPaystubEarnings: false,
@@ -180,50 +205,51 @@ export async function getSavingsRate(
     const stats = monthlyStats[yearMonth];
 
     const category = tx.categoryId ? categoryMap.get(tx.categoryId) : undefined;
-
-    let excluded = (category?.excludeFromReports ?? false) || (category && excludedCategories.has(category.id)) || false;
-    if (category?.parentId && excludedCategories.has(category.parentId)) {
-      excluded = true;
-    }
-    if (!excluded && category?.parentId) {
-      const parent = categoryMap.get(category.parentId);
-      if (parent?.excludeFromReports) excluded = true;
-    }
+    const excluded = isExcludedFromReports(category, categoryMap) ||
+      Boolean(category && excludedCategories.has(category.id)) ||
+      Boolean(category?.parentId && excludedCategories.has(category.parentId));
 
     // A. Standard Cash Flow Income / Expenses
+    let addedToIncome = 0;
+    let addedToExpenses = 0;
     if (!excluded && category?.categoryType !== 'transfer') {
-      const acc = accountMap.get(tx.accountId);
       if (category?.categoryType === 'compound') {
         const absAmt = Math.abs(amount);
         stats.income += absAmt;
         stats.expenses += absAmt;
+        addedToIncome = absAmt;
+        addedToExpenses = absAmt;
         addDetail(stats, 'income', tx.description, tx.date, absAmt, acc?.name || 'Account', tx.accountingMonth);
         addDetail(stats, 'expenses', tx.description, tx.date, absAmt, acc?.name || 'Account', tx.accountingMonth);
       } else if (cfAmount > 0) {
         if (tx.source === 'paystub') {
           stats.hasPaystubEarnings = true;
         }
-        if (category && !category.isIncome && cfAmount <= 0) {
+        if (category && !category.isIncome) {
+          // Refund / rebate in an expense category reduces expenses
           stats.expenses -= cfAmount;
+          addedToExpenses = -cfAmount;
           addDetail(stats, 'expenses', tx.description, tx.date, -cfAmount, acc?.name || 'Account', tx.accountingMonth);
         } else {
           stats.income += cfAmount;
+          addedToIncome = cfAmount;
           addDetail(stats, 'income', tx.description, tx.date, cfAmount, acc?.name || 'Account', tx.accountingMonth);
         }
       } else if (cfAmount < 0) {
         const absAmt = Math.abs(cfAmount);
         if (category && category.isIncome) {
           stats.income -= absAmt;
+          addedToIncome = -absAmt;
           addDetail(stats, 'income', tx.description, tx.date, -absAmt, acc?.name || 'Account', tx.accountingMonth);
         } else {
           stats.expenses += absAmt;
+          addedToExpenses = absAmt;
           addDetail(stats, 'expenses', tx.description, tx.date, absAmt, acc?.name || 'Account', tx.accountingMonth);
         }
       }
     }
 
     // B. Savings Flow Analysis
-    const acc = accountMap.get(tx.accountId);
     const accountType = acc?.type?.toLowerCase() || '';
     const categoryName = category?.name || '';
     const categoryParentId = category?.parentId;
@@ -239,7 +265,6 @@ export async function getSavingsRate(
 
     const isHsaCategory =
       categoryName.toLowerCase().includes('hsa') ||
-      categoryName.toLowerCase().includes('fsa') ||
       (parentCategoryName.toLowerCase().includes('health & medical') && categoryName.toLowerCase().includes('contribution'));
 
     const isSavingsTransferCategory =
@@ -257,26 +282,37 @@ export async function getSavingsRate(
         categoryName.toLowerCase().includes('schwab')
       ));
 
-    // Case 1: Paystub Virtual Accounts
-    if (tx.source === 'paystub' && amount < 0) {
+    // Skip internal security trade executions (buy/sell) from investment contribution buckets
+    const txMemoLower = (tx.memo || '').toLowerCase();
+    const txDescLower = (tx.description || '').toLowerCase();
+    const isSecurityTradeExecution =
+      (txMemoLower === 'buy' || txMemoLower === 'sell' || txDescLower.startsWith('investment buy') || txDescLower.startsWith('investment sell')) &&
+      ['investment', 'brokerage', 'retirement', 'rothira', 'traditionalira', '401k', '403b', 'sepira', 'simpleira', 'hsa', 'health'].includes(accountType);
+
+    // Case 1: Paystub deductions (virtual paystub account OR mapped to real asset accounts)
+    if (tx.source === 'paystub' && (amount < 0 || category?.categoryType === 'compound')) {
       const absAmt = Math.abs(amount);
       if (isRetirementCategory) {
         if (includePaystubRetirement) {
           stats.retirement += absAmt;
           stats.paystubRetirement += absAmt;
+          if (addedToExpenses > 0) stats.paystubRetirementInExpenses += addedToExpenses;
+          if (addedToIncome > 0) stats.paystubRetirementInIncome += addedToIncome;
           addDetail(stats, 'retirement', categoryName || tx.description || 'Pre-tax Retirement Deduction', tx.date, absAmt, acc?.name || 'Paycheck');
         }
       } else if (isHsaCategory) {
         if (includePaystubHsa) {
           stats.hsa += absAmt;
           stats.paystubHsa += absAmt;
+          if (addedToExpenses > 0) stats.paystubHsaInExpenses += addedToExpenses;
+          if (addedToIncome > 0) stats.paystubHsaInIncome += addedToIncome;
           addDetail(stats, 'hsa', categoryName || tx.description || 'Pre-tax HSA Deduction', tx.date, absAmt, acc?.name || 'Paycheck');
         }
       }
     }
     // Case 2: Standard Bank/Asset Accounts
-    else {
-      if (['retirement', 'rothira', 'traditionalira', '401k', '403b', 'sepira', 'simpleira'].includes(accountType)) {
+    else if (!isSecurityTradeExecution) {
+      if (['retirement', 'rothira', 'traditionalira', '401k', '403b', '457b', 'sepira', 'simpleira'].includes(accountType)) {
         if (amount > 0) {
           stats.retirement += amount;
           addDetail(stats, 'retirement', tx.description, tx.date, amount, acc?.name || 'Retirement');
@@ -292,7 +328,7 @@ export async function getSavingsRate(
           stats.hsa -= Math.abs(amount);
           addDetail(stats, 'hsa', tx.description, tx.date, amount, acc?.name || 'HSA');
         }
-      } else if (['investment', 'brokerage', 'crypto', 'metals', '529', 'otherinvestment', 'otherInvestment'].includes(accountType)) {
+      } else if (['investment', 'brokerage', 'crypto', 'metals', '529', 'otherinvestment'].includes(accountType)) {
         if (amount > 0) {
           stats.brokerage += amount;
           addDetail(stats, 'brokerage', tx.description, tx.date, amount, acc?.name || 'Brokerage');
@@ -328,25 +364,25 @@ export async function getSavingsRate(
   }
 
   function hasConnectedSavingsAccountsWithTx(accountsList: any[]) {
-    return accountsList.some(a => a.type === 'savings' && isReportableAccount(a) && accountsWithTransactions.has(a.id));
+    return accountsList.some(a => (a.type || '').toLowerCase() === 'savings' && isReportableAccount(a) && accountsWithTransactions.has(a.id));
   }
   function hasConnectedInvestmentAccountsWithTx(accountsList: any[]) {
     return accountsList.some(a =>
-      ['investment', 'brokerage', 'crypto', 'metals', '529', 'otherinvestment', 'otherInvestment'].includes(a.type) &&
+      ['investment', 'brokerage', 'crypto', 'metals', '529', 'otherinvestment'].includes((a.type || '').toLowerCase()) &&
       isReportableAccount(a) &&
       accountsWithTransactions.has(a.id)
     );
   }
   function hasConnectedRetirementAccountsWithTx(accountsList: any[]) {
     return accountsList.some(a =>
-      ['retirement', 'rothira', 'traditionalira', '401k', '403b', 'sepira', 'simpleira'].includes(a.type) &&
+      ['retirement', 'rothira', 'traditionalira', '401k', '403b', '457b', 'sepira', 'simpleira'].includes((a.type || '').toLowerCase()) &&
       isReportableAccount(a) &&
       accountsWithTransactions.has(a.id)
     );
   }
   function hasConnectedHsaAccountsWithTx(accountsList: any[]) {
     return accountsList.some(a =>
-      ['hsa', 'health'].includes(a.type) &&
+      ['hsa', 'health'].includes((a.type || '').toLowerCase()) &&
       !a.isHidden &&
       !a.isExcludedFromNetWorth &&
       accountsWithTransactions.has(a.id)
@@ -355,7 +391,8 @@ export async function getSavingsRate(
 
   return Object.entries(monthlyStats)
     .map(([yearMonth, stats]) => {
-      const totalSavings = (stats.income - stats.expenses) + stats.paystubRetirement + stats.paystubHsa;
+      // Only add back paystub retirement/HSA amounts that were actually subtracted via stats.expenses
+      const totalSavings = (stats.income - stats.expenses) + stats.paystubRetirementInExpenses + stats.paystubHsaInExpenses;
       const leftoverCash = totalSavings - stats.retirement - stats.hsa - stats.brokerage - stats.savingsAccount;
 
       const retirementVal = savingsComponents.has('retirement') ? stats.retirement : 0;
@@ -368,8 +405,8 @@ export async function getSavingsRate(
 
       let denominator = stats.income;
       if (adjustIncomeDenominator && !stats.hasPaystubEarnings) {
-        if (includePaystubRetirement) denominator += stats.paystubRetirement;
-        if (includePaystubHsa) denominator += stats.paystubHsa;
+        if (includePaystubRetirement) denominator += Math.max(0, stats.paystubRetirement - stats.paystubRetirementInIncome);
+        if (includePaystubHsa) denominator += Math.max(0, stats.paystubHsa - stats.paystubHsaInIncome);
       }
 
       const savingsRate = denominator > 0 ? selectedSavings / denominator : 0;

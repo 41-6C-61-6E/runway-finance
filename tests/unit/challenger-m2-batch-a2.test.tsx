@@ -75,17 +75,17 @@ describe('Milestone 2 / Batch A2 Implementation Verification Suite', () => {
       expect(isOver).toBe(true);
     });
 
-    it('verifies budget-calculator.ts and budget-table.tsx normalize actual expenses to positive numbers', () => {
+    it('verifies budget-calculator.ts and budget-table.tsx preserve signed actual expenses (allowing negative net-refund display)', () => {
       const calcPath = path.resolve(__dirname, '../../lib/services/budgets/budget-calculator.ts');
       const calcContent = fs.readFileSync(calcPath, 'utf-8');
-      expect(calcContent).toContain('const normalizedActual = effectiveIsIncome ? actual : Math.abs(actual);');
+      expect(calcContent).toContain('const normalizedActual = actual;');
       expect(calcContent).toContain('const remaining = effectiveIsIncome ? actual - budgeted : availableBudget - normalizedActual;');
       expect(calcContent).toContain('const percentUsed = availableBudget > 0 ? (normalizedActual / availableBudget) * 100 : 0;');
       expect(calcContent).toContain('actual: effectiveIsIncome ? actual : normalizedActual,');
 
       const tablePath = path.resolve(__dirname, '../../components/budgets/budget-table.tsx');
       const tableContent = fs.readFileSync(tablePath, 'utf-8');
-      expect(tableContent).toContain("formatCurrency(b.type === 'income' ? b.actual : Math.abs(b.actual))");
+      expect(tableContent).toContain('formatCurrency(b.actual)');
     });
   });
 

@@ -135,6 +135,8 @@ export async function buildSnapshotData(ctx: FinanceContext): Promise<SnapshotDa
       and(
         eq(transactions.userId, ctx.userId),
         eq(transactions.deleted, false),
+        eq(transactions.pending, false),
+        isNull(transactions.parentId),
         gte(transactions.date, ninetyDaysStr)
       )
     );
@@ -192,7 +194,7 @@ export async function buildSnapshotData(ctx: FinanceContext): Promise<SnapshotDa
 
   if (completedFlows.length > 0) {
     const last = completedFlows[completedFlows.length - 1];
-    const sRate = last.income > 0 ? Math.max(0, (last.netCashFlow / last.income) * 100) : 0;
+    const sRate = last.income > 0 ? (last.netCashFlow / last.income) * 100 : 0;
     lastFullMonth = {
       yearMonth: last.yearMonth,
       income: last.income,
@@ -212,7 +214,7 @@ export async function buildSnapshotData(ctx: FinanceContext): Promise<SnapshotDa
       incomeAvg: avgInc3,
       expensesAvg: avgExp3,
       netAvg: avgNet3,
-      savingsRate: avgInc3 > 0 ? Math.max(0, (avgNet3 / avgInc3) * 100) : 0,
+      savingsRate: avgInc3 > 0 ? (avgNet3 / avgInc3) * 100 : 0,
     };
 
     const last12 = completedFlows.slice(-12);
@@ -226,7 +228,7 @@ export async function buildSnapshotData(ctx: FinanceContext): Promise<SnapshotDa
       incomeAvg: avgInc12,
       expensesAvg: avgExp12,
       netAvg: avgNet12,
-      savingsRate: avgInc12 > 0 ? Math.max(0, (avgNet12 / avgInc12) * 100) : 0,
+      savingsRate: avgInc12 > 0 ? (avgNet12 / avgInc12) * 100 : 0,
     };
   } else {
     gaps.push('No completed monthly cash flow history');

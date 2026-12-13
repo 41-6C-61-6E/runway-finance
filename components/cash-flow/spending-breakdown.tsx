@@ -92,9 +92,13 @@ export function SpendingBreakdown() {
   });
   const error = queryError ? (queryError instanceof Error ? queryError.message : 'Unknown error') : null;
 
-  const expenseCategories = useMemo(() => {
-    return allCategories.filter((c) => !c.isIncome && c.amount > 0);
+  const allExpenseCategories = useMemo(() => {
+    return allCategories.filter((c) => !c.isIncome && c.categoryType !== 'transfer' && c.amount !== 0);
   }, [allCategories]);
+
+  const expenseCategories = useMemo(() => {
+    return allExpenseCategories.filter((c) => c.amount > 0);
+  }, [allExpenseCategories]);
 
   const safeSelectedGroups = selectedGroups instanceof Set ? selectedGroups : new Set<'discretionary' | 'fixed'>(['discretionary', 'fixed']);
   const categoryGroup = (category: CategoryData) => category.isDiscretionary === false ? 'fixed' as const : 'discretionary' as const;
@@ -106,8 +110,10 @@ export function SpendingBreakdown() {
   }, [expenseCategories, safeSelectedGroups]);
 
   const totalSpending = useMemo(() => {
-    return visibleCategories.reduce((sum, c) => sum + c.amount, 0);
-  }, [visibleCategories]);
+    return allExpenseCategories
+      .filter((c) => safeSelectedGroups.has(categoryGroup(c)))
+      .reduce((sum, c) => sum + c.amount, 0);
+  }, [allExpenseCategories, safeSelectedGroups]);
 
   const pieData = useMemo(() => {
     const sorted = [...visibleCategories].sort((a, b) => b.amount - a.amount);

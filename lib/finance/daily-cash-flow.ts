@@ -114,8 +114,8 @@ export async function aggregateDailyCashFlow(
     acc.income += income;
     acc.expenses += expenses;
 
-    // Track category expenses for the stacked bar / breakdown (only positive expense impact)
-    if (!isTransfer && expenses > 0) {
+    // Track net category expenses (including refunds) and filter > 0 only after aggregation
+    if (!isTransfer && expenses !== 0) {
       const catKey = cat ? cat.id : null;
       const catName = cat ? cat.name : 'Uncategorized';
       const catColor = cat ? cat.color ?? null : null;
@@ -163,7 +163,7 @@ export async function aggregateDailyCashFlow(
       }))
     );
 
-    // Sort top categories by expense amount descending, take top 4
+    // Sort top categories by net expense amount descending (> 0), take top 4
     const topCategories: DailyCategorySlice[] = Array.from(acc.categoryExpenses.entries())
       .map(([catId, val]) => ({
         categoryId: catId,
@@ -171,6 +171,7 @@ export async function aggregateDailyCashFlow(
         color: val.color,
         amount: roundToCents(val.amount),
       }))
+      .filter((c) => c.amount > 0)
       .sort((a, b) => b.amount - a.amount)
       .slice(0, 4);
 

@@ -103,6 +103,7 @@ export const netWorthSnapshots = pgTable(
     totalLiabilities: text('total_liabilities').notNull(),
     netWorth: text('net_worth').notNull(),
     breakdown: text('breakdown').notNull(),
+    currency: text('currency').notNull().default('USD'),
   },
   (t) => [unique().on(t.userId, t.snapshotDate)]
 );

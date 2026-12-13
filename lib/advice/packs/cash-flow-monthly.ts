@@ -31,7 +31,7 @@ export const cashFlowMonthlyPack: AskPack<CashFlowMonthlyParams> = {
     lines.push('|---|---|---|---|---|');
 
     for (const f of flows) {
-      const sRate = f.income > 0 ? `${((Math.max(0, f.netCashFlow) / f.income) * 100).toFixed(1)}%` : '0.0%';
+      const sRate = f.income > 0 ? `${((f.netCashFlow / f.income) * 100).toFixed(1)}%` : '0.0%';
       lines.push(
         `| ${f.yearMonth} | ${formatDollar(f.income)} | ${formatDollar(f.expenses)} | ${formatDollar(f.netCashFlow)} | ${sRate} |`
       );

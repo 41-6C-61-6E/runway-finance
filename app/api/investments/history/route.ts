@@ -2,14 +2,15 @@ import { NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { accounts, accountSnapshots, userSettings, transactions, categories } from '@/lib/db/schema';
-import { eq, and, gte, lte, lt, desc, inArray } from 'drizzle-orm';
+import { eq, and, gte, lte, lt, desc, inArray, isNull } from 'drizzle-orm';
 import { logger } from '@/lib/logger';
 import { aggregateChartData, AggregatablePoint } from '@/lib/utils/chart-aggregation';
 import { getSessionDEK } from '@/lib/crypto-context';
 import { decryptRows, decryptField } from '@/lib/crypto';
 import { filterReportableAccounts, isInvestmentAccount } from '@/lib/utils/account-scope';
 import { getDateRange, type TimeFrame, formatInTimezone } from '@/lib/utils/timeframe';
-import { filterAndClassifyCashFlow } from '@/lib/finance/investments-twr';
+import { computeTwrDailyPoints, filterAndClassifyCashFlow } from '@/lib/finance/investments-twr';
+import { convertCurrency } from '@/lib/constants/currency-rates';
 
 const LOG_TAG = '[api-investments-history]';
 
@@ -50,14 +51,16 @@ export async function GET(request: Request) {
     }
 
     const accountIds = investmentAccounts.map((acc) => acc.id);
+    const accCurrencyById = new Map(investmentAccounts.map((acc) => [acc.id, acc.currency || 'USD']));
 
     const userSettingsList = await getDb()
-      .select({ timezone: userSettings.timezone })
+      .select({ timezone: userSettings.timezone, currency: userSettings.currency })
       .from(userSettings)
       .where(eq(userSettings.userId, userId))
       .limit(1);
 
     const userTz = userSettingsList[0]?.timezone || 'America/New_York';
+    const baseCurrency = userSettingsList[0]?.currency || 'USD';
 
     // 2. Establish start and end date boundaries
     let [startDate, endDate] = getDateRange(timeframe);
@@ -131,6 +134,7 @@ export async function GET(request: Request) {
         amount: transactions.amount,
         description: transactions.description,
         payee: transactions.payee,
+        memo: transactions.memo,
         accountId: transactions.accountId,
         categoryId: transactions.categoryId,
         externalId: transactions.externalId,
@@ -141,6 +145,9 @@ export async function GET(request: Request) {
           eq(transactions.userId, userId),
           inArray(transactions.accountId, accountIds),
           eq(transactions.deleted, false),
+          eq(transactions.ignored, false),
+          eq(transactions.pending, false),
+          isNull(transactions.parentId),
           gte(transactions.date, startStr),
           lte(transactions.date, endStr)
         )
@@ -164,12 +171,14 @@ export async function GET(request: Request) {
       try {
         const amt = parseFloat(String(tx.amount));
         if (!isNaN(amt)) {
+          const convertedAmt = convertCurrency(amt, accCurrencyById.get(tx.accountId) || 'USD', baseCurrency);
           const flow = filterAndClassifyCashFlow({
             externalId: tx.externalId,
             description: tx.description,
             payee: tx.payee,
+            memo: tx.memo ?? null,
             categoryName: tx.categoryId ? categoryNameById.get(tx.categoryId) : undefined,
-            amount: amt,
+            amount: convertedAmt,
           });
           if (flow !== null) {
             const d = String(tx.date);
@@ -181,13 +190,15 @@ export async function GET(request: Request) {
       }
     }
 
-    // Decrypt snapshot balances helper
+    // Decrypt snapshot balances helper and convert to baseCurrency
     const decryptSnap = async (snap: typeof snapshotsInRange[number]) => {
       let balance = 0;
       try {
         const decrypted = await decryptField(snap.balance, dek);
-        balance = parseFloat(decrypted);
-        if (isNaN(balance)) balance = 0;
+        const parsed = parseFloat(decrypted);
+        if (!isNaN(parsed)) {
+          balance = convertCurrency(parsed, accCurrencyById.get(snap.accountId) || 'USD', baseCurrency);
+        }
       } catch (err) {
         logger.error(`${LOG_TAG} Decryption failed for snapshot balance`, {
           accountId: snap.accountId,
@@ -201,26 +212,11 @@ export async function GET(request: Request) {
     const decryptedBefore = await Promise.all(snapshotsBefore.map(decryptSnap));
     const decryptedInRange = await Promise.all(snapshotsInRange.map(decryptSnap));
 
-    // 6. Initialize forward-fill state
+    // 6. Initialize forward-fill state only from snapshots prior to startStr
     const latestByAccount = new Map<string, number>();
-
-    // Seed from historical balances prior to range
     for (const snap of decryptedBefore) {
       if (!latestByAccount.has(snap.accountId)) {
         latestByAccount.set(snap.accountId, snap.balance);
-      }
-    }
-
-    // Seed any account lacking snapshots with its current active decrypted balance
-    const accountsWithSnapshots = new Set<string>([
-      ...decryptedBefore.map((s) => s.accountId),
-      ...decryptedInRange.map((s) => s.accountId),
-    ]);
-
-    for (const acc of investmentAccounts) {
-      if (!accountsWithSnapshots.has(acc.id)) {
-        const currentBal = parseFloat(acc.balance);
-        latestByAccount.set(acc.id, isNaN(currentBal) ? 0 : currentBal);
       }
     }
 
@@ -246,60 +242,22 @@ export async function GET(request: Request) {
       curr.setUTCDate(curr.getUTCDate() + 1);
     }
 
-    // 7. Build daily forward-filled points and compute Time-Weighted Return (TWR)
-    const dailyPoints: AggregatablePoint[] = [];
-    let cumulativeTwrFactor = 1.0;
-    let prevTotalValue = 0;
-
-    for (let idx = 0; idx < datesInRange.length; idx++) {
-      const dateStr = datesInRange[idx];
+    // 7. Build daily forward-filled balance series and compute Time-Weighted Return (TWR) via canonical engine
+    const rawDailySnapshots = datesInRange.map((dateStr) => {
       const daySnaps = snapshotsByDate.get(dateStr);
       if (daySnaps) {
         for (const snap of daySnaps) {
           latestByAccount.set(snap.accountId, snap.balance);
         }
       }
-
       let totalValue = 0;
       for (const accountId of accountIds) {
-        const bal = latestByAccount.get(accountId) || 0;
-        totalValue += bal;
+        totalValue += latestByAccount.get(accountId) || 0;
       }
+      return { date: dateStr, value: totalValue };
+    });
 
-      if (idx === 0) {
-        prevTotalValue = totalValue;
-        dailyPoints.push({
-          date: dateStr,
-          value: totalValue,
-          twr: 0,
-        });
-      } else {
-        const netCashFlow = dailyCashFlows.get(dateStr) || 0;
-        if (prevTotalValue > 0) {
-          // Single-period return removing the effect of external cash flows:
-          // r_t = (Ending Value - Net Cash Flow) / Beginning Value - 1
-          const r_t = (totalValue - netCashFlow) / prevTotalValue - 1;
-          const factor = Math.max(0, 1 + r_t);
-          if (cumulativeTwrFactor === 0 && totalValue > 0) {
-            cumulativeTwrFactor = factor > 0 ? factor : 1.0;
-          } else {
-            cumulativeTwrFactor *= factor;
-          }
-        } else if (prevTotalValue === 0 && totalValue > 0) {
-          if (cumulativeTwrFactor === 0) {
-            cumulativeTwrFactor = 1.0;
-          }
-        }
-        const currentTwrPct = (cumulativeTwrFactor - 1) * 100;
-        prevTotalValue = totalValue;
-
-        dailyPoints.push({
-          date: dateStr,
-          value: totalValue,
-          twr: Math.round(currentTwrPct * 100) / 100,
-        });
-      }
-    }
+    const dailyPoints: AggregatablePoint[] = computeTwrDailyPoints(rawDailySnapshots, dailyCashFlows).map((p) => ({ ...p }));
 
     if (dailyPoints.length === 0) {
       return NextResponse.json({
@@ -314,8 +272,8 @@ export async function GET(request: Request) {
     const currentVal = Number(currentPoint.value);
     const previousVal = Number(previousPoint.value);
     const change = currentVal - previousVal;
-    const percentChange = previousVal !== 0 ? (change / previousVal) * 100 : 0;
-    const twrPct = Math.round((cumulativeTwrFactor - 1) * 10000) / 100;
+    const percentChange = previousVal !== 0 ? (change / Math.abs(previousVal)) * 100 : 0;
+    const twrPct = Number(currentPoint.twr ?? 0);
 
     // Aggregate down to a smaller dataset if timeframe is long
     const aggregated = aggregateChartData(dailyPoints, ['value', 'twr']);

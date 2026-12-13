@@ -42,11 +42,11 @@ export const DEFAULT_2026_RULES = {
   taxYear: 2026,
   country: 'US',
   filingStatus: 'single',
-  standardDeduction: '15750',
-  standardDeductionSingle: '15750',
-  standardDeductionMfj: '31500',
-  standardDeductionHoH: '23625',
-  standardDeductionMfs: '15750',
+  standardDeduction: '16100',
+  standardDeductionSingle: '16100',
+  standardDeductionMfj: '32200',
+  standardDeductionHoH: '24150',
+  standardDeductionMfs: '16100',
   additionalStdDeduction65Plus: {
     singleOrHoH: 2050,
     marriedPerPerson: 1650,
@@ -56,23 +56,56 @@ export const DEFAULT_2026_RULES = {
     { rate: 0.12, threshold: 12400 },
     { rate: 0.22, threshold: 50400 },
     { rate: 0.24, threshold: 105700 },
-    { rate: 0.32, threshold: 202100 },
-    { rate: 0.35, threshold: 253950 },
-    { rate: 0.37, threshold: 664650 },
+    { rate: 0.32, threshold: 201775 },
+    { rate: 0.35, threshold: 256225 },
+    { rate: 0.37, threshold: 640600 },
+  ],
+  mfjOrdinaryBrackets: [
+    { rate: 0.10, threshold: 0 },
+    { rate: 0.12, threshold: 24800 },
+    { rate: 0.22, threshold: 100800 },
+    { rate: 0.24, threshold: 211400 },
+    { rate: 0.32, threshold: 403550 },
+    { rate: 0.35, threshold: 512450 },
+    { rate: 0.37, threshold: 768700 },
+  ],
+  mfsOrdinaryBrackets: [
+    { rate: 0.10, threshold: 0 },
+    { rate: 0.12, threshold: 12400 },
+    { rate: 0.22, threshold: 50400 },
+    { rate: 0.24, threshold: 105700 },
+    { rate: 0.32, threshold: 201775 },
+    { rate: 0.35, threshold: 256225 },
+    { rate: 0.37, threshold: 384350 },
   ],
   headOfHouseholdBrackets: [
     { rate: 0.10, threshold: 0 },
     { rate: 0.12, threshold: 17700 },
     { rate: 0.22, threshold: 67450 },
     { rate: 0.24, threshold: 105700 },
-    { rate: 0.32, threshold: 202100 },
-    { rate: 0.35, threshold: 253900 },
-    { rate: 0.37, threshold: 664650 },
+    { rate: 0.32, threshold: 201750 },
+    { rate: 0.35, threshold: 256200 },
+    { rate: 0.37, threshold: 640600 },
   ],
   capitalGainsBrackets: [
     { rate: 0.00, threshold: 0 },
-    { rate: 0.15, threshold: 50600 },
-    { rate: 0.20, threshold: 558400 },
+    { rate: 0.15, threshold: 49450 },
+    { rate: 0.20, threshold: 545500 },
+  ],
+  mfjCapitalGainsBrackets: [
+    { rate: 0.00, threshold: 0 },
+    { rate: 0.15, threshold: 98900 },
+    { rate: 0.20, threshold: 613700 },
+  ],
+  mfsCapitalGainsBrackets: [
+    { rate: 0.00, threshold: 0 },
+    { rate: 0.15, threshold: 49450 },
+    { rate: 0.20, threshold: 306850 },
+  ],
+  hohCapitalGainsBrackets: [
+    { rate: 0.00, threshold: 0 },
+    { rate: 0.15, threshold: 66300 },
+    { rate: 0.20, threshold: 579600 },
   ],
   ficaRules: {
     ssTaxRate: 0.062,
@@ -116,27 +149,27 @@ export const DEFAULT_2026_RULES = {
   acaRules: {
     benchmarkCostSingle: 8400,
     benchmarkCostMfj: 16800,
-    fplBaseSingle: 16725,
+    fplBaseSingle: 15960,
     fplMfjMultiplier: 1.35,
   },
   niitThreshold: '200000',
   irmaaThresholds: [
     { magiSingle: 0, magiJoint: 0, partBMonthly: 0.00, partDMonthly: 0.00 },
-    { magiSingle: 103000, magiJoint: 206000, partBMonthly: 69.90, partDMonthly: 12.90 },
-    { magiSingle: 129000, magiJoint: 258000, partBMonthly: 174.70, partDMonthly: 33.30 },
-    { magiSingle: 161000, magiJoint: 322000, partBMonthly: 279.50, partDMonthly: 53.80 },
-    { magiSingle: 193000, magiJoint: 386000, partBMonthly: 384.30, partDMonthly: 74.20 },
-    { magiSingle: 500000, magiJoint: 750000, partBMonthly: 419.30, partDMonthly: 81.00 },
+    { magiSingle: 109000, magiJoint: 218000, partBMonthly: 81.20, partDMonthly: 14.50 },
+    { magiSingle: 137000, magiJoint: 274000, partBMonthly: 202.90, partDMonthly: 37.50 },
+    { magiSingle: 171000, magiJoint: 342000, partBMonthly: 324.60, partDMonthly: 60.40 },
+    { magiSingle: 205000, magiJoint: 410000, partBMonthly: 446.30, partDMonthly: 83.30 },
+    { magiSingle: 500000, magiJoint: 750000, partBMonthly: 487.00, partDMonthly: 91.00 },
   ],
   ssTaxationThresholds: {
     single: { tier1: 25000, tier2: 34000 },
     married_joint: { tier1: 32000, tier2: 44000 },
   },
   contributionLimits: {
-    ira: 7000,
-    iraCatchUp: 1000, // age >= 50
-    k401: 23500,
-    k401CatchUp: 7500, // age >= 50
+    ira: 7500,
+    iraCatchUp: 1100, // age >= 50
+    k401: 24500,
+    k401CatchUp: 8000, // age >= 50
     k401SpecialCatchUp: 11250, // SECURE 2.0 ages 60-63 (IRC §414(v)(2)(E))
     hsaSingle: 4400,
     hsaFamily: 8750,
@@ -144,7 +177,7 @@ export const DEFAULT_2026_RULES = {
   },
   giftEstateExemptions: {
     annualGiftLimit: 19000,
-    lifetimeEstateLimit: 14400000,
+    lifetimeEstateLimit: 15000000,
   },
   acaSubsidyTable: [
     { fplPercent: 100, premiumCapPercent: 0.00 },
@@ -154,7 +187,7 @@ export const DEFAULT_2026_RULES = {
     { fplPercent: 300, premiumCapPercent: 0.06 },
     { fplPercent: 400, premiumCapPercent: 0.085 },
   ],
-  fplAmount: '16725',
+  fplAmount: '15960',
   secureActRules: {
     rmdAge: 73,
     inheritedIraYears: 10,
@@ -324,6 +357,6 @@ export const HISTORICAL_RETURNS_DATA: HistoricalYearReturn[] = [
   { year: 2022, stocksGrowth: -0.1811, stocksYield: 0.0170, bondsGrowth: -0.1783, bondsYield: 0.0387, inflationRate: 0.0645 },
   { year: 2023, stocksGrowth: 0.2629, stocksYield: 0.0160, bondsGrowth: 0.0553, bondsYield: 0.0388, inflationRate: 0.0335 },
   { year: 2024, stocksGrowth: 0.2423, stocksYield: 0.0150, bondsGrowth: 0.0168, bondsYield: 0.0443, inflationRate: 0.0270 },
-  { year: 2025, stocksGrowth: 0.1100, stocksYield: 0.0150, bondsGrowth: 0.0250, bondsYield: 0.0450, inflationRate: 0.0250 },
+  { year: 2025, stocksGrowth: 0.1788, stocksYield: 0.0130, bondsGrowth: 0.0670, bondsYield: 0.0425, inflationRate: 0.0270 },
 ];
 

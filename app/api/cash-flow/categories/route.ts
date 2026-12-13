@@ -7,6 +7,9 @@ import { eq, and, or, gte, lte, sql, inArray, isNull, isNotNull, ne } from 'driz
 import { getSessionDEK } from '@/lib/crypto-context';
 import { decryptField, decryptRows } from '@/lib/crypto';
 import { isMonthAlignedRange } from '@/lib/utils/date';
+import { shiftYearMonth } from '@/lib/utils/date/accounting';
+import { formatInTimezone } from '@/lib/utils/timeframe';
+import { isExcludedFromReports } from '@/lib/finance/cash-flow-classify';
 
 function buildDateRangeCondition(start: string, end: string) {
   if (isMonthAlignedRange(start, end)) {
@@ -44,6 +47,43 @@ export async function GET(request: Request) {
   const accountIdsParam = searchParams.get('accountIds') || '';
   const accountIdList = accountIdsParam ? accountIdsParam.split(',').filter(Boolean) : [];
 
+  const db = getDb();
+
+  // Fetch user settings early to respect timezone & imported data toggles
+  const [userSettingsList, allUserCategories] = await Promise.all([
+    db
+      .select()
+      .from(userSettings)
+      .where(eq(userSettings.userId, userId))
+      .limit(1),
+    db
+      .select({
+        id: categories.id,
+        parentId: categories.parentId,
+        excludeFromReports: categories.excludeFromReports,
+        categoryType: categories.categoryType,
+      })
+      .from(categories)
+      .where(eq(categories.userId, userId)),
+  ]);
+
+  const categoryMetaMap = new Map(allUserCategories.map((c) => [c.id, c]));
+  const excludedCategoryIds = new Set(
+    allUserCategories
+      .filter((c) => c.categoryType !== 'compound' && isExcludedFromReports(c, categoryMetaMap))
+      .map((c) => c.id)
+  );
+
+  const userSetting = userSettingsList[0];
+  const userTz = userSetting?.timezone || 'America/New_York';
+  const currentTzMonth = formatInTimezone(now, userTz).slice(0, 7);
+
+  const isRange = Boolean(
+    searchParams.get('startDate') ||
+    searchParams.get('endDate') ||
+    (startMonth && endMonth && startMonth !== endMonth)
+  );
+
   if (!startDate || !endDate) {
     if (month) {
       startMonth = month;
@@ -51,28 +91,15 @@ export async function GET(request: Request) {
     }
 
     if (!startMonth || !endMonth) {
-      const currentYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-      startMonth = currentYm;
-      endMonth = currentYm;
+      startMonth = currentTzMonth;
+      endMonth = currentTzMonth;
     }
 
     startDate = `${startMonth}-01`;
     const [ey, em] = endMonth.split('-').map(Number);
-    endDate = `${endMonth}-${String(new Date(ey, em, 0).getDate()).padStart(2, '0')}`;
+    endDate = `${endMonth}-${String(new Date(Date.UTC(ey, em, 0)).getUTCDate()).padStart(2, '0')}`;
   }
 
-  const isRange = true;
-
-  const db = getDb();
-
-  // Fetch user settings to respect imported data toggles
-  const userSettingsList = await db
-    .select()
-    .from(userSettings)
-    .where(eq(userSettings.userId, userId))
-    .limit(1);
-
-  const userSetting = userSettingsList[0];
   const rawShowImported = userSetting?.showImportedData;
   const importSettings = {
     global: true,
@@ -262,6 +289,7 @@ export async function GET(request: Request) {
     const relevantRows = txRows.filter((row) => {
       if (!row.categoryId) return false;
       if (row.categoryType === 'transfer') return false;
+      if (excludedCategoryIds.has(row.categoryId)) return false;
       if (row.categoryType !== 'compound' && row.isIncome !== isIncome) return false;
       return true;
     });
@@ -285,7 +313,9 @@ export async function GET(request: Request) {
     for (let i = 0; i < relevantRows.length; i++) {
       const row = relevantRows[i];
       const decrypted = decryptedAmounts[i];
-      const val = isIncome ? decrypted : -decrypted;
+      const val = row.categoryType === 'compound'
+        ? Math.abs(decrypted)
+        : (isIncome ? decrypted : -decrypted);
       if (val === 0) continue;
       catTotals.set(row.categoryId, (catTotals.get(row.categoryId) || 0) + val);
       catCounts.set(row.categoryId, (catCounts.get(row.categoryId) || 0) + 1);
@@ -486,8 +516,8 @@ export async function GET(request: Request) {
       // Decrypt and aggregate by categoryId
       const categoryMap = new Map<string, any>();
       const allCurrentRows = [
-        ...rows.map((r) => ({ ...r, isIncome: false, source: 'expense' as const })),
-        ...incomeRows.map((r) => ({ ...r, isIncome: true, source: 'income' as const })),
+        ...rows.filter((r) => !excludedCategoryIds.has(r.categoryId ?? '')).map((r) => ({ ...r, isIncome: false, source: 'expense' as const })),
+        ...incomeRows.filter((r) => !excludedCategoryIds.has(r.categoryId ?? '')).map((r) => ({ ...r, isIncome: true, source: 'income' as const })),
       ];
 
       for (const r of allCurrentRows) {
@@ -590,10 +620,8 @@ export async function GET(request: Request) {
     }
 
     // ── Single-month mode ───────────────────────────────────────────────
-    const resolvedMonth = month || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-
-    const prevDate = new Date(parseInt(resolvedMonth.split('-')[0]), parseInt(resolvedMonth.split('-')[1]) - 2, 1);
-    const previousMonth = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
+    const resolvedMonth = month || startMonth || currentTzMonth;
+    const previousMonth = shiftYearMonth(resolvedMonth, -1);
 
     let currentRows: any[];
     let currentIncomeRows: any[];
@@ -750,8 +778,8 @@ export async function GET(request: Request) {
     const currentCategoryMap = new Map<string, any>();
 
     const allCurrentRows = [
-      ...currentRows.map(r => ({ ...r, isIncome: false })),
-      ...currentIncomeRows.map(r => ({ ...r, isIncome: true })),
+      ...currentRows.filter((r) => !excludedCategoryIds.has(r.categoryId ?? '')).map(r => ({ ...r, isIncome: false })),
+      ...currentIncomeRows.filter((r) => !excludedCategoryIds.has(r.categoryId ?? '')).map(r => ({ ...r, isIncome: true })),
     ];
 
     for (const row of allCurrentRows) {

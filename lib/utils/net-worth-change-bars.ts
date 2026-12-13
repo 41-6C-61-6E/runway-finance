@@ -35,7 +35,9 @@ function getBucketPeriodEnd(key: string, bucketSize: NetWorthChangeBucketSize): 
     case 'biweekly': {
       const d = new Date(key + 'T00:00:00Z');
       d.setUTCDate(d.getUTCDate() + 13);
-      return d.toISOString().split('T')[0];
+      const yearEnd = `${y}-12-31`;
+      const endIso = d.toISOString().split('T')[0];
+      return endIso > yearEnd ? yearEnd : endIso;
     }
     case 'monthly': {
       const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();

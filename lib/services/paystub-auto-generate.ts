@@ -19,6 +19,7 @@ import {
   getFrequencyDays,
   capOasdiAmount,
   computeOasdiYtdBefore,
+  inferSemimonthlyAnchorPair,
   isOasdiLine,
   isSection125Line,
   nextCadenceDate,
@@ -75,26 +76,94 @@ function findMostRecentImportedBefore(paystubsList: any[], date: string) {
   return past[past.length - 1];
 }
 
+function getExpectedStubTotalsAndAmounts(
+  template: any,
+  templateLineItems: any[],
+  checkDate: string,
+  mappingsJson: Record<string, { action: string; categoryId: string | null }>,
+  oasdiYtdBefore?: OasdiYtdState,
+) {
+  const checkYear = new Date(checkDate + 'T00:00:00Z').getUTCFullYear();
+  const yearRules = HISTORICAL_TAX_RULES[checkYear] ?? DEFAULT_2026_RULES;
+  const oasdiWageBaseCap = yearRules.ficaRules.ssWageBaseCap;
+  const oasdiRate = yearRules.ficaRules.ssTaxRate;
+  const grossCurrent = Number(template.grossCurrent) || 0;
+  const currentSection125Deductions = templateLineItems
+    .filter((item: any) => isSection125Line(item.section, item.description))
+    .reduce((sum: number, item: any) => sum + (Number(item.amount) || 0), 0);
+
+  const items = templateLineItems.map((item: any) => {
+    const lookupKey = `${item.section}:${item.description}`;
+    const mappingEntry = mappingsJson[lookupKey];
+    const mappingAction = mappingEntry?.action || item.mappingAction || 'import';
+    const categoryId = mappingEntry?.categoryId ?? item.categoryId;
+
+    let amount: string = String(item.amount ?? '0');
+    let ytdAmount: string | null = null;
+    if (isOasdiLine(item.section, item.description) && oasdiYtdBefore) {
+      const expectedOasdi = Number(item.amount) || 0;
+      const capped = capOasdiAmount({
+        expectedOasdi,
+        gross: grossCurrent,
+        section125Deductions: currentSection125Deductions,
+        ytd: oasdiYtdBefore,
+        wageBaseCap: oasdiWageBaseCap,
+        oasdiRate,
+      });
+      amount = capped.toFixed(2);
+      ytdAmount = (oasdiYtdBefore.oasdiBefore + capped).toFixed(2);
+    }
+
+    return { ...item, amount, ytdAmount, mappingAction, categoryId };
+  });
+
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const sumSections = (sections: string[]) =>
+    r2(items.filter(i => sections.includes(i.section)).reduce((s, i) => s + (Number(i.amount) || 0), 0));
+  const hasEarningsLines = items.some(i => i.section === 'earnings');
+  const hasTaxLines = items.some(i => i.section === 'taxes');
+  const hasDeductionLines = items.some(i => i.section === 'before_tax_deductions' || i.section === 'after_tax_deductions');
+  const effGross = hasEarningsLines ? sumSections(['earnings']) : (Number(template.grossCurrent) || 0);
+  const effTaxes = hasTaxLines ? sumSections(['taxes']) : (Number(template.taxesCurrent) || 0);
+  const effDeductions = hasDeductionLines ? sumSections(['before_tax_deductions', 'after_tax_deductions']) : (Number(template.deductionsCurrent) || 0);
+  const expectedGross = hasEarningsLines ? toMoneyString(effGross) : template.grossCurrent;
+  const expectedTaxes = hasTaxLines ? toMoneyString(effTaxes) : template.taxesCurrent;
+  const expectedDeductions = hasDeductionLines ? toMoneyString(effDeductions) : template.deductionsCurrent;
+  const expectedNet = (hasTaxLines || hasDeductionLines) ? toMoneyString(effGross - effTaxes - effDeductions) : template.netCurrent;
+
+  return { items, expectedGross, expectedTaxes, expectedDeductions, expectedNet };
+}
+
 function shouldRegenerate(
   existing: any,
   existingLineItems: any[],
   template: any,
   templateLineItems: any[],
-  mappingsJson: Record<string, { action: string; categoryId: string | null }>
+  mappingsJson: Record<string, { action: string; categoryId: string | null }>,
+  oasdiYtdBefore?: OasdiYtdState,
 ): boolean {
+  const expected = getExpectedStubTotalsAndAmounts(
+    template,
+    templateLineItems,
+    existing.checkDate,
+    mappingsJson,
+    oasdiYtdBefore,
+  );
+  const eqMoney = (a: unknown, b: unknown) => Math.abs((Number(a) || 0) - (Number(b) || 0)) < 0.01;
+
   if (
     existing.employerName !== template.employerName ||
     existing.employeeName !== template.employeeName ||
-    existing.grossCurrent !== template.grossCurrent ||
-    existing.taxesCurrent !== template.taxesCurrent ||
-    existing.deductionsCurrent !== template.deductionsCurrent ||
-    existing.netCurrent !== template.netCurrent ||
+    !eqMoney(existing.grossCurrent, expected.expectedGross) ||
+    !eqMoney(existing.taxesCurrent, expected.expectedTaxes) ||
+    !eqMoney(existing.deductionsCurrent, expected.expectedDeductions) ||
+    !eqMoney(existing.netCurrent, expected.expectedNet) ||
     existing.mappingId !== template.mappingId
   ) {
     return true;
   }
 
-  if (existingLineItems.length !== templateLineItems.length) {
+  if (existingLineItems.length !== expected.items.length) {
     return true;
   }
 
@@ -105,25 +174,20 @@ function shouldRegenerate(
   };
 
   const sortedExisting = [...existingLineItems].sort(sortFn);
-  const sortedTemplate = [...templateLineItems].sort(sortFn);
+  const sortedExpected = [...expected.items].sort(sortFn);
 
   for (let i = 0; i < sortedExisting.length; i++) {
     const e = sortedExisting[i];
-    const t = sortedTemplate[i];
-
-    const lookupKey = `${t.section}:${t.description}`;
-    const mappingEntry = mappingsJson[lookupKey];
-    const expectedAction = mappingEntry?.action || t.mappingAction || 'import';
-    const expectedCategoryId = mappingEntry?.categoryId ?? t.categoryId;
+    const t = sortedExpected[i];
 
     if (
       e.section !== t.section ||
       e.description !== t.description ||
-      e.amount !== t.amount ||
+      !eqMoney(e.amount, t.amount) ||
       e.hours !== t.hours ||
       e.rate !== t.rate ||
-      e.mappingAction !== expectedAction ||
-      e.categoryId !== expectedCategoryId
+      e.mappingAction !== t.mappingAction ||
+      e.categoryId !== t.categoryId
     ) {
       return true;
     }
@@ -365,9 +429,14 @@ export async function runAutoGenerate(
       const mappingsJson = (mapping?.mappings || {}) as Record<string, { action: string; categoryId: string | null }>;
 
       let currentReferenceDate = basePaystub.checkDate;
+      const semimonthlyAnchorPair = inferSemimonthlyAnchorPair(
+        allUserPaystubs
+          .filter((p) => !p.isAutoGenerated && (!basePaystub.employerName || p.employerName === basePaystub.employerName))
+          .map((p) => p.checkDate),
+      );
       // ── S-1: cadence-aware stepping (semimonthly stays on its calendar
       // anchors; other frequencies keep a fixed interval).
-      let nextExpectedDate = nextCadenceDate(currentReferenceDate, setting.frequency);
+      let nextExpectedDate = nextCadenceDate(currentReferenceDate, setting.frequency, semimonthlyAnchorPair);
       let settingGenerated = 0;
 
       while (nextExpectedDate <= today || (force && settingGenerated === 0)) {
@@ -388,8 +457,14 @@ export async function runAutoGenerate(
             }
 
             const existingLineItems = lineItemsMap.get(existing.id) || [];
+            const priorPaystubsExcludingExisting = allUserPaystubs.filter((p) => p.id !== existing.id);
+            const expectedOasdiYtd = computeOasdiYtdBefore(
+              priorPaystubsExcludingExisting,
+              lineItemsMap,
+              existing.checkDate,
+            );
 
-            if (shouldRegenerate(existing, existingLineItems, template, templateLineItems, mappingsJson)) {
+            if (shouldRegenerate(existing, existingLineItems, template, templateLineItems, mappingsJson, expectedOasdiYtd)) {
               await deletePaystubAndTransactions(tx, existing.id, effectiveUserId);
               didAnyDeletion = true;
 
@@ -462,7 +537,7 @@ export async function runAutoGenerate(
           generated++;
         }
 
-        nextExpectedDate = nextCadenceDate(currentReferenceDate, setting.frequency);
+        nextExpectedDate = nextCadenceDate(currentReferenceDate, setting.frequency, semimonthlyAnchorPair);
       }
 
       // Update the lastGeneratedDate setting to reflect the latest check date processed

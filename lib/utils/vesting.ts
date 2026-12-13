@@ -121,7 +121,9 @@ export interface GrantValuationMetrics {
    * - For NSOs: Ordinary income spread = unexercisedVestedShares * max(0, currentFmv - strikePrice)
    */
   isoAmtBargainElement: number;
+  estimatedIsoAmtAfterExemption: number;
   nsoOrdinaryIncomeSpread: number;
+  estimatedRsuWithholdingTax: number;
   estimatedTaxOnVestedExercise: number;
 
   nextVestDate: string | null;
@@ -411,7 +413,7 @@ export function computeGrantMetrics(
   const rawUnexercisedVested =
     grant.grantType === 'common'
       ? 0
-      : Math.max(0, vestedShares - exercisedShares);
+      : Math.max(0, vestedShares - Math.max(exercisedShares, soldShares));
   const unexercisedVestedShares = isExpired ? 0 : rawUnexercisedVested;
 
   const earlyExercisableShares =
@@ -489,7 +491,17 @@ export function computeGrantMetrics(
       ? Math.round(unexercisedVestedShares * fmvSpreadPerShare * 100) / 100
       : 0;
 
-  // Standard estimate: 26%/28% federal AMT rate on ISO bargain element above exemption, or ~32% marginal on NSO spread
+  // Standard estimate: 26% federal AMT rate on ISO bargain element, optional after-exemption estimate ($90,100 2026 single exemption),
+  // ~32% marginal on NSO spread, and ~22% supplemental withholding estimate on vested RSU value
+  const ISO_AMT_EXEMPTION_SINGLE = 90100;
+  const estimatedIsoAmtAfterExemption =
+    grant.grantType === 'iso'
+      ? Math.round(Math.max(0, isoAmtBargainElement - ISO_AMT_EXEMPTION_SINGLE) * 0.26 * 100) / 100
+      : 0;
+  const estimatedRsuWithholdingTax =
+    grant.grantType === 'rsu'
+      ? Math.round(vestedValueAtFmv * 0.22 * 100) / 100
+      : 0;
   const estimatedTaxOnVestedExercise =
     grant.grantType === 'iso'
       ? Math.round(isoAmtBargainElement * 0.26 * 100) / 100
@@ -525,7 +537,9 @@ export function computeGrantMetrics(
     cashToExerciseAll,
     exercisedCostBasis,
     isoAmtBargainElement,
+    estimatedIsoAmtAfterExemption,
     nsoOrdinaryIncomeSpread,
+    estimatedRsuWithholdingTax,
     estimatedTaxOnVestedExercise,
     nextVestDate,
     nextVestShares,
@@ -636,7 +650,18 @@ export function buildPortfolioVestingTimeline(
       if (d < grantStart && d < (g.vestingStartDate || grantStart)) {
         continue;
       }
-      const m = computeGrantMetrics(g, d, overrideSharePrice);
+      // For historical dates strictly before today, evaluate purely along the vesting curve
+      // without retroactively applying future exercises or sales.
+      const historicalGrant: EquityGrantInput = d < todayStr
+        ? {
+            ...g,
+            exercisedShares: g.earlyExerciseAllowed && g.filed83b && g.earlyExerciseDate && g.earlyExerciseDate <= d
+              ? g.exercisedShares
+              : 0,
+            soldShares: 0,
+          }
+        : g;
+      const m = computeGrantMetrics(historicalGrant, d, overrideSharePrice);
       vestedShares += m.vestedShares;
       unvestedShares += m.unvestedShares;
       vestedValueFmv += m.vestedValueAtFmv;

@@ -92,10 +92,11 @@ export async function POST(request: Request) {
     // Step 1: Pre-generate IDs for new accounts and populate accountIdByRef
     // Validate that mapped accounts and categories belong to userId
     const existingAccounts = await db
-      .select({ id: accounts.id })
+      .select({ id: accounts.id, type: accounts.type })
       .from(accounts)
       .where(eq(accounts.userId, userId));
     const validAccountIds = new Set(existingAccounts.map((a) => a.id));
+    const accountTypeById = new Map<string, string>(existingAccounts.map((a) => [a.id, a.type]));
 
     const existingCategories = await db
       .select({ id: categories.id })
@@ -121,8 +122,13 @@ export async function POST(request: Request) {
       }
     }
     if (newAccounts && typeof newAccounts === 'object') {
-      for (const csvRef of Object.keys(newAccounts)) {
-        accountIdByRef.set(csvRef, randomUUID());
+      for (const [csvRef, info] of Object.entries(newAccounts)) {
+        const newId = randomUUID();
+        accountIdByRef.set(csvRef, newId);
+        const newType = (info as { type?: string } | null)?.type;
+        if (newType) {
+          accountTypeById.set(newId, newType);
+        }
       }
     }
 
@@ -179,6 +185,7 @@ export async function POST(request: Request) {
     const transactionsToInsert: any[] = [];
     const snapshotsToInsert: any[] = [];
     const transactionMeta: { accountId: string; date: string; amount: string }[] = [];
+    const hashOccurrences = new Map<string, number>();
     let recordsSkipped = 0;
     let recordsErrored = 0;
 
@@ -227,7 +234,8 @@ export async function POST(request: Request) {
               let parsedAmount = parseAmount(mapped.amount || '');
 
               if (mapped.type) {
-                parsedAmount = determineTransactionSign(parsedAmount, mapped.type);
+                const resolvedAccountType = accountTypeById.get(resolvedAccountId);
+                parsedAmount = determineTransactionSign(parsedAmount, mapped.type, resolvedAccountType);
               }
 
               const formattedAmount = formatToCents(roundToCents(parsedAmount));
@@ -247,7 +255,9 @@ export async function POST(request: Request) {
                 .update(`${resolvedAccountId}|${dateVal}|${formattedAmount}|${normPayee}|${normDescription}|${normMemo}`)
                 .digest('hex')
                 .substring(0, 32);
-              const externalId = `imported-${contentHash}`;
+              const occ = hashOccurrences.get(contentHash) ?? 0;
+              hashOccurrences.set(contentHash, occ + 1);
+              const externalId = `imported-${contentHash}#${occ}`;
 
               const encryptedAmount = await encryptField(formattedAmount, dek);
               const encryptedDescription = await encryptField(mapped.description || '', dek);

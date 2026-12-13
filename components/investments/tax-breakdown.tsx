@@ -52,7 +52,7 @@ export function TaxBreakdown({ accounts, holdings, quotes, title }: TaxBreakdown
       if (acc.metadata) {
         const meta = typeof acc.metadata === 'string' ? JSON.parse(acc.metadata) : acc.metadata;
         if (typeof meta.rothPercentage === 'number') {
-          rothPct = meta.rothPercentage;
+          rothPct = Math.max(0, Math.min(100, meta.rothPercentage));
         }
       }
 
@@ -147,8 +147,10 @@ export function TaxBreakdown({ accounts, holdings, quotes, title }: TaxBreakdown
           existing.hasGainLoss = true;
         }
         if (h.unrealizedReturnPct != null && val > 0) {
-          const currentSum = (existing.weightedReturnSum ?? (existing.directReturnPct != null ? existing.directReturnPct * (existing.value - val) : 0)) + h.unrealizedReturnPct * val;
-          const currentVal = (existing.weightedReturnVal ?? (existing.value - val)) + val;
+          const prevWeightedVal = existing.weightedReturnVal ?? 0;
+          const prevWeightedSum = existing.weightedReturnSum ?? 0;
+          const currentSum = prevWeightedSum + h.unrealizedReturnPct * val;
+          const currentVal = prevWeightedVal + val;
           existing.weightedReturnSum = currentSum;
           existing.weightedReturnVal = currentVal;
           existing.directReturnPct = currentVal > 0 ? currentSum / currentVal : h.unrealizedReturnPct;
@@ -173,9 +175,8 @@ export function TaxBreakdown({ accounts, holdings, quotes, title }: TaxBreakdown
         returnPct = (item.gainLoss / item.costBasis) * 100;
       } else if (item.directReturnPct != null) {
         returnPct = item.directReturnPct;
-      } else if (q?.changePercent != null) {
-        returnPct = q.changePercent;
       }
+      // Do not fall back to 1-day quote.changePercent in all-time performer rankings.
 
       if (returnPct !== null && !isNaN(returnPct)) {
         items.push({

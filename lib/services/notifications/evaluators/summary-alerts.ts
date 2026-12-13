@@ -93,11 +93,9 @@ export async function checkMonthlySummaryAndNotify(
     const netWorthChange = flow.summary.netWorthChange;
 
     const fmt = (n: number) =>
-      new Intl.NumberFormat(settings.locale || 'en-US', {
-        style: 'currency',
-        currency: settings.currency || 'USD',
+      formatCurrency(n, settings.currency || 'USD', settings.locale || 'en-US', {
         maximumFractionDigits: 0,
-      }).format(n);
+      });
 
     const monthLabel = closedDate.toLocaleDateString(
       settings.locale || 'en-US',

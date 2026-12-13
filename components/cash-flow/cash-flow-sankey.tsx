@@ -153,7 +153,24 @@ export function buildSankeyData(
   });
 
   const incomeItems = enriched.filter((c) => c.categoryType !== 'transfer' && c.isIncome && c.amount > 0);
+  const refundItems = enriched.filter((c) => c.categoryType !== 'transfer' && !c.isIncome && c.amount < 0);
   const expenseItems = enriched.filter((c) => c.categoryType !== 'transfer' && !c.isIncome && c.amount > 0);
+
+  if (refundItems.length > 0) {
+    const refundTotal = refundItems.reduce((sum, c) => sum + Math.abs(c.amount), 0);
+    const refundIds = refundItems.map((c) => c.sourceCategoryId || c.categoryId).join(',');
+    incomeItems.push({
+      categoryId: refundIds,
+      sourceCategoryId: refundIds,
+      categoryName: 'Refunds & Credits',
+      categoryColor: '#10b981',
+      isIncome: true,
+      amount: refundTotal,
+      parentId: null,
+      parentName: null,
+      parentColor: null,
+    });
+  }
 
   const sortedIncome = incomeItems
     .sort((a, b) => b.amount - a.amount);
@@ -529,15 +546,19 @@ export function CashFlowSankey() {
           `/api/cash-flow/categories?startDate=${dateRange.start}&endDate=${dateRange.end}`
         );
 
-        totalIncome = categories
+        const nonTransfer = categories.filter((c) => c.categoryType !== 'transfer');
+        const totalRefunds = nonTransfer
+          .filter((c) => !c.isIncome && c.amount < 0)
+          .reduce((s, c) => s + Math.abs(c.amount), 0);
+        totalIncome = nonTransfer
           .filter((c) => c.isIncome && c.amount > 0)
-          .reduce((s, c) => s + c.amount, 0);
-        totalExpenses = categories
+          .reduce((s, c) => s + c.amount, 0) + totalRefunds;
+        totalExpenses = nonTransfer
           .filter((c) => !c.isIncome && c.amount > 0)
           .reduce((s, c) => s + c.amount, 0);
 
         const categoryLookup = buildCategoryLookup(allCategoryInfo);
-        const data = buildSankeyData(categories, totalIncome, totalExpenses, showParents, categoryLookup);
+        const data = buildSankeyData(nonTransfer, totalIncome, totalExpenses, showParents, categoryLookup);
         setSankeyData(data);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unknown error');

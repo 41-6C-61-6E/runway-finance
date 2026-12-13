@@ -2,7 +2,7 @@ import { getDb } from "@/lib/db";
 import { accounts, accountSnapshots, netWorthSnapshots, userSettings } from "@/lib/db/schema";
 import { eq, inArray, asc, sql } from "drizzle-orm";
 import { decryptRows, decryptField, encryptRow } from "@/lib/crypto";
-import { isLiabilityAccount, computeNetWorthTotals, computeCategoryBreakdown } from "@/lib/utils/account-scope";
+import { isLiabilityAccount, isInvestmentAccount, isRealEstateType, computeNetWorthTotals, computeCategoryBreakdown } from "@/lib/utils/account-scope";
 import { convertCurrency } from "@/lib/constants/currency-rates";
 import { roundToCents, formatToCents } from "@/lib/utils/format";
 import { logger } from "@/lib/logger";
@@ -13,11 +13,24 @@ export async function recalculateNetWorthSnapshots(userId: string, dek?: Uint8Ar
   const db = getDb();
 
   const [settings] = await db
-    .select({ currency: userSettings.currency })
+    .select({
+      currency: userSettings.currency,
+      showSyntheticData: userSettings.showSyntheticData,
+      showImportedData: userSettings.showImportedData,
+    })
     .from(userSettings)
     .where(eq(userSettings.userId, userId))
     .limit(1);
   const baseCurrency = settings?.currency || 'USD';
+  const synthSettings = (settings?.showSyntheticData as Record<string, boolean> | null) || {};
+  const importSettings = (settings?.showImportedData as Record<string, boolean> | null) || {};
+  const isGlobalSynth = synthSettings.global !== false;
+  const isNetWorthSynth = isGlobalSynth && synthSettings.netWorth !== false;
+  const isInvestmentsSynth = isGlobalSynth && synthSettings.investments !== false;
+  const isRealEstateSynth = isGlobalSynth && synthSettings.realEstate !== false;
+  const isGlobalImport = importSettings.global !== false;
+  const isNetWorthImport = isGlobalImport && importSettings.netWorth !== false;
+  const isInvestmentsImport = isGlobalImport && importSettings.investments !== false;
 
   // 1. Get all accounts
   const userAccounts = await db
@@ -73,9 +86,29 @@ export async function recalculateNetWorthSnapshots(userId: string, dek?: Uint8Ar
     })
   );
 
-  // Group snapshots by date
+  // Decrypt account details first so we can filter synthetic/imported snapshots by account category
+  const decryptedAccounts = dek ? await decryptRows('accounts', userAccounts, dek) : userAccounts;
+  const accountTypeById = new Map<string, string>();
+  for (const acc of decryptedAccounts) {
+    accountTypeById.set(acc.id, String(acc.type || ''));
+  }
+
+  // Group snapshots by date (filtering out disabled synthetic/imported snapshots)
   const snapsByDate = new Map<string, Array<{ accountId: string; balance: number }>>();
   for (const s of decryptedSnaps) {
+    const accType = accountTypeById.get(s.accountId) || '';
+    if (s.isImported) {
+      if (isInvestmentAccount(accType) ? !isInvestmentsImport : !isNetWorthImport) continue;
+    }
+    if (s.isSynthetic) {
+      if (isInvestmentAccount(accType)) {
+        if (!isInvestmentsSynth) continue;
+      } else if (isRealEstateType(accType)) {
+        if (!isRealEstateSynth) continue;
+      } else if (!isNetWorthSynth) {
+        continue;
+      }
+    }
     const d = s.snapshotDate;
     if (!snapsByDate.has(d)) {
       snapsByDate.set(d, []);
@@ -85,9 +118,6 @@ export async function recalculateNetWorthSnapshots(userId: string, dek?: Uint8Ar
 
   // Get all unique dates in sorted order
   const sortedDates = Array.from(snapsByDate.keys()).sort((a, b) => a.localeCompare(b));
-
-  // Decrypt account details to check types
-  const decryptedAccounts = dek ? await decryptRows('accounts', userAccounts, dek) : userAccounts;
 
   const latestByAccount = new Map<string, number>();
 
@@ -133,7 +163,8 @@ export async function recalculateNetWorthSnapshots(userId: string, dek?: Uint8Ar
       totalAssets: formatToCents(totalAssets),
       totalLiabilities: formatToCents(totalLiabilities),
       netWorth: formatToCents(netWorth),
-      breakdown: breakdown as any,
+      breakdown: (dek ? JSON.stringify(breakdown) : breakdown) as unknown as string,
+      currency: baseCurrency,
     });
   }
 
@@ -164,6 +195,7 @@ export async function recalculateNetWorthSnapshots(userId: string, dek?: Uint8Ar
           totalLiabilities: sql`excluded.total_liabilities`,
           netWorth: sql`excluded.net_worth`,
           breakdown: sql`excluded.breakdown`,
+          currency: sql`excluded.currency`,
         },
       });
     }

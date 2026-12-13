@@ -85,9 +85,9 @@ export function computeTiesOut(
   const derived = gross - taxes - deductions - afterTax;
   if (Math.abs(derived - net) >= 0.02) return false;
 
-  // Rule 2: YTD continuity vs the most recent imported stub.
+  // Rule 2: YTD continuity vs the most recent imported stub in the same calendar year.
   const prior = priorStubs.find(s => s != null);
-  if (prior) {
+  if (prior && (!stub.checkDate || !prior.checkDate || stub.checkDate.slice(0, 4) === prior.checkDate.slice(0, 4))) {
     const check = (cur?: string | number | null, prev?: string | number | null, curField?: string | number) => {
       if (cur == null) return true;
       const curVal = Number(cur) || 0;
@@ -99,7 +99,8 @@ export function computeTiesOut(
     if (
       !check(stub.grossYtd, prior.grossYtd, gross) ||
       !check(stub.taxesYtd, prior.taxesYtd, taxes) ||
-      !check(stub.deductionsYtd, prior.deductionsYtd, deductions)
+      !check(stub.deductionsYtd, prior.deductionsYtd, deductions) ||
+      !check(stub.afterTaxDeductionsYtd, prior.afterTaxDeductionsYtd, afterTax)
     ) {
       return false;
     }
@@ -162,7 +163,27 @@ export function getFrequencyDays(frequency: string): number {
  * next occurrence of that pair, so a schedule never drifts off the
  * employer's actual pay dates.
  */
-export function nextSemimonthlyDateFrom(anchor: string): string {
+/**
+ * Infer whether a semimonthly schedule uses {1, 15} or {15, EOM} from observed
+ * check dates. Returns `undefined` when all dates fall cleanly on day 15
+ * (preserving single-date inference fallback).
+ */
+export function inferSemimonthlyAnchorPair(checkDates: string[]): '1_15' | '15_eom' | undefined {
+  let hasEom = false;
+  let hasEarly = false;
+  for (const ds of checkDates) {
+    if (!ds || ds.length < 10) continue;
+    const day = Number(ds.slice(8, 10));
+    if (!Number.isFinite(day)) continue;
+    if (day >= 27) hasEom = true;
+    else if (day <= 3) hasEarly = true;
+  }
+  if (hasEom && !hasEarly) return '15_eom';
+  if (hasEarly && !hasEom) return '1_15';
+  return undefined;
+}
+
+export function nextSemimonthlyDateFrom(anchor: string, anchorPair?: '1_15' | '15_eom'): string {
   const y = Number(anchor.slice(0, 4));
   const m = Number(anchor.slice(5, 7));
   const d = Number(anchor.slice(8, 10));
@@ -170,9 +191,9 @@ export function nextSemimonthlyDateFrom(anchor: string): string {
   const eom = (yy: number, mm: number) =>
     new Date(Date.UTC(yy, mm, 0)).getUTCDate();
 
-  // {15, EOM} fits when the anchor lands in the second half of the month,
-  // otherwise {1, 15}.
-  const earlyPair = d <= 15;
+  // Explicit pair locks {1, 15} or {15, EOM} even when anchoring on the shared 15th;
+  // otherwise infer {1, 15} when day <= 15 and {15, EOM} when day > 15.
+  const earlyPair = anchorPair ? anchorPair === '1_15' : d <= 15;
 
   // First anchor day strictly after `anchor`; if none remains in the current
   // month, roll to the next month's first anchor.
@@ -196,8 +217,12 @@ export function nextSemimonthlyDateFrom(anchor: string): string {
  * 1st/15th (or 15th/EOM) pay days; every other frequency keeps the fixed
  * interval step from `addFrequencyInterval`.
  */
-export function nextCadenceDate(referenceDate: string, frequency: string): string {
-  if (frequency === 'semimonthly') return nextSemimonthlyDateFrom(referenceDate);
+export function nextCadenceDate(
+  referenceDate: string,
+  frequency: string,
+  anchorPair?: '1_15' | '15_eom',
+): string {
+  if (frequency === 'semimonthly') return nextSemimonthlyDateFrom(referenceDate, anchorPair);
   return addFrequencyInterval(referenceDate, frequency);
 }
 

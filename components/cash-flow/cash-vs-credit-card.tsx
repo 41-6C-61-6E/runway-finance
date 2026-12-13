@@ -48,7 +48,8 @@ interface ResponseData {
     cashOnHand: number;
     creditCardDebt: number;
     netPosition: number;
-    coverageRatio: number;
+    coverageRatio: number | null;
+    infiniteCoverage?: boolean;
   };
   history: HistoryPoint[];
   accounts: {
@@ -360,9 +361,11 @@ export function CashVsCreditCard() {
                   </span>
                 </div>
                 <div className="text-xl sm:text-2xl font-bold tabular-nums blur-number text-primary">
-                  {current && current.coverageRatio > 0
-                    ? (Number.isFinite(current.coverageRatio) ? formatRatio(current.coverageRatio) : '∞')
-                    : '0x'}
+                  {current && (current.infiniteCoverage || (current.coverageRatio != null && !Number.isFinite(current.coverageRatio)))
+                    ? '∞'
+                    : current && current.coverageRatio != null && current.coverageRatio > 0
+                      ? formatRatio(current.coverageRatio)
+                      : '0x'}
                 </div>
                 <div className="text-[11px] text-muted-foreground">
                   {current && current.creditCardDebt === 0

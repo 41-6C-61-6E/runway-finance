@@ -255,9 +255,8 @@ describe('Milestone 2 / Batch A2 Empirical Stress Suite', () => {
       const groceriesRow = container.querySelector('[data-budget-category-id="cat-groceries"]');
       expect(groceriesRow).not.toBeNull();
 
-      // The actual cell should format as positive $400, NOT -$400
-      expect(groceriesRow?.textContent).toContain('$400');
-      expect(groceriesRow?.textContent).not.toContain('-$400');
+      // Net-refund negative actuals should display as signed -$400 rather than masking refunds as $400 spent
+      expect(groceriesRow?.textContent).toContain('-$400');
     });
 
     it('highlights overspent expense category with text-destructive on remaining variance cell', () => {

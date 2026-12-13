@@ -31,6 +31,9 @@ export async function GET(req: NextRequest) {
     const accountMap = new Map<string, string>(
       decryptedAccounts.map((a) => [a.id as string, a.name as string])
     );
+    const accountCurrencyMap = new Map<string, string>(
+      decryptedAccounts.map((a) => [a.id as string, (a.currency as string) || 'USD'])
+    );
 
     let csvData: Record<string, unknown>[] = [];
     const dateStr = new Date().toISOString().split('T')[0];
@@ -51,14 +54,14 @@ export async function GET(req: NextRequest) {
         Date: s.snapshotDate || '',
         Account: accountMap.get(s.accountId as string) || s.accountId || '',
         Balance: parseFloat(String(s.balance || '0')),
-        CostBasis: s.costBasis ? parseFloat(String(s.costBasis)) : '',
-        Currency: s.currency || 'USD',
-        Source: s.source || 'auto',
+        Currency: accountCurrencyMap.get(s.accountId as string) || 'USD',
+        SnapshotType: s.isSynthetic ? 'Synthetic' : s.isImported ? 'Imported' : 'Standard',
       }));
     } else if (snapshotType === 'holding') {
       const conditions = [eq(holdingSnapshots.userId, userId)];
       if (startDate) conditions.push(gte(holdingSnapshots.snapshotDate, startDate));
       if (endDate) conditions.push(lte(holdingSnapshots.snapshotDate, endDate));
+      if (accountId && accountId !== 'all') conditions.push(eq(holdingSnapshots.accountId, accountId));
 
       const rowsRaw = await db.select().from(holdingSnapshots).where(and(...conditions));
       const decrypted = await Promise.all(
@@ -69,11 +72,15 @@ export async function GET(req: NextRequest) {
       csvData = decrypted.map((s) => ({
         Date: s.snapshotDate || '',
         Account: accountMap.get(s.accountId as string) || s.accountId || '',
-        HoldingId: s.holdingId || '',
-        Shares: parseFloat(String(s.shares || '0')),
-        PricePerShare: parseFloat(String(s.pricePerShare || '0')),
-        MarketValue: parseFloat(String(s.marketValue || '0')),
-        CostBasis: s.costBasis ? parseFloat(String(s.costBasis)) : '',
+        SecurityId: s.securityId || '',
+        Ticker: s.ticker || '',
+        Name: s.name || '',
+        Shares: parseFloat(String(s.quantity ?? s.shares ?? '0')),
+        PricePerShare: parseFloat(String(s.price ?? s.pricePerShare ?? '0')),
+        MarketValue: parseFloat(String(s.value ?? s.marketValue ?? '0')),
+        CostBasis: s.costBasis !== null && s.costBasis !== undefined && s.costBasis !== ''
+          ? parseFloat(String(s.costBasis))
+          : '',
       }));
     } else {
       // Net Worth snapshots
@@ -87,15 +94,52 @@ export async function GET(req: NextRequest) {
       );
       decrypted.sort((a, b) => (b.snapshotDate as string).localeCompare(a.snapshotDate as string));
 
-      csvData = decrypted.map((s) => ({
-        Date: s.snapshotDate || '',
-        TotalNetWorth: parseFloat(String(s.totalNetWorth || '0')),
-        TotalAssets: parseFloat(String(s.totalAssets || '0')),
-        TotalLiabilities: parseFloat(String(s.totalLiabilities || '0')),
-        LiquidAssets: s.liquidAssets ? parseFloat(String(s.liquidAssets)) : '',
-        Investments: s.investmentAssets ? parseFloat(String(s.investmentAssets)) : '',
-        RealEstate: s.realEstateAssets ? parseFloat(String(s.realEstateAssets)) : '',
-      }));
+      const LIQUID_TYPES = new Set(['checking', 'savings', 'cash', 'hsachecking']);
+      const INVESTMENT_TYPES = new Set([
+        'investment', 'brokerage', 'retirement', '401k', 'ira',
+        'roth_ira', 'roth_401k', 'hsa', '529', 'otherinvestment', 'stock_option', 'crypto',
+      ]);
+      const REAL_ESTATE_TYPES = new Set(['real_estate', 'property']);
+
+      const sumBreakdownTypes = (
+        breakdown: Record<string, { count?: number; value?: number }> | null,
+        typeSet: Set<string>
+      ): number | '' => {
+        if (!breakdown || typeof breakdown !== 'object') return '';
+        let sum = 0;
+        let matched = false;
+        for (const [key, entry] of Object.entries(breakdown)) {
+          if (typeSet.has(key.toLowerCase()) && entry && typeof entry.value === 'number') {
+            sum += entry.value;
+            matched = true;
+          }
+        }
+        return matched ? Number(sum.toFixed(2)) : '';
+      };
+
+      csvData = decrypted.map((s) => {
+        let parsedBreakdown: Record<string, { count?: number; value?: number }> | null = null;
+        if (typeof s.breakdown === 'string' && s.breakdown.trim()) {
+          try {
+            parsedBreakdown = JSON.parse(s.breakdown);
+          } catch {
+            parsedBreakdown = null;
+          }
+        } else if (s.breakdown && typeof s.breakdown === 'object') {
+          parsedBreakdown = s.breakdown as Record<string, { count?: number; value?: number }>;
+        }
+
+        return {
+          Date: s.snapshotDate || '',
+          TotalNetWorth: parseFloat(String(s.netWorth ?? s.totalNetWorth ?? '0')),
+          TotalAssets: parseFloat(String(s.totalAssets || '0')),
+          TotalLiabilities: parseFloat(String(s.totalLiabilities || '0')),
+          LiquidAssets: sumBreakdownTypes(parsedBreakdown, LIQUID_TYPES),
+          Investments: sumBreakdownTypes(parsedBreakdown, INVESTMENT_TYPES),
+          RealEstate: sumBreakdownTypes(parsedBreakdown, REAL_ESTATE_TYPES),
+          Currency: s.currency || 'USD',
+        };
+      });
     }
 
     const csvContent = toCsv(csvData);

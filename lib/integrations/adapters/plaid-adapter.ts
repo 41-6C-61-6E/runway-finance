@@ -58,15 +58,19 @@ export class PlaidAdapter implements ProviderAdapter {
     const { client, accessToken } = credentials as PlaidCredentials;
     const response = await client.transactionsSync({ access_token: accessToken });
     const added = response.data?.added || [];
-    return added.map((tx) => ({
-      externalId: tx.transaction_id,
-      accountId: tx.account_id,
-      amount: tx.amount,
-      date: tx.date,
-      description: tx.name,
-      payee: tx.merchant_name || tx.name,
-      memo: tx.payment_channel || undefined,
-      pending: tx.pending,
-    }));
+    return added.map((tx) => {
+      const rawAmt = typeof tx.amount === 'string' ? parseFloat(tx.amount) : tx.amount;
+      const negated = Number.isFinite(rawAmt) ? String(-rawAmt) : tx.amount;
+      return {
+        externalId: tx.transaction_id,
+        accountId: tx.account_id,
+        amount: negated,
+        date: tx.date,
+        description: tx.name,
+        payee: tx.merchant_name || tx.name,
+        memo: tx.payment_channel || undefined,
+        pending: tx.pending,
+      };
+    });
   }
 }

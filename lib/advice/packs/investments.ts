@@ -3,7 +3,8 @@ import { getDb } from '@/lib/db';
 import { holdings } from '@/lib/db/schema';
 import { inArray } from 'drizzle-orm';
 import { decryptRows } from '@/lib/crypto';
-import { isInvestmentAccount } from '@/lib/utils/account-scope';
+import { filterReportableAccounts, isInvestmentAccount } from '@/lib/utils/account-scope';
+import { convertCurrency } from '@/lib/constants/currency-rates';
 import { formatDollar, formatPercent } from '../redact';
 import type { FinanceContext } from '@/lib/finance/context';
 import type { AskPack } from './index';
@@ -19,7 +20,8 @@ export const investmentsPack: AskPack<InvestmentsParams> = {
   describe: 'Portfolio asset allocation by account type and top ticker holdings with portfolio %',
   maxTokens: 600,
   async build(ctx: FinanceContext) {
-    const allAccounts = await ctx.getAccounts();
+    const baseCurrency = ctx.settings?.currency || 'USD';
+    const allAccounts = filterReportableAccounts(await ctx.getAccounts());
     const invAccounts = allAccounts.filter((a) => isInvestmentAccount(a.type));
 
     if (invAccounts.length === 0) {
@@ -27,6 +29,7 @@ export const investmentsPack: AskPack<InvestmentsParams> = {
     }
 
     const accountIds = invAccounts.map((a) => a.id);
+    const accountCurrencyMap = new Map(invAccounts.map((a) => [a.id, a.currency || 'USD']));
     const db = getDb();
     const rawHoldings = await db
       .select()
@@ -38,13 +41,17 @@ export const investmentsPack: AskPack<InvestmentsParams> = {
     // Allocation by account type
     const allocByType = new Map<string, number>();
     let totalPortfolioVal = 0;
+    let totalMarginDebt = 0;
 
     for (const acc of invAccounts) {
       const bal = typeof acc.balance === 'string' ? parseFloat(acc.balance) : acc.balance;
-      const validBal = isNaN(bal) ? 0 : bal;
+      const rawBal = Number.isFinite(bal) ? bal : 0;
+      const validBal = convertCurrency(rawBal, acc.currency || 'USD', baseCurrency);
+      totalPortfolioVal += validBal;
       if (validBal > 0) {
         allocByType.set(acc.type, (allocByType.get(acc.type) || 0) + validBal);
-        totalPortfolioVal += validBal;
+      } else if (validBal < 0) {
+        totalMarginDebt += Math.abs(validBal);
       }
     }
 
@@ -52,21 +59,27 @@ export const investmentsPack: AskPack<InvestmentsParams> = {
     const tickerVals = new Map<string, number>();
     for (const h of decHoldings) {
       const ticker = (h.tickerOverride || h.ticker || h.publicEquivalent || '').toUpperCase().trim();
-      const val = parseFloat(h.value) || 0;
+      const rawVal = parseFloat(h.value) || 0;
+      const val = convertCurrency(rawVal, accountCurrencyMap.get(h.accountId) || 'USD', baseCurrency);
       if (ticker && val > 0) {
         tickerVals.set(ticker, (tickerVals.get(ticker) || 0) + val);
       }
     }
 
+    const grossLongVal = Array.from(allocByType.values()).reduce((sum, v) => sum + v, 0);
+
     const lines: string[] = [];
     lines.push('### Investment Portfolio Overview');
-    lines.push(`- Total Investable Portfolio: **${formatDollar(totalPortfolioVal)}**`);
+    lines.push(`- Total Investable Portfolio (Net): **${formatDollar(totalPortfolioVal)}**`);
+    if (totalMarginDebt > 0) {
+      lines.push(`- Margin / Negative Cash Offset: **-${formatDollar(totalMarginDebt)}** (Gross Long: ${formatDollar(grossLongVal)})`);
+    }
 
     lines.push('\n**Allocation by Account Type:**');
     lines.push('| Account Type | Balance | % of Portfolio |');
     lines.push('|---|---|---|');
     for (const [type, val] of allocByType.entries()) {
-      const pct = totalPortfolioVal > 0 ? (val / totalPortfolioVal) * 100 : 0;
+      const pct = grossLongVal > 0 ? (val / grossLongVal) * 100 : 0;
       lines.push(`| ${type} | ${formatDollar(val)} | ${formatPercent(pct)} |`);
     }
 
@@ -79,7 +92,7 @@ export const investmentsPack: AskPack<InvestmentsParams> = {
       lines.push('| Ticker | % of Portfolio |');
       lines.push('|---|---|');
       for (const [ticker, val] of sortedTickers) {
-        const pct = totalPortfolioVal > 0 ? (val / totalPortfolioVal) * 100 : 0;
+        const pct = grossLongVal > 0 ? (val / grossLongVal) * 100 : 0;
         lines.push(`| ${ticker} | ${formatPercent(pct)} |`);
       }
     } else {

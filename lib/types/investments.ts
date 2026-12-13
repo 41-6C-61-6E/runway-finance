@@ -50,6 +50,43 @@ export function getDisplayTicker(
   return eq || null;
 }
 
+export function isProxyQuote(
+  holding?: Pick<InvestmentHolding, 'ticker' | 'tickerOverride' | 'publicEquivalent'> | null,
+  quote?: Pick<QuoteData, 'priceSource'> | null,
+): boolean {
+  if (!quote?.priceSource) return false;
+  const effTicker = (holding?.tickerOverride || holding?.ticker || '').trim().toUpperCase();
+  if (!effTicker) return true;
+  return quote.priceSource.trim().toUpperCase() !== effTicker;
+}
+
+export function computeLiveHoldingValue(
+  holding: Pick<InvestmentHolding, 'value' | 'quantity' | 'ticker' | 'tickerOverride' | 'publicEquivalent'>,
+  quote?: QuoteData | null,
+): number {
+  if (!quote?.price || quote.price <= 0) return holding.value;
+  if (isProxyQuote(holding, quote)) {
+    // Proxy / public-equivalent quotes reflect another security's share price;
+    // scale market value by the proxy's daily % change rather than qty * proxyPrice.
+    return holding.value * (1 + (quote.changePercent ?? 0) / 100);
+  }
+  return (holding.quantity ?? 0) * quote.price;
+}
+
+export function computeLiveHoldingDayChange(
+  holding: Pick<InvestmentHolding, 'value' | 'quantity' | 'price' | 'ticker' | 'tickerOverride' | 'publicEquivalent'>,
+  quote?: QuoteData | null,
+): number | null {
+  if (!quote || quote.change == null) return null;
+  if (isProxyQuote(holding, quote)) {
+    return holding.value * ((quote.changePercent ?? 0) / 100);
+  }
+  const qty = holding.quantity != null
+    ? holding.quantity
+    : (holding.price && holding.price > 0 ? holding.value / holding.price : 0);
+  return quote.change * qty;
+}
+
 export interface QuoteData {
   ticker: string;
   price: number | null;

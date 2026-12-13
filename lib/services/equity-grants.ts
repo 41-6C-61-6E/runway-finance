@@ -176,6 +176,32 @@ export async function listUserEquityGrants(
 
   const todayStr = asOfDate || new Date().toISOString().split('T')[0];
 
+  // Lazily refresh any stale parent stock_option account whose balanceDate is before today
+  if (!asOfDate) {
+    const staleAccountIds = new Set<string>();
+    for (const row of decryptedGrants) {
+      const acc = accountMap.get(row.accountId);
+      const lastDate = acc?.balanceDate ? new Date(acc.balanceDate).toISOString().split('T')[0] : '';
+      if (acc && acc.type === 'stock_option' && lastDate < todayStr) {
+        staleAccountIds.add(acc.id);
+      }
+    }
+    if (staleAccountIds.size > 0) {
+      for (const accId of staleAccountIds) {
+        await syncEquityAccountAndSnapshots(accId, userId, dek);
+      }
+      const refreshedAccounts = await db
+        .select()
+        .from(accounts)
+        .where(eq(accounts.userId, userId));
+      const refreshedDecrypted = await decryptRows('accounts', refreshedAccounts, dek);
+      accountMap.clear();
+      for (const acc of refreshedDecrypted) {
+        accountMap.set(acc.id, acc);
+      }
+    }
+  }
+
   const grants: EquityGrantWithMetrics[] = [];
   let totalVestedValue = 0;
   let totalVestedValueFmv = 0;
@@ -383,12 +409,18 @@ export async function syncEquityAccountAndSnapshots(
       .slice(0, 6)
       .toUpperCase() || 'OPT';
 
-    // Represent the grant in `holdings` so Allocation & Holdings Table show it cleanly
+    // Represent the grant in `holdings` so Allocation & Holdings Table show remaining active vested shares cleanly
     const holdingName = `${g.companyName} — ${g.grantName} (${g.grantType.toUpperCase()})`;
-    const effectiveUnitValue = m.vestedShares > 0
-      ? Math.round((m.vestedIntrinsicValue / m.vestedShares) * 10000) / 10000
+    const activeVestedQty = (g.grantType === 'common' || g.grantType === 'rsu')
+      ? Math.max(0, m.vestedShares - m.soldShares)
+      : m.unexercisedVestedShares + m.heldExercisedShares;
+    const effectiveUnitValue = activeVestedQty > 0
+      ? Math.round((m.vestedIntrinsicValue / activeVestedQty) * 10000) / 10000
       : m.spreadPerShare;
-    const costBasisVal = m.exercisedCostBasis > 0 ? String(m.exercisedCostBasis) : null;
+    const hasUnexercisedOptionSpread = m.unexercisedVestedShares > 0 && (g.grantType === 'iso' || g.grantType === 'nso');
+    const costBasisVal = hasUnexercisedOptionSpread
+      ? null
+      : (m.exercisedCostBasis > 0 ? String(m.exercisedCostBasis) : null);
 
     const rawHolding = {
       userId,
@@ -396,7 +428,7 @@ export async function syncEquityAccountAndSnapshots(
       securityId,
       ticker: tickerSymbol,
       name: holdingName,
-      quantity: String(m.vestedShares),
+      quantity: String(activeVestedQty),
       price: String(effectiveUnitValue),
       costBasis: costBasisVal,
       value: formatToCents(m.vestedIntrinsicValue),
@@ -412,7 +444,7 @@ export async function syncEquityAccountAndSnapshots(
       securityId,
       ticker: tickerSymbol,
       name: holdingName,
-      quantity: String(m.vestedShares),
+      quantity: String(activeVestedQty),
       price: String(effectiveUnitValue),
       value: formatToCents(m.vestedIntrinsicValue),
       costBasis: costBasisVal,
@@ -687,14 +719,26 @@ export async function updateEquityGrant(
     .where(and(eq(equityGrants.id, grantId), eq(equityGrants.userId, userId)))
     .returning();
 
-  // If the user toggled `isExcludedFromNetWorth`, update the parent account
+  // If the user renamed company or toggled `isExcludedFromNetWorth`, update the parent account
+  const accountPatch: Record<string, any> = {};
   if (payload.isExcludedFromNetWorth !== undefined) {
+    accountPatch.isExcludedFromNetWorth = payload.isExcludedFromNetWorth;
+  }
+  if (payload.companyName && payload.companyName.trim() !== existingInput.companyName) {
+    const newCompany = payload.companyName.trim();
+    const encAccFields = await encryptRow(
+      'accounts',
+      { name: `${newCompany} Equity`, institution: newCompany },
+      dek
+    );
+    accountPatch.name = encAccFields.name;
+    accountPatch.institution = encAccFields.institution;
+  }
+  if (Object.keys(accountPatch).length > 0) {
+    accountPatch.updatedAt = new Date();
     await db
       .update(accounts)
-      .set({
-        isExcludedFromNetWorth: payload.isExcludedFromNetWorth,
-        updatedAt: new Date(),
-      })
+      .set(accountPatch)
       .where(and(eq(accounts.id, existingRaw.accountId), eq(accounts.userId, userId)));
   }
 

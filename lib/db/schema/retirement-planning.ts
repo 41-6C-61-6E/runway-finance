@@ -198,6 +198,9 @@ export const planSettings = pgTable('plan_settings', {
   charitableGiving: text('charitable_giving').notNull().default('0.0'),
   charitableAllocationStrategy: text('charitable_allocation_strategy').notNull().default('tax_inefficient_first'),
   allowPenaltyWithdrawals: boolean('allow_penalty_withdrawals').notNull().default(true),
+  enableRothConversions: boolean('enable_roth_conversions').notNull().default(false),
+  rothConversionTargetCeiling: text('roth_conversion_target_ceiling').notNull().default('22'),
+  avoidIrmaaCliffs: boolean('avoid_irmaa_cliffs').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

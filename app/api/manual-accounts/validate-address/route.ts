@@ -15,7 +15,8 @@ export async function POST(request: Request) {
     propertyId?: string;
     /** Legacy alias: address field that may hold a pasted link/bare ID. */
     address?: string;
-    valuationMethod?: 'conservative' | 'normal' | 'optimistic';
+    valuationMethod?: string;
+    redfinEstimateTier?: 'conservative' | 'normal' | 'optimistic';
   };
 
   try {
@@ -36,8 +37,12 @@ export async function POST(request: Request) {
 
     const estimates = await fetchRedfinValuationDetails({ propertyId }, apiConfig);
 
-    const method = body.valuationMethod || 'normal';
-    const price = estimates[method];
+    const candidateTier = body.redfinEstimateTier || body.valuationMethod;
+    const tier: 'conservative' | 'normal' | 'optimistic' =
+      candidateTier === 'conservative' || candidateTier === 'normal' || candidateTier === 'optimistic'
+        ? candidateTier
+        : 'normal';
+    const price = estimates[tier];
 
     return NextResponse.json({ valid: true, price, estimates, propertyId: estimates.propertyId });
   } catch (err) {

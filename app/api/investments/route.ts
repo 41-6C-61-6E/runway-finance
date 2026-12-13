@@ -1,13 +1,14 @@
 import { NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { getDb } from '@/lib/db';
-import { accounts, transactions, holdings } from '@/lib/db/schema';
+import { accounts, transactions, holdings, userSettings } from '@/lib/db/schema';
 import { eq, and, asc, desc, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { logger } from '@/lib/logger';
 import { getSessionDEK } from '@/lib/crypto-context';
 import { decryptRows } from '@/lib/crypto';
-import { isInvestmentAccount } from '@/lib/utils/account-scope';
+import { filterReportableAccounts, isInvestmentAccount } from '@/lib/utils/account-scope';
+import { convertCurrency } from '@/lib/constants/currency-rates';
 import {
   isValidIdentifier,
   resolveDisplayTicker,
@@ -50,16 +51,29 @@ export async function GET(request: Request) {
       whereConditions.push(eq(accounts.isHidden, false));
     }
 
-    const result = await getDb()
-      .select()
-      .from(accounts)
-      .where(and(...whereConditions))
-      .orderBy(asc(accounts.displayOrder));
+    const [result, settingsRows] = await Promise.all([
+      getDb()
+        .select()
+        .from(accounts)
+        .where(and(...whereConditions))
+        .orderBy(asc(accounts.displayOrder)),
+      getDb()
+        .select({ currency: userSettings.currency })
+        .from(userSettings)
+        .where(eq(userSettings.userId, userId))
+        .limit(1),
+    ]);
+    const baseCurrency = settingsRows[0]?.currency || 'USD';
 
     const decryptedAccounts = await decryptRows('accounts', result, dek);
+    const reportableAccounts = filterReportableAccounts(
+      includeHidden
+        ? decryptedAccounts.map((a) => ({ ...a, isHidden: false }))
+        : decryptedAccounts
+    );
     
-    // Filter down to only investment-related accounts
-    const investmentAccounts = decryptedAccounts.filter((acc) =>
+    // Filter down to only reportable investment-related accounts
+    const investmentAccounts = reportableAccounts.filter((acc) =>
       isInvestmentAccount(acc.type)
     );
 
@@ -79,9 +93,12 @@ export async function GET(request: Request) {
     let totalValueForCostBasis = 0;
     const uniqueSecurities = new Set<string>();
 
+    const convertedAccBalances = new Map<string, number>();
     for (const acc of investmentAccounts) {
-      const balance = typeof acc.balance === 'string' ? parseFloat(acc.balance) : acc.balance;
-      totalBalance += balance || 0;
+      const rawBalance = typeof acc.balance === 'string' ? parseFloat(acc.balance) : acc.balance;
+      const convertedBal = convertCurrency(rawBalance || 0, acc.currency || 'USD', baseCurrency);
+      convertedAccBalances.set(acc.id, convertedBal);
+      totalBalance += convertedBal;
     }
 
     for (const h of decryptedHoldings) {
@@ -90,8 +107,15 @@ export async function GET(request: Request) {
 
       const qty = Number(h.quantity) || 0;
       const price = Number(h.price) || 0;
-      const value = Number(h.value) || (qty * price);
-      const cost = h.costBasis != null ? Number(h.costBasis) : null;
+      const holdingCurrency = h.currency || acc.currency || 'USD';
+      const rawValue = h.value != null && String(h.value).trim() !== '' && Number.isFinite(Number(h.value))
+        ? Number(h.value)
+        : qty * price;
+      const value = convertCurrency(rawValue, holdingCurrency, baseCurrency);
+      const rawCost = h.costBasis != null && String(h.costBasis).trim() !== '' ? Number(h.costBasis) : null;
+      const cost = rawCost != null && Number.isFinite(rawCost) && rawCost > 0
+        ? convertCurrency(rawCost, holdingCurrency, baseCurrency)
+        : null;
       
       const securityId = h.securityId || h.ticker || h.name || '';
       if (securityId) {
@@ -101,9 +125,9 @@ export async function GET(request: Request) {
       let gainLoss = null;
       let returnPct = null;
 
-      if (cost != null && cost >= 0) {
+      if (cost != null && Number.isFinite(cost) && cost > 0) {
         gainLoss = value - cost;
-        returnPct = cost > 0 ? (gainLoss / cost) * 100 : null;
+        returnPct = (gainLoss / cost) * 100;
         
         totalCostBasis += cost;
         totalValueForCostBasis += value;
@@ -120,12 +144,12 @@ export async function GET(request: Request) {
         displayTicker: resolveDisplayTicker(h.ticker, h.tickerOverride, h.publicEquivalent),
         name: h.name || 'Unknown Security',
         quantity: qty,
-        price,
+        price: convertCurrency(price, holdingCurrency, baseCurrency),
         value,
         costBasis: cost,
         unrealizedGainLoss: gainLoss,
         unrealizedReturnPct: returnPct,
-        currency: h.currency || 'USD',
+        currency: baseCurrency,
       });
     }
 
@@ -190,7 +214,7 @@ export async function GET(request: Request) {
       accounts: investmentAccounts.map(acc => ({
         id: acc.id,
         name: acc.name,
-        balance: typeof acc.balance === 'string' ? parseFloat(acc.balance) : acc.balance,
+        balance: convertedAccBalances.get(acc.id) ?? 0,
         institution: acc.institution,
         type: acc.type,
         currency: acc.currency,

@@ -31,7 +31,14 @@ import { DEFAULT_2026_RULES } from "@/lib/constants/retirement-defaults";
  */
 function mergeOnDefaults(overrides: object): SystemTaxRulesType {
   const base = structuredClone(DEFAULT_2026_RULES) as Record<string, unknown>;
-  for (const [key, value] of Object.entries(overrides)) {
+  const ov = overrides as Record<string, unknown>;
+  // Prevent 2026 status-specific bracket overrides from shadowing historical ordinary/LTCG tables.
+  if (ov.ordinaryTaxBrackets && !ov.mfjOrdinaryBrackets) delete base.mfjOrdinaryBrackets;
+  if (ov.ordinaryTaxBrackets && !ov.mfsOrdinaryBrackets) delete base.mfsOrdinaryBrackets;
+  if (ov.capitalGainsBrackets && !ov.mfjCapitalGainsBrackets) delete base.mfjCapitalGainsBrackets;
+  if (ov.capitalGainsBrackets && !ov.mfsCapitalGainsBrackets) delete base.mfsCapitalGainsBrackets;
+  if (ov.capitalGainsBrackets && !ov.hohCapitalGainsBrackets) delete base.hohCapitalGainsBrackets;
+  for (const [key, value] of Object.entries(ov)) {
     const baseValue = base[key];
     if (
       value && typeof value === "object" && !Array.isArray(value) &&

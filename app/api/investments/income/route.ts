@@ -16,7 +16,7 @@ import {
   monthsBetween,
   buildMonthlyFlows,
 } from '@/lib/utils/investment-flows';
-import { timeframeToMonths } from '@/lib/utils/timeframe';
+import { timeframeToMonths, formatInTimezone } from '@/lib/utils/timeframe';
 
 const LOG_TAG = '[api-investments-income]';
 
@@ -24,13 +24,24 @@ function round2(v: number): number {
   return Math.round(v * 100) / 100;
 }
 
-/** Start/end "YYYY-MM" bounds for a supported timeframe, relative to `now`. */
-function timeframeMonthBounds(timeframe: string, now: Date): { startMonth: string; endMonth: string; count: number } {
-  const endMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+function getInvestmentTaxWrapper(type: string | null | undefined): 'Taxable' | 'Tax-Deferred' | 'Tax-Free' {
+  const t = (type || '').toLowerCase();
+  if (['roth', 'rothira', 'roth_ira', 'roth401k', 'roth_401k', 'roth403b', 'roth_403b', 'hsa', 'health', '529'].includes(t)) {
+    return 'Tax-Free';
+  }
+  if (['401k', '403b', '457b', 'traditionalira', 'traditional_ira', 'ira', 'sepira', 'sep_ira', 'simpleira', 'simple_ira', 'pension', 'retirement'].includes(t)) {
+    return 'Tax-Deferred';
+  }
+  return 'Taxable';
+}
+
+/** Start/end "YYYY-MM" bounds for a supported timeframe, relative to `now` in `userTz`. */
+function timeframeMonthBounds(timeframe: string, now: Date, userTz: string): { startMonth: string; endMonth: string; count: number } {
+  const endMonth = formatInTimezone(now, userTz).slice(0, 7);
   const count = timeframeToMonths(timeframe === '12m' ? '1y' : timeframe);
   let startMonth: string;
   if (timeframe === 'ytd') {
-    startMonth = `${now.getFullYear()}-01`;
+    startMonth = `${endMonth.slice(0, 4)}-01`;
   } else if (timeframe === 'all') {
     // Cap the transaction window at 60 months to keep payloads bounded.
     startMonth = addMonthsClamped(endMonth, -59);
@@ -54,14 +65,16 @@ export async function GET(request: Request) {
   // Base currency for cross-currency conversion (mirrors the net-worth routes).
   // All amounts returned by this endpoint are in the user's base currency.
   const userSettingsRows = await getDb()
-    .select({ currency: userSettings.currency })
+    .select({ currency: userSettings.currency, timezone: userSettings.timezone })
     .from(userSettings)
     .where(eq(userSettings.userId, session.user.id))
     .limit(1);
   const baseCurrency = userSettingsRows[0]?.currency || 'USD';
+  const userTz = userSettingsRows[0]?.timezone || 'America/New_York';
 
   const now = new Date();
-  const { startMonth, endMonth } = timeframeMonthBounds(timeframe, now);
+  const currentTzMonth = formatInTimezone(now, userTz).slice(0, 7);
+  const { startMonth, endMonth } = timeframeMonthBounds(timeframe, now, userTz);
   const startStr = `${startMonth}-01`;
   const endStr = addMonthsClamped(endMonth, 1) + '-01'; // exclusive bound
   // `all` is capped at 60 months of history; surface that fact so the UI can
@@ -89,6 +102,7 @@ export async function GET(request: Request) {
           contributions: 0, withdrawals: 0, income: 0, growth: 0, losses: 0, net: 0,
           annualizedIncomePct: null,
           reinvested: 0,
+          incomeByTaxWrapper: { Taxable: 0, 'Tax-Deferred': 0, 'Tax-Free': 0 },
           topIncomeSources: [],
           monthCount: monthsBetween(startMonth, endMonth).length,
           monthsWithSnapshots: 0,
@@ -112,6 +126,7 @@ export async function GET(request: Request) {
         amount: transactions.amount,
         description: transactions.description,
         payee: transactions.payee,
+        memo: transactions.memo,
         pending: transactions.pending,
         externalId: transactions.externalId,
       })
@@ -150,9 +165,12 @@ export async function GET(request: Request) {
       .orderBy(accountSnapshots.snapshotDate);
 
     // Per-account running balance aggregated into a total, keyed by snapshot date
+    // Maintain a separate yield balance map excluding stock_option grants
     const balanceByDate = new Map<string, number>();
+    const yieldBalanceByDate = new Map<string, number>();
     if (snaps.length > 0) {
       const running: Record<string, number> = {};
+      const runningYield: Record<string, number> = {};
       for (const s of snaps) {
         let bal: number;
         try {
@@ -165,45 +183,48 @@ export async function GET(request: Request) {
         // Convert to the base currency PER ACCOUNT before summing — each account's
         // balance carries its own FX rate, so converting the total would be wrong.
         const acc = accById.get(s.accountId);
-        running[s.accountId] = convertCurrency(bal, acc?.currency || 'USD', baseCurrency);
+        const converted = convertCurrency(bal, acc?.currency || 'USD', baseCurrency);
+        running[s.accountId] = converted;
+        if ((acc?.type || '').toLowerCase() !== 'stock_option') {
+          runningYield[s.accountId] = converted;
+        }
         let total = 0;
         for (const v of Object.values(running)) total += v;
         balanceByDate.set(s.snapshotDate, total);
+
+        let yieldTotal = 0;
+        for (const v of Object.values(runningYield)) yieldTotal += v;
+        yieldBalanceByDate.set(s.snapshotDate, yieldTotal);
       }
     }
 
     const sortedDates = [...balanceByDate.keys()].sort();
-    /** Latest total balance on/before `dateStr`, or null if none. */
-    const balanceAtOrBefore = (dateStr: string): number | null => {
+    /** Latest total balance strictly before `dateStr`, or null if none. */
+    const balanceStrictlyBefore = (dateStr: string, sourceMap: Map<string, number> = balanceByDate): number | null => {
       let lo = 0;
       let hi = sortedDates.length - 1;
       let found: string | null = null;
       while (lo <= hi) {
         const mid = (lo + hi) >> 1;
-        if (sortedDates[mid] <= dateStr) {
+        if (sortedDates[mid] < dateStr) {
           found = sortedDates[mid];
           lo = mid + 1;
         } else {
           hi = mid - 1;
         }
       }
-      return found ? balanceByDate.get(found) ?? null : null;
+      return found ? sourceMap.get(found) ?? null : null;
     };
 
     const hasSnapshots = sortedDates.length > 0;
 
     // Month deltas: end-of-month balance − start-of-month balance.
-    // A delta is only valid when both boundary balances exist AND at least
-    // one snapshot was taken inside the month itself (so the end balance
-    // reflects that month's market movement, not just the previous month's).
     const months = monthsBetween(startMonth, endMonth);
     const monthHasSnapshot: Record<string, boolean> = {};
     for (const d of sortedDates) {
       const ym = d.slice(0, 7);
-      // A snapshot dated exactly the 1st (00:00) reflects the START of the
-      // month, not the end — only a snapshot strictly after the 1st makes the
-      // month's delta a meaningful in-month measurement.
-      if (d > `${ym}-01`) monthHasSnapshot[ym] = true;
+      const nextFirst = `${addMonthsClamped(ym, 1)}-01`;
+      if (d >= `${ym}-01` && d < nextFirst) monthHasSnapshot[ym] = true;
     }
 
     const deltas: Record<string, number | null> = {};
@@ -214,9 +235,10 @@ export async function GET(request: Request) {
         lastSnapshotDates[m] = null;
         continue;
       }
-      const startBal = balanceAtOrBefore(`${m}-01`);
+      const startBal = balanceStrictlyBefore(`${m}-01`) ?? balanceByDate.get(`${m}-01`) ?? null;
       const nextFirst = `${addMonthsClamped(m, 1)}-01`;
-      // Latest snapshot strictly before next month start
+      const endBal = balanceStrictlyBefore(nextFirst);
+      // Find latest snapshot date strictly before nextFirst
       let lo = 0;
       let hi = sortedDates.length - 1;
       let found: string | null = null;
@@ -229,14 +251,11 @@ export async function GET(request: Request) {
           hi = mid - 1;
         }
       }
-      const endBal = found ? balanceByDate.get(found) ?? null : null;
       if (startBal === null || endBal === null || found === null) {
         deltas[m] = null;
         lastSnapshotDates[m] = null;
       } else {
         deltas[m] = endBal - startBal;
-        // The month's "end" balance is only known as of this snapshot date —
-        // for the in-progress month, surface it so the UI can say "MTD as of…".
         lastSnapshotDates[m] = found;
       }
     }
@@ -245,11 +264,17 @@ export async function GET(request: Request) {
     const contributions: Record<string, number> = {};
     const withdrawals: Record<string, number> = {};
     const income: Record<string, number> = {};
+    const incomeExclOptionsByMonth: Record<string, number> = {};
+    const incomeByTaxWrapper: Record<'Taxable' | 'Tax-Deferred' | 'Tax-Free', number> = {
+      Taxable: 0,
+      'Tax-Deferred': 0,
+      'Tax-Free': 0,
+    };
     const classified = decryptedTxns
       .map((tx) => {
         const amount = typeof tx.amount === 'string' ? parseFloat(tx.amount) : Number(tx.amount);
         const amt = Number.isFinite(amount) ? amount : 0;
-        const type = classifyTransaction(tx.description, tx.payee, amt);
+        const type = classifyTransaction(tx.description, tx.payee, amt, tx.memo ?? null);
         const acc = accById.get(tx.accountId);
         // Convert to the base currency so buckets and the returned list are
         // all in one currency (sign is preserved by conversion).
@@ -262,8 +287,8 @@ export async function GET(request: Request) {
           description: tx.description,
           payee: tx.payee,
           pending: !!tx.pending,
-            accountId: tx.accountId,
-            externalId: tx.externalId,
+          accountId: tx.accountId,
+          externalId: tx.externalId,
           accountName: acc?.name ?? 'Investment Account',
           institutionName: acc?.institution ?? 'Brokerage',
           type,
@@ -272,9 +297,18 @@ export async function GET(request: Request) {
         const bucket = bucketCashFlow(type, baseAmt);
         const ym = yearMonthOf(rec.date);
         if (bucket) {
-          if (bucket.bucket === 'income') income[ym] = round2((income[ym] ?? 0) + baseAmt);
-          else if (bucket.bucket === 'contributions') contributions[ym] = round2((contributions[ym] ?? 0) + bucket.mag);
-          else withdrawals[ym] = round2((withdrawals[ym] ?? 0) + bucket.mag);
+          if (bucket.bucket === 'income') {
+            income[ym] = round2((income[ym] ?? 0) + baseAmt);
+            if ((acc?.type || '').toLowerCase() !== 'stock_option') {
+              incomeExclOptionsByMonth[ym] = round2((incomeExclOptionsByMonth[ym] ?? 0) + baseAmt);
+            }
+            const wrapper = getInvestmentTaxWrapper(acc?.type);
+            incomeByTaxWrapper[wrapper] = round2(incomeByTaxWrapper[wrapper] + baseAmt);
+          } else if (bucket.bucket === 'contributions') {
+            contributions[ym] = round2((contributions[ym] ?? 0) + bucket.mag);
+          } else {
+            withdrawals[ym] = round2((withdrawals[ym] ?? 0) + bucket.mag);
+          }
         }
         return rec;
       });
@@ -291,27 +325,26 @@ export async function GET(request: Request) {
     const lossesTotal = sum((m) => m.losses);
     const netTotal = round2(contributionsTotal - withdrawalsTotal + incomeTotal + growthTotal - lossesTotal);
 
-    // Annualized income yield: mean monthly income × 12 / mean starting balance.
-    // Both numerator and denominator are measured over the SAME cohort —
-    // months that actually have a snapshot balance — so the ratio isn't
-    // distorted by months with flows but no balance data. Fewer than 3 such
-    // months means the annualization is too noisy to report.
+    // TTM income yield over completed months (>= 12 completed months, excluding current month and stock_option accounts)
     let annualizedIncomePct: number | null = null;
-    if (withDeltas.length >= 3) {
+    const completedWithDeltas = withDeltas.filter((m) => m.month < currentTzMonth);
+    if (completedWithDeltas.length >= 12) {
+      const ttmMonths = completedWithDeltas.slice(-12);
       let startSum = 0;
       let startCount = 0;
-      for (const m of withDeltas) {
-        const sb = balanceAtOrBefore(`${m.month}-01`);
+      for (const m of ttmMonths) {
+        const sb = balanceStrictlyBefore(`${m.month}-01`, yieldBalanceByDate)
+          ?? yieldBalanceByDate.get(`${m.month}-01`)
+          ?? null;
         if (sb !== null) {
           startSum += sb;
           startCount++;
         }
       }
-      const incomeWithDeltas = round2(withDeltas.reduce((s, m) => s + m.income, 0));
+      const ttmIncome = round2(ttmMonths.reduce((s, m) => s + (incomeExclOptionsByMonth[m.month] ?? 0), 0));
       const meanStart = startCount > 0 ? startSum / startCount : 0;
-      const meanIncome = incomeWithDeltas / withDeltas.length;
-      if (meanStart > 0 && startCount === withDeltas.length) {
-        annualizedIncomePct = round2((meanIncome * 12 / meanStart) * 100);
+      if (meanStart > 0 && startCount === ttmMonths.length) {
+        annualizedIncomePct = round2((ttmIncome / meanStart) * 100);
       }
     }
 
@@ -341,6 +374,7 @@ export async function GET(request: Request) {
       net: netTotal,
       annualizedIncomePct,
       reinvested,
+      incomeByTaxWrapper,
       topIncomeSources,
       monthCount: months.length,
       monthsWithSnapshots: withDeltas.length,

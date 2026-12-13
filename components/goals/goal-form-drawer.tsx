@@ -333,7 +333,18 @@ export function GoalFormDialog({ open, onClose, onSuccess, editGoal }: GoalFormD
               <Select
                 id="goal-type"
                 value={form.type}
-                onChange={(e) => setForm({ ...form, type: e.target.value })}
+                onChange={(e) => {
+                  const nextType = e.target.value;
+                  setForm((prev) => {
+                    if (nextType === 'payoff' && !editGoal && prev.linkedAccountId && (!prev.initialAmount || parseFloat(prev.initialAmount) <= 0)) {
+                      const acct = selectableAccounts.find((a) => a.id === prev.linkedAccountId);
+                      if (acct) {
+                        return { ...prev, type: nextType, initialAmount: String(Math.abs(parseFloat(acct.balance) || 0)) };
+                      }
+                    }
+                    return { ...prev, type: nextType };
+                  });
+                }}
               >
                 {goalTypes.map((t) => (
                   <option key={t.value} value={t.value}>{t.label}</option>
@@ -686,7 +697,18 @@ export function GoalFormDialog({ open, onClose, onSuccess, editGoal }: GoalFormD
               <Select
                 id="goal-account"
                 value={form.linkedAccountId}
-                onChange={(e) => setForm({ ...form, linkedAccountId: e.target.value })}
+                onChange={(e) => {
+                  const nextAcctId = e.target.value;
+                  setForm((prev) => {
+                    if (prev.type === 'payoff' && !editGoal && nextAcctId && (!prev.initialAmount || parseFloat(prev.initialAmount) <= 0)) {
+                      const acct = selectableAccounts.find((a) => a.id === nextAcctId);
+                      if (acct) {
+                        return { ...prev, linkedAccountId: nextAcctId, initialAmount: String(Math.abs(parseFloat(acct.balance) || 0)) };
+                      }
+                    }
+                    return { ...prev, linkedAccountId: nextAcctId };
+                  });
+                }}
               >
                 <option value="">None</option>
                 {selectableAccounts.map((a) => (

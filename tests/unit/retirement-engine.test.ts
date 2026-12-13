@@ -265,8 +265,8 @@ describe('Retirement Projection Engine', () => {
     expect(yr1.debtPayments).toBe(6000);
     
     const yr2 = output.yearlyResults[1];
-    // In Year 2: balance starts at $4,600. Interest is $276 ($4600 * 6%). Total needed payoff = $4,876, which is < $6,000 payment.
-    expect(yr2.debtPayments).toBeCloseTo(4876, 0);
+    // 12-month monthly compounding (6% APR, $500/mo on $10,000) leaves ~$4,562.51 total Yr 2 payoff
+    expect(yr2.debtPayments).toBeCloseTo(4562.51, 0);
   });
 
   it('calculates capital gains tax on taxable account withdrawals', () => {
@@ -1499,9 +1499,9 @@ describe('Retirement Projection Engine', () => {
     const output = runRetirementSimulation(plan);
     const yr1 = output.yearlyResults[0];
 
-    // Taxable ordinary income = $30,000 pension - $15,000 std deduction = $15,000
-    // 0% LTCG threshold in 2026 (single) = $51,350. Room = $51,350 - $15,000 = $36,350
-    expect(yr1.capitalGains0PctRoom).toBe(36350);
+    // Taxable ordinary income = $30,000 pension - $16,100 std deduction (2026) = $13,900
+    // 0% LTCG threshold in 2026 (single) = $49,450. Room = $49,450 - $13,900 = $35,550
+    expect(yr1.capitalGains0PctRoom).toBe(35550);
   });
 
   it('applies additional standard deduction for filers age 65+', () => {
@@ -1539,8 +1539,8 @@ describe('Retirement Projection Engine', () => {
     const output = runRetirementSimulation(planSingle65);
     const yr1 = output.yearlyResults[0];
 
-    // Base std deduction in 2026 + additional senior deduction
-    expect(yr1.ordinaryTax).toBe(220);
+    // Base std deduction ($16,100 in 2026) + additional senior deduction ($2,050) = $18,150
+    expect(yr1.ordinaryTax).toBe(185);
   });
 
   it('taxes qualified dividends at capital gains bracket rates', () => {
@@ -1634,9 +1634,9 @@ describe('Retirement Projection Engine', () => {
     const output = runRetirementSimulation(planRothIrmaa);
     const yr1 = output.yearlyResults[0];
 
-    // Single IRMAA Tier 1 limit is $103,000. MAGI before conversion is $50,000.
-    // Headroom = $103,000 - $50,000 - $1,000 buffer = $52,000.
-    expect(yr1.rothConversionAmount).toBe(52000);
+    // Single 2026 IRMAA Tier 1 limit is $109,000. MAGI before conversion is $50,000.
+    // Headroom = $109,000 - $50,000 - $1,000 buffer = $58,000.
+    expect(yr1.rothConversionAmount).toBe(58000);
   });
 
   it('continues spouse 401(k) contributions after primary retires while spouse is still working', () => {
@@ -1848,12 +1848,10 @@ describe('Retirement Projection Engine', () => {
     const output = runRetirementSimulation(planHoh);
     const yr1 = output.yearlyResults[0];
 
-    // HoH standard deduction = $22,500.
-    // Taxable pension $50,000 - $22,500 = $27,500.
-    // HoH brackets: 10% up to $17,000 = $1,700.
-    // 12% on ($27,500 - $17,000 = $10,500) = $1,260.
-    // Total ordinary tax = $1,700 + $1,260 = $2,960.
-    expect(yr1.ordinaryTax).toBe(2811);
+    // 2026 HoH standard deduction = $24,150 (Rev. Proc. 2025-32).
+    // Taxable pension $50,000 - $24,150 = $25,850.
+    // HoH brackets: 10% up to $17,700 = $1,770 + 12% on ($25,850 - $17,700 = $8,150) = $978. Total = $2,748.
+    expect(yr1.ordinaryTax).toBe(2748);
   });
 
   it('accumulation phase: does not sweep unallocated surplus into accounts even when an account has isSurplusDestination', () => {
@@ -2494,12 +2492,12 @@ describe('Financial Engine Remediation & Fixes (FIN_REVIEW)', () => {
       const acc2 = year1.accountBalances.find((a) => a.id === 'k401-job2')!;
 
       // Total 401k contribution in year 1 across both accounts should equal the
-      // statutory elective-deferral limit ($23,500 pre-2026 — 2026 limit is TBD pending
-      // IRS Rev. Proc.), not $47,000 across two employers.
+      // statutory 2026 elective-deferral limit ($24,500 per IRS Notice 2025-67),
+      // not $49,000 across two employers.
       const total401kIncrease = (acc1.balance - 50000) + (acc2.balance - 20000);
-      // factoring in growth (6% + 1.5% = 7.5%), the savings added before growth was $23,500
-      expect(total401kIncrease).toBeLessThan(31000);
-      expect(year1.surplusSaved).toBeCloseTo(23500, -2);
+      // factoring in growth (6% + 1.5% = 7.5%), the savings added before growth was $24,500
+      expect(total401kIncrease).toBeLessThan(32000);
+      expect(year1.surplusSaved).toBeCloseTo(24500, -2);
     });
   });
 
@@ -2735,8 +2733,8 @@ describe('Financial Engine Remediation & Fixes (FIN_REVIEW)', () => {
 
       const res = runRetirementSimulation(plan);
       const year1 = res.yearlyResults[0];
-      // 401(k) base $23,500 + special 60-63 catchup $11,250 = $34,750
-      expect(year1.surplusSaved).toBe(34750);
+      // 2026 401(k) base $24,500 + special 60-63 catchup $11,250 = $35,750
+      expect(year1.surplusSaved).toBe(35750);
     });
 
     it('F01-12: MFS age 65+ additional standard deduction uses married boost', () => {
@@ -4187,7 +4185,7 @@ describe('WS-02 Actuarial, Tax Law & Financial Logic Remediations', () => {
           category: 'income',
           type: 'pension',
           owner: 'primary',
-          amount: 55750, // $55,750 pension - $15,750 standard deduction = $40,000 taxable ordinary
+          amount: 56100, // $56,100 pension - $16,100 2026 standard deduction = $40,000 taxable ordinary
           frequency: 'yearly',
           growthRate: 0.0,
           adjustForInflation: false,

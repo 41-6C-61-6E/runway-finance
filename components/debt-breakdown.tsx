@@ -37,6 +37,7 @@ const DEBT_COLOR_MAP = [
 const ASSET_DISPLAY_CATEGORIES: Record<string, { label: string }> = {
   checking: { label: 'Cash & Checking' },
   savings: { label: 'Savings' },
+  cash: { label: 'Cash' },
   hsachecking: { label: 'HSA (Checking)' },
   investment: { label: 'Taxable Brokerage' },
   brokerage: { label: 'Taxable Brokerage' },
@@ -92,8 +93,8 @@ const DEBT_DISPLAY_CATEGORIES: Record<string, { label: string }> = {
 
 type BreakdownView = 'donut' | 'treemap';
 
-function formatCompact(value: number): string {
-  return formatCompactCurrency(value);
+function formatCompact(value: number, currency = 'USD'): string {
+  return formatCompactCurrency(value, 'en-US', currency);
 }
 
 function truncateTreemapLabel(label: string, width: number): string {
@@ -142,7 +143,7 @@ export function DebtBreakdown() {
     staleTime: 5 * 60 * 1000,
   });
 
-  const { totalAssets, totalLiabilities, assetCategories, debtCategories } = useMemo(() => {
+  const { totalAssets, totalLiabilities, assetCategories, debtCategories, assetsSum, debtsSum } = useMemo(() => {
     // Timezone-aware "today" — must match the server-side canonical calc.
     const todayStr = formatInTimezone(new Date(), settings?.timezone || 'America/New_York');
 
@@ -199,11 +200,14 @@ export function DebtBreakdown() {
       totalLiabilities: totals.totalLiabilities,
       assetCategories,
       debtCategories,
+      assetsSum,
+      debtsSum,
     };
-  }, [accounts, baseCurrency]);
+  }, [accounts, baseCurrency, settings?.timezone]);
 
   const activeCategories = activeTab === 'assets' ? assetCategories : debtCategories;
   const activeTotal = activeTab === 'assets' ? totalAssets : totalLiabilities;
+  const activeShareDenominator = activeTab === 'assets' ? assetsSum : debtsSum;
 
   const treemapData = useMemo(
     () =>
@@ -331,11 +335,11 @@ export function DebtBreakdown() {
                         return (
                           <ChartTooltip>
                             <TooltipHeader>{String(datum.id)}</TooltipHeader>
-                            <TooltipRow label="Amount" value={formatCompact(amount)} />
-                            {activeTotal > 0 && (
+                            <TooltipRow label="Amount" value={formatCompact(amount, baseCurrency)} />
+                            {activeShareDenominator > 0 && (
                               <TooltipRow
                                 label="Share"
-                                value={formatPlainPercent((amount / activeTotal) * 100)}
+                                value={formatPlainPercent((amount / activeShareDenominator) * 100)}
                               />
                             )}
                           </ChartTooltip>
@@ -371,7 +375,7 @@ export function DebtBreakdown() {
                     />
                     <span className="text-xs text-foreground/80 flex-1">{cat.label}</span>
                     <span className="text-xs text-foreground font-medium tabular-nums blur-number">
-                      {formatCompact(cat.amount)}
+                      {formatCompact(cat.amount, baseCurrency)}
                     </span>
                   </div>
                 );
@@ -401,8 +405,7 @@ export function DebtBreakdown() {
                       }
                       const item = treemapData[index];
                       if (!item) return <rect key={`tm-${index}`} />;
-                      const groupTotal = activeTotal;
-                      const sharePct = groupTotal > 0 ? ((item.value as number) / groupTotal) * 100 : 0;
+                      const sharePct = activeShareDenominator > 0 ? ((item.value as number) / activeShareDenominator) * 100 : 0;
                       const showLabel = width > 42 && height > 24;
                       const showAmount = height > 40;
                       const showPct = height > 54;
@@ -426,7 +429,7 @@ export function DebtBreakdown() {
                                   {truncateTreemapLabel(item.name, width)}
                                 </text>
                                 {showAmount && <text x={x + 6} y={y + 30} fill="white" stroke="none" strokeWidth={0} fontSize={width < 70 ? 10 : 11} opacity="0.9" className="blur-number">
-                                {formatCompact(item.value as number)}
+                                {formatCompact(item.value as number, baseCurrency)}
                               </text>}
                               {showPct && (
                                 <text x={x + 6} y={y + 44} fill="white" stroke="none" strokeWidth={0} fontSize="10" opacity="0.75">
@@ -446,11 +449,11 @@ export function DebtBreakdown() {
                         return (
                           <ChartTooltip>
                             <TooltipHeader>{String(datum.name)}</TooltipHeader>
-                            <TooltipRow label="Amount" value={formatCompact(datum.value as number)} />
-                            {activeTotal > 0 && (
+                            <TooltipRow label="Amount" value={formatCompact(datum.value as number, baseCurrency)} />
+                            {activeShareDenominator > 0 && (
                               <TooltipRow
                                 label="Share"
-                                value={formatPlainPercent(((datum.value as number) / activeTotal) * 100)}
+                                value={formatPlainPercent(((datum.value as number) / activeShareDenominator) * 100)}
                               />
                             )}
                           </ChartTooltip>
@@ -471,7 +474,7 @@ export function DebtBreakdown() {
                 <div className="w-fit max-w-full">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
                     {activeCategories.map((cat) => {
-                      const share = activeTotal > 0 ? (cat.amount / activeTotal) * 100 : 0;
+                      const share = activeShareDenominator > 0 ? (cat.amount / activeShareDenominator) * 100 : 0;
                       return (
                         <div
                           key={cat.label}
@@ -484,7 +487,7 @@ export function DebtBreakdown() {
                           />
                           <span className="text-xs text-foreground/80 flex-1 truncate">{cat.label}</span>
                           <span className="text-xs text-foreground font-medium tabular-nums blur-number flex-shrink-0 flex items-baseline gap-1.5">
-                            {formatCompact(cat.amount)}
+                            {formatCompact(cat.amount, baseCurrency)}
                             <span className="text-[10px] text-muted-foreground font-normal">{formatPlainPercent(share)}</span>
                           </span>
                         </div>

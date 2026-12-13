@@ -1,4 +1,5 @@
 import { formatSafeUTCDate } from './date';
+import { getCurrencySymbol } from './format';
 
 /**
  * Dynamically formats values on the Y-axis.
@@ -12,19 +13,26 @@ import { formatSafeUTCDate } from './date';
 export function formatChartYAxisCurrency(
   value: number,
   min: number = 0,
-  max: number = 0
+  max: number = 0,
+  currency: string | null | undefined = 'USD'
 ): string {
-  const range = Math.abs(max - min);
+  const symbol = getCurrencySymbol(currency);
+  if (!Number.isFinite(value)) return `${symbol}0`;
+  const safeMin = Number.isFinite(min) ? min : 0;
+  const safeMax = Number.isFinite(max) ? max : 0;
+  const range = Math.abs(safeMax - safeMin);
   const absV = Math.abs(value);
+  if (absV < 0.5) return `${symbol}0`;
   const sign = value < 0 ? '-' : '';
-  if (absV === 0) return '$0';
 
   // Calculate dynamic sigFigs for the entire axis based on range and step size
   const step = range / 4;
   let sigFigs = 3;
   if (step > 0) {
-    const maxAbs = Math.max(Math.abs(min), Math.abs(max));
-    sigFigs = Math.max(3, Math.ceil(Math.log10(maxAbs / step)) + 1);
+    const maxAbs = Math.max(Math.abs(safeMin), Math.abs(safeMax));
+    if (maxAbs > 0) {
+      sigFigs = Math.max(3, Math.ceil(Math.log10(maxAbs / step)) + 1);
+    }
   }
 
   const formatWithSigFigs = (x: number, sf: number): string => {
@@ -41,17 +49,25 @@ export function formatChartYAxisCurrency(
 
   if (absV >= 1000000) {
     const vM = absV / 1000000;
-    return `${sign}$${formatWithSigFigs(vM, sigFigs)}M`;
+    return `${sign}${symbol}${formatWithSigFigs(vM, sigFigs)}M`;
   }
 
   if (absV >= 1000) {
     const vK = absV / 1000;
-    return `${sign}$${formatWithSigFigs(vK, sigFigs)}K`;
+    const formattedK = formatWithSigFigs(vK, sigFigs);
+    if (parseFloat(formattedK) >= 1000) {
+      return `${sign}${symbol}${formatWithSigFigs(absV / 1000000, sigFigs)}M`;
+    }
+    return `${sign}${symbol}${formattedK}K`;
   }
 
   // Sub-$1,000 axis ticks are whole dollars — money axes don't earn decimals
   // here (this is what used to print "$15.0").
-  return `${sign}$${Math.round(absV)}`;
+  const whole = Math.round(absV);
+  if (whole >= 1000) {
+    return `${sign}${symbol}${formatWithSigFigs(absV / 1000, sigFigs)}K`;
+  }
+  return `${sign}${symbol}${whole}`;
 }
 
 /**

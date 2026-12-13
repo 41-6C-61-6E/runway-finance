@@ -7,8 +7,10 @@ import { eq, and, isNull, asc, inArray, ne } from 'drizzle-orm';
 import { createManualAccount, readApiConfig, MANUAL_ACCOUNT_TYPES } from '@/lib/services/manual-accounts';
 import { logger } from '@/lib/logger';
 import { getSessionDEK } from '@/lib/crypto-context';
-import { decryptRows, decryptField } from '@/lib/crypto';
+import { decryptRows, decryptRow, decryptField } from '@/lib/crypto';
 import { manualAccountScheduler } from '@/lib/services/manual-account-scheduler';
+import { createAccountSnapshots, createNetWorthSnapshot } from '@/lib/services/sync';
+import { invalidateUserServerCache } from '@/lib/server-cache';
 
 export async function GET() {
   const authUser = await getAuthUser();
@@ -148,7 +150,17 @@ export async function POST(request: Request) {
     const syncFrequency = (body.metadata?.syncFrequency as string) || 'manual';
     await manualAccountScheduler.schedule(account.id, userId, syncFrequency, account.balanceDate);
 
-    return NextResponse.json({ ...account, tags: attachedTags }, { status: 201 });
+    const today = new Date().toISOString().split('T')[0];
+    Promise.all([
+      createAccountSnapshots(userId, dek, today),
+      createNetWorthSnapshot(userId, dek, today, { skipNotifications: true }),
+    ]).catch((snapErr) => {
+      logger.warn('POST /api/manual-accounts - snapshot update failed (non-fatal)', { userId, error: String(snapErr) });
+    });
+    invalidateUserServerCache(userId);
+
+    const decryptedAccount = await decryptRow('accounts', account as Record<string, unknown>, dek);
+    return NextResponse.json({ ...decryptedAccount, tags: attachedTags }, { status: 201 });
   } catch (err) {
     logger.error('POST /api/manual-accounts - error', { userId, name: body.name, error: err instanceof Error ? err.message : 'Failed to create account' });
     // M-7: do not echo the raw DB/stack error back to the client.

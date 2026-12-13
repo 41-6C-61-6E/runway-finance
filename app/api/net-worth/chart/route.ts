@@ -66,6 +66,10 @@ export async function GET(request: Request) {
 
   try {
     // Query pre-computed net worth snapshots (single row per day, already aggregated)
+    const startStr = explicitStart || formatInTimezone(startDate, userTz);
+    const endStr = explicitEnd || formatInTimezone(endDate, userTz);
+    const todayStr = formatInTimezone(new Date(), userTz);
+
     const snapshots = await getDb()
       .select({
         snapshotDate: netWorthSnapshots.snapshotDate,
@@ -77,17 +81,13 @@ export async function GET(request: Request) {
       .where(
         and(
           eq(netWorthSnapshots.userId, userId),
-          gte(netWorthSnapshots.snapshotDate, startDate.toISOString().split('T')[0]),
-          lte(netWorthSnapshots.snapshotDate, endDate.toISOString().split('T')[0])
+          gte(netWorthSnapshots.snapshotDate, startStr),
+          lte(netWorthSnapshots.snapshotDate, endStr)
         )
       )
       .orderBy(netWorthSnapshots.snapshotDate);
 
     if (snapshots.length === 0) {
-      const startStr = startDate.toISOString().split('T')[0];
-      const endStr = endDate.toISOString().split('T')[0];
-      const todayStr = formatInTimezone(new Date(), userTz);
-
       if (!(todayStr >= startStr && todayStr <= endStr)) {
         const payload = {
           data: [],
@@ -161,20 +161,14 @@ export async function GET(request: Request) {
       isImported: false,
     }));
 
-    const startStr = startDate.toISOString().split('T')[0];
-    const endStr = endDate.toISOString().split('T')[0];
-    const todayStr = formatInTimezone(new Date(), userTz);
+    const userAccounts = await getDb()
+      .select()
+      .from(accounts)
+      .where(accountsWhere);
+    const decryptedAccounts = await decryptRows('accounts', userAccounts, dek);
+    const reportableAccounts = filterReportableAccounts(decryptedAccounts);
 
     if (todayStr >= startStr && todayStr <= endStr) {
-      // Fetch live accounts to get today's balance
-      const userAccounts = await getDb()
-        .select()
-        .from(accounts)
-        .where(accountsWhere);
-
-      const decryptedAccounts = await decryptRows('accounts', userAccounts, dek);
-      const reportableAccounts = filterReportableAccounts(decryptedAccounts);
-
       const { totalAssets: liveAssets, totalLiabilities: liveLiabilities, netWorth: liveNetWorth } =
         computeNetWorthTotals(reportableAccounts, baseCurrency, todayStr);
 
@@ -227,13 +221,14 @@ export async function GET(request: Request) {
       previousSnapshot
     );
 
-    // Calculate summary stats from aggregated data
+    // Calculate summary stats aligned with changeBars anchor
     const current = formattedData[formattedData.length - 1];
-    const previous = formattedData.length > 1 ? formattedData[0] : current;
     const currentNetWorth = Number(current.netWorth);
-    const previousNetWorth = Number(previous.netWorth);
+    const previousNetWorth = previousSnapshot
+      ? previousSnapshot.netWorth
+      : (formattedData.length > 1 ? Number(formattedData[0].netWorth) : currentNetWorth);
     const change = currentNetWorth - previousNetWorth;
-    const percentChange = previousNetWorth !== 0 ? (change / previousNetWorth) * 100 : 0;
+    const percentChange = previousNetWorth !== 0 ? (change / Math.abs(previousNetWorth)) * 100 : 0;
 
     const numericFields = ['netWorth', 'totalAssets', 'totalLiabilities'];
     const aggregated = aggregateChartData(formattedData, numericFields as any);
@@ -247,8 +242,8 @@ export async function GET(request: Request) {
         previous: previousNetWorth,
         change,
         percentChange,
-        includedAccounts: 0,
-        totalAccounts: 0,
+        includedAccounts: reportableAccounts.length,
+        totalAccounts: userAccounts.length,
       },
     };
     setCached(cacheKey, payload, 2 * 60 * 1000);

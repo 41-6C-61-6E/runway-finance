@@ -21,7 +21,7 @@ import {
   YAxis,
 } from 'recharts';
 import type { QuoteData } from '@/lib/types/investments';
-import { getDisplayTicker } from '@/lib/types/investments';
+import { getDisplayTicker, computeLiveHoldingDayChange } from '@/lib/types/investments';
 
 interface Holding {
   accountId: string;
@@ -191,9 +191,9 @@ export function InvestmentsSummary({
         const dt = getDisplayTicker(h);
         if (dt) {
           const q = qMap.get(dt);
-          if (q && q.change != null) {
-            const qty = h.quantity != null ? h.quantity : (h.price > 0 ? h.value / h.price : 0);
-            liveChangeSum += q.change * qty;
+          const dayDelta = computeLiveHoldingDayChange(h, q);
+          if (dayDelta !== null) {
+            liveChangeSum += dayDelta;
             hasValidLiveChange = true;
           }
         }

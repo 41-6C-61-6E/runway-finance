@@ -1,5 +1,7 @@
 /**
- * UTC Date Key and Month string helpers
+ * Local Date Key and Month string helpers.
+ * Note: For user-timezone-aware server calculations, prefer `formatInTimezone`
+ * or `getCurrentYearMonthInTimezone` from `./format` / `./accounting`.
  */
 
 export function getCurrentMonth(): string {

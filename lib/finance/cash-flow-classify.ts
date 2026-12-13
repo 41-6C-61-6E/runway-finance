@@ -11,17 +11,18 @@ export interface ClassifiableCategory {
 }
 
 /**
- * Checks whether a category or any of its parents is marked excludeFromReports.
+ * Checks whether a category or any of its ancestors is marked excludeFromReports.
  */
 export function isExcludedFromReports(
   category: ClassifiableCategory | undefined,
   catById: Map<string, ClassifiableCategory>
 ): boolean {
-  if (!category) return false;
-  if (category.excludeFromReports) return true;
-  if (category.parentId) {
-    const parent = catById.get(category.parentId.toString());
-    if (parent?.excludeFromReports) return true;
+  let curr: ClassifiableCategory | undefined = category;
+  const visited = new Set<ClassifiableCategory>();
+  while (curr && !visited.has(curr)) {
+    visited.add(curr);
+    if (curr.excludeFromReports) return true;
+    curr = curr.parentId ? catById.get(curr.parentId.toString()) : undefined;
   }
   return false;
 }

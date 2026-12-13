@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import {
+  filterReportableAccounts,
+  isAssetAccount,
+  isLiabilityAccount,
+} from '@/lib/utils/account-scope';
+import { convertCurrency } from '@/lib/constants/currency-rates';
 import { buildAccountLabel, formatDollar } from '../redact';
 import type { FinanceContext } from '@/lib/finance/context';
 import type { AdvicePack } from './index';
@@ -14,7 +20,8 @@ export const accountBalancesPack: AdvicePack<AccountBalancesParams> = {
   describe: 'Balances and asset/liability classifications for all active accounts',
   maxTokens: 600,
   async build(ctx: FinanceContext) {
-    const accounts = await ctx.getAccounts();
+    const accounts = filterReportableAccounts(await ctx.getAccounts());
+    const baseCurrency = ctx.settings?.currency || 'USD';
     const includeNames = Boolean(
       (ctx.settings as any)?.aiAdviceIncludeAccountNames ||
       (ctx.settings as any)?.aiAskIncludeAccountNames
@@ -36,9 +43,14 @@ export const accountBalancesPack: AdvicePack<AccountBalancesParams> = {
     for (const acc of accounts) {
       const label = buildAccountLabel(acc, includeNames, typeIndexMap);
       const bal = typeof acc.balance === 'string' ? parseFloat(acc.balance) : acc.balance;
-      const validBal = isNaN(bal) ? 0 : bal;
+      const rawBal = Number.isFinite(bal) ? bal : 0;
+      const validBal = convertCurrency(rawBal, acc.currency || 'USD', baseCurrency);
 
-      if (validBal >= 0) {
+      if (isAssetAccount(acc.type)) {
+        totalAssets += validBal;
+      } else if (isLiabilityAccount(acc.type)) {
+        totalLiabilities += Math.abs(validBal);
+      } else if (validBal >= 0) {
         totalAssets += validBal;
       } else {
         totalLiabilities += Math.abs(validBal);

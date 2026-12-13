@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { getDb } from '@/lib/db';
-import { accounts, holdings, holdingSnapshots } from '@/lib/db/schema';
+import { accounts, holdings, holdingSnapshots, userSettings } from '@/lib/db/schema';
 import { eq, and, gte, inArray, asc } from 'drizzle-orm';
 import { logger } from '@/lib/logger';
 import { getSessionDEK } from '@/lib/crypto-context';
 import { decryptRows } from '@/lib/crypto';
-import { isInvestmentAccount } from '@/lib/utils/account-scope';
+import { filterReportableAccounts, isInvestmentAccount } from '@/lib/utils/account-scope';
+import { convertCurrency } from '@/lib/constants/currency-rates';
 import {
   isConstantPriceTicker,
   resolvePriceSourceTicker,
@@ -112,14 +113,22 @@ export async function GET(request: Request) {
   }
 
   try {
-    // 1. Get all user investment accounts
-    const userAccounts = await getDb()
-      .select()
-      .from(accounts)
-      .where(eq(accounts.userId, userId));
+    // 1. Get all reportable investment accounts & base currency
+    const [userAccounts, settingsRows] = await Promise.all([
+      getDb()
+        .select()
+        .from(accounts)
+        .where(eq(accounts.userId, userId)),
+      getDb()
+        .select({ currency: userSettings.currency })
+        .from(userSettings)
+        .where(eq(userSettings.userId, userId))
+        .limit(1),
+    ]);
+    const baseCurrency = settingsRows[0]?.currency || 'USD';
 
     const decryptedAccounts = await decryptRows('accounts', userAccounts, dek);
-    const investmentAccounts = decryptedAccounts.filter((acc) =>
+    const investmentAccounts = filterReportableAccounts(decryptedAccounts).filter((acc) =>
       isInvestmentAccount(acc.type)
     );
 
@@ -128,6 +137,7 @@ export async function GET(request: Request) {
     }
 
     const accountIds = investmentAccounts.map((acc) => acc.id);
+    const accCurrencyById = new Map(investmentAccounts.map((acc) => [acc.id, acc.currency || 'USD']));
 
     // 2. Fetch current holdings
     const dbHoldings = await getDb()
@@ -141,22 +151,21 @@ export async function GET(request: Request) {
     let filteredHoldings = decryptedHoldings;
     if (tickerParam) {
       filteredHoldings = filteredHoldings.filter(
-        (h) => h.ticker?.toUpperCase() === tickerParam.toUpperCase()
+        (h) =>
+          (h.tickerOverride ?? '').toUpperCase() === tickerParam.toUpperCase() ||
+          h.ticker?.toUpperCase() === tickerParam.toUpperCase()
       );
     }
     if (securityIdParam) {
       filteredHoldings = filteredHoldings.filter((h) => h.securityId === securityIdParam);
     }
 
-    // 3. Fetch snapshots for fallback / non-ticker holdings
+    // 3. Fetch snapshots (filter ticker AFTER decrypting since ticker is encrypted at rest)
     const snapshotConditions = [
       eq(holdingSnapshots.userId, userId),
       inArray(holdingSnapshots.accountId, accountIds),
       gte(holdingSnapshots.snapshotDate, startStr),
     ];
-    if (tickerParam) {
-      snapshotConditions.push(eq(holdingSnapshots.ticker, tickerParam));
-    }
     if (securityIdParam) {
       snapshotConditions.push(eq(holdingSnapshots.securityId, securityIdParam));
     }
@@ -167,14 +176,17 @@ export async function GET(request: Request) {
       .where(and(...snapshotConditions))
       .orderBy(asc(holdingSnapshots.snapshotDate));
 
-    const decryptedSnapshots = rawSnapshots.length > 0
+    const allDecryptedSnapshots = rawSnapshots.length > 0
       ? await decryptRows('holding_snapshots', rawSnapshots, dek)
       : [];
+    const decryptedSnapshots = tickerParam
+      ? allDecryptedSnapshots.filter((s) => (s.ticker ?? '').toUpperCase() === tickerParam.toUpperCase())
+      : allDecryptedSnapshots;
 
     // Group snapshots by security key
     const snapshotsByKey = new Map<string, typeof decryptedSnapshots>();
     for (const snap of decryptedSnapshots) {
-      const key = snap.ticker || snap.securityId || snap.name || '';
+      const key = (snap.ticker ? snap.ticker.toUpperCase() : '') || snap.securityId || snap.name || '';
       if (!snapshotsByKey.has(key)) {
         snapshotsByKey.set(key, []);
       }
@@ -225,9 +237,13 @@ export async function GET(request: Request) {
         (h.ticker ?? '').trim().toUpperCase() ||
         null;
       const key = displayTicker || h.securityId || h.name || 'unknown';
+      const holdingCurrency = h.currency || accCurrencyById.get(h.accountId) || 'USD';
       const qty = parseFloat(h.quantity) || 0;
-      const price = parseFloat(h.price) || 0;
-      const val = parseFloat(h.value) || qty * price;
+      const price = convertCurrency(parseFloat(h.price) || 0, holdingCurrency, baseCurrency);
+      const rawVal = h.value != null && String(h.value).trim() !== '' && Number.isFinite(Number(h.value))
+        ? Number(h.value)
+        : qty * (parseFloat(h.price) || 0);
+      const val = convertCurrency(rawVal, holdingCurrency, baseCurrency);
 
       if (!groupedHoldings[key]) {
         groupedHoldings[key] = {
@@ -250,23 +266,37 @@ export async function GET(request: Request) {
     // Generate daily points for each grouped holding
     for (const [key, item] of Object.entries(groupedHoldings)) {
       const tickerUpper = item.ticker?.toUpperCase().trim();
-      const marketPrices = tickerUpper ? tickerPricesMap.get(tickerUpper) : undefined;
+      const rawMarketPrices = tickerUpper ? tickerPricesMap.get(tickerUpper) : undefined;
+      const isProxy = Boolean(
+        tickerUpper &&
+        priceSourceByTicker.get(tickerUpper) &&
+        priceSourceByTicker.get(tickerUpper) !== tickerUpper
+      );
       const snaps = snapshotsByKey.get(key) || [];
 
-      if (marketPrices && marketPrices.size > 0) {
+      if (rawMarketPrices && rawMarketPrices.size > 0) {
+        // If ticker uses a proxy ETF, scale proxy prices by holding price / latest proxy price
+        let proxyScale = 1;
+        if (isProxy && item.currentPrice > 0) {
+          const sortedDates = Array.from(rawMarketPrices.keys()).sort();
+          const latestProxyPrice = sortedDates.length > 0 ? rawMarketPrices.get(sortedDates[sortedDates.length - 1]) : undefined;
+          if (latestProxyPrice && latestProxyPrice > 0) {
+            proxyScale = item.currentPrice / latestProxyPrice;
+          }
+        }
         let lastKnownPrice = item.currentPrice;
 
         // Find the earliest available price to avoid 0 at start
         for (const d of dailyDates) {
-          if (marketPrices.has(d)) {
-            lastKnownPrice = marketPrices.get(d)!;
+          if (rawMarketPrices.has(d)) {
+            lastKnownPrice = rawMarketPrices.get(d)! * proxyScale;
             break;
           }
         }
 
         for (const dateStr of dailyDates) {
-          if (marketPrices.has(dateStr)) {
-            lastKnownPrice = marketPrices.get(dateStr)!;
+          if (rawMarketPrices.has(dateStr)) {
+            lastKnownPrice = rawMarketPrices.get(dateStr)! * proxyScale;
           }
           item.points.push({
             date: dateStr,
@@ -275,22 +305,34 @@ export async function GET(request: Request) {
           });
         }
       } else if (snaps.length > 0) {
-        const snapPriceByDate = new Map<string, { price: number; value: number }>();
+        // Accumulate value across accounts per snapshot date instead of overwriting
+        const snapPriceByDate = new Map<string, { totalQty: number; weightedPriceSum: number; value: number }>();
         for (const s of snaps) {
           const sDate = String(s.snapshotDate);
-          snapPriceByDate.set(sDate, {
-            price: parseFloat(s.price) || item.currentPrice,
-            value: parseFloat(s.value) || item.currentValue,
-          });
+          const sCurrency = accCurrencyById.get(s.accountId) || 'USD';
+          const sQty = parseFloat(s.quantity) || 0;
+          const sPrice = convertCurrency(parseFloat(s.price) || item.currentPrice, sCurrency, baseCurrency);
+          const sVal = convertCurrency(parseFloat(s.value) || sQty * (parseFloat(s.price) || 0), sCurrency, baseCurrency);
+          const existing = snapPriceByDate.get(sDate);
+          if (existing) {
+            existing.totalQty += sQty;
+            existing.weightedPriceSum += sPrice * sQty;
+            existing.value += sVal;
+          } else {
+            snapPriceByDate.set(sDate, { totalQty: sQty, weightedPriceSum: sPrice * sQty, value: sVal });
+          }
         }
 
-        let lastPrice = parseFloat(snaps[0].price) || item.currentPrice;
-        let lastVal = parseFloat(snaps[0].value) || item.currentValue;
+        const firstSnapEntry = snapPriceByDate.get(String(snaps[0].snapshotDate));
+        let lastPrice = firstSnapEntry && firstSnapEntry.totalQty > 0
+          ? firstSnapEntry.weightedPriceSum / firstSnapEntry.totalQty
+          : item.currentPrice;
+        let lastVal = firstSnapEntry ? firstSnapEntry.value : item.currentValue;
 
         for (const dateStr of dailyDates) {
           if (snapPriceByDate.has(dateStr)) {
             const sp = snapPriceByDate.get(dateStr)!;
-            lastPrice = sp.price;
+            lastPrice = sp.totalQty > 0 ? sp.weightedPriceSum / sp.totalQty : item.currentPrice;
             lastVal = sp.value;
           }
           item.points.push({

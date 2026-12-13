@@ -123,6 +123,7 @@ export async function POST(request: Request) {
   const existingImportedPaystubs = await db
     .select({
       id: paystubs.id,
+      employerName: paystubs.employerName,
       checkDate: paystubs.checkDate,
       grossCurrent: paystubs.grossCurrent,
       taxesCurrent: paystubs.taxesCurrent,
@@ -178,9 +179,9 @@ export async function POST(request: Request) {
       continue;
     }
 
-    // P-2: Compute tie-out continuity against prior imported stubs
+    // P-2: Compute tie-out continuity against prior imported stubs for the same employer
     const priorStubs = existingImportedPaystubs
-      .filter((p) => p.checkDate < checkDate)
+      .filter((p) => p.checkDate < checkDate && (!employerName || !p.employerName || p.employerName === employerName))
       .map((p) => ({
         checkDate: p.checkDate,
         gross: p.grossCurrent,
@@ -242,6 +243,7 @@ export async function POST(request: Request) {
     if (computedImportKey) knownImportKeys.add(computedImportKey);
     existingImportedPaystubs.push({
       id: paystub.id,
+      employerName: paystub.employerName,
       checkDate: paystub.checkDate,
       grossCurrent: paystub.grossCurrent,
       taxesCurrent: paystub.taxesCurrent,

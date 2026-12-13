@@ -57,6 +57,7 @@ export async function createNetWorthSnapshot(
     totalLiabilities: String(totalLiabilities),
     netWorth: String(netWorth),
     breakdown: typeof breakdown === 'string' ? breakdown : JSON.stringify(breakdown),
+    currency: baseCurrency,
   };
   const encryptedNw = await encryptRow('net_worth_snapshots', nwValues, dek);
 
@@ -90,6 +91,7 @@ export async function createNetWorthSnapshot(
         totalLiabilities: sql`excluded.total_liabilities`,
         netWorth: sql`excluded.net_worth`,
         breakdown: sql`excluded.breakdown`,
+        currency: sql`excluded.currency`,
       },
     });
 
@@ -144,7 +146,7 @@ export async function createAccountSnapshots(userId: string, dek: Uint8Array, sn
         const meta = acc.metadata ? (typeof acc.metadata === 'string' ? JSON.parse(acc.metadata) : acc.metadata) : {};
         const status = meta.mortgageStatus;
         const endEventDateStr = status === 'paid_off' ? meta.payoffDate : (status === 'refinanced' ? meta.refinanceDate : undefined);
-        if (endEventDateStr && snapshotDate >= endEventDateStr) {
+        if (endEventDateStr && snapshotDate > endEventDateStr) {
           continue;
         }
       } catch (e) {

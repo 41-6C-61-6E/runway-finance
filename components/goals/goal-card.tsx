@@ -131,7 +131,8 @@ export function GoalCard({
   const days = getDaysRemaining(goal.targetDate ?? null);
   const isOverdue = days !== null && days < 0 && goal.status === 'active';
   const isCompleted = progress >= 100 || goal.status === 'completed';
-  const monthlySavings = calcMonthlySavings(remaining, days);
+  const expectedReturn = !isPayoff ? (Math.max(0, parseFloat(goal.expectedAnnualReturn ?? '0') || 0)) : undefined;
+  const monthlySavings = calcMonthlySavings(remaining, days, expectedReturn, current, target);
 
   const payoffTotalToPay = isPayoff ? (initial > target ? initial - target : initial) : 0;
   const payoffPaid = isPayoff ? Math.max(0, Math.min(payoffTotalToPay, initial - current)) : 0;

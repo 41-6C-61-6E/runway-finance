@@ -5,22 +5,9 @@ import { budgets, categories } from '@/lib/db/schema';
 import { eq, and } from 'drizzle-orm';
 import { logger } from '@/lib/logger';
 import { getSessionDEK } from '@/lib/crypto-context';
-import { encryptRow } from '@/lib/crypto';
+import { decryptField, encryptRow } from '@/lib/crypto';
 import { formatToCents } from '@/lib/services/account-history';
-
-function getPreviousPeriodKey(periodType: string, periodKey: string): string {
-  if (periodType === 'monthly') {
-    const [y, m] = periodKey.split('-').map(Number);
-    const d = new Date(Date.UTC(y, m - 2, 1));
-    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-  }
-  if (periodType === 'quarterly') {
-    const [y, q] = periodKey.split('-Q').map(Number);
-    if (q === 1) return `${y - 1}-Q4`;
-    return `${y}-Q${q - 1}`;
-  }
-  return String(Number(periodKey) - 1);
-}
+import { getPreviousPeriodKey, parsePeriodRange } from '@/lib/services/budgets/budget-calculator';
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -61,13 +48,23 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   const periodType = (body.periodType as string) || existing.periodType;
 
   if (existing.isRecurring && applyMode === 'future' && body.amount !== undefined) {
-    const existingFrom = existing.effectiveFrom || '1970-01';
-    if (existingFrom < currentPeriodKey) {
+    const existingDecryptedAmt = parseFloat(await decryptField(existing.amount, dek)) || 0;
+    const newAmountNum = parseFloat(String(body.amount)) || 0;
+    const existingStart = existing.effectiveFrom ? parsePeriodRange(existing.effectiveFrom).start : '1970-01-01';
+    const currentStart = parsePeriodRange(currentPeriodKey).start;
+    if (formatToCents(newAmountNum) !== formatToCents(existingDecryptedAmt) && existingStart < currentStart) {
       const prevPeriod = getPreviousPeriodKey(periodType, currentPeriodKey);
+      const existingDecryptedNotes = existing.notes
+        ? await decryptField(existing.notes, dek).catch(() => null)
+        : null;
       await db
         .update(budgets)
         .set({ effectiveTo: prevPeriod, updatedAt: new Date() })
         .where(eq(budgets.id, id));
+
+      const resolvedNotes = body.notes !== undefined
+        ? (body.notes ? String(body.notes) : null)
+        : existingDecryptedNotes;
 
       const newEncryptedData = await encryptRow('budgets', {
         userId,
@@ -76,12 +73,12 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         yearMonth: null,
         periodKey: null,
         effectiveFrom: currentPeriodKey,
-        effectiveTo: null,
-        amount: formatToCents(parseFloat(String(body.amount)) || 0),
+        effectiveTo: existing.effectiveTo ?? null,
+        amount: formatToCents(newAmountNum),
         isRecurring: true,
         fundingAccountId: (body.fundingAccountId as string) ?? existing.fundingAccountId,
         rollover: body.rollover !== undefined ? body.rollover === true : existing.rollover,
-        notes: (body.notes as string) ?? existing.notes,
+        notes: resolvedNotes,
       }, dek);
 
       const [newBudget] = await db.insert(budgets).values(newEncryptedData).returning();

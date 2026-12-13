@@ -14,6 +14,98 @@ import {
   getAccountCategory,
 } from "./types";
 import { getYearSalary, isEventActive, getSsClaimingMultiplier } from "./helpers";
+import { calculateSpousalSsMultiplier } from "@/lib/utils/social-security";
+
+type BracketList = Array<{ rate: number; threshold: number }>;
+
+function getOrdinaryBracketsForStatus(
+  rules: typeof DEFAULT_2026_RULES,
+  effectiveIsMfj: boolean,
+  isMfs: boolean,
+  isHoH: boolean
+): { brackets: BracketList; mult: number } {
+  const r = rules as typeof DEFAULT_2026_RULES & {
+    mfjOrdinaryBrackets?: BracketList;
+    mfsOrdinaryBrackets?: BracketList;
+  };
+  if (effectiveIsMfj) {
+    if (r.mfjOrdinaryBrackets?.length) return { brackets: r.mfjOrdinaryBrackets, mult: 1 };
+    return { brackets: r.ordinaryTaxBrackets, mult: 2 };
+  }
+  if (isMfs) {
+    if (r.mfsOrdinaryBrackets?.length) return { brackets: r.mfsOrdinaryBrackets, mult: 1 };
+    return { brackets: r.ordinaryTaxBrackets, mult: 1 };
+  }
+  if (isHoH && r.headOfHouseholdBrackets?.length) {
+    return { brackets: r.headOfHouseholdBrackets, mult: 1 };
+  }
+  return { brackets: r.ordinaryTaxBrackets, mult: 1 };
+}
+
+function getCapGainsBracketsForStatus(
+  rules: typeof DEFAULT_2026_RULES,
+  effectiveIsMfj: boolean,
+  isMfs: boolean,
+  isHoH: boolean
+): { brackets: BracketList; mult: number } {
+  const r = rules as typeof DEFAULT_2026_RULES & {
+    mfjCapitalGainsBrackets?: BracketList;
+    mfsCapitalGainsBrackets?: BracketList;
+    hohCapitalGainsBrackets?: BracketList;
+  };
+  const base = r.capitalGainsBrackets || DEFAULT_2026_RULES.capitalGainsBrackets;
+  if (effectiveIsMfj) {
+    if (r.mfjCapitalGainsBrackets?.length) return { brackets: r.mfjCapitalGainsBrackets, mult: 1 };
+    return { brackets: base, mult: 2 };
+  }
+  if (isMfs) {
+    if (r.mfsCapitalGainsBrackets?.length) return { brackets: r.mfsCapitalGainsBrackets, mult: 1 };
+    return { brackets: base, mult: 1 };
+  }
+  if (isHoH) {
+    if (r.hohCapitalGainsBrackets?.length) return { brackets: r.hohCapitalGainsBrackets, mult: 1 };
+    return { brackets: base, mult: 1 };
+  }
+  return { brackets: base, mult: 1 };
+}
+
+function walkBrackets(income: number, brackets: BracketList, mult: number, scale: number): number {
+  if (income <= 0 || brackets.length === 0) return 0;
+  let tax = 0;
+  for (let i = 0; i < brackets.length; i++) {
+    const b = brackets[i];
+    const thresh = b.threshold * mult * scale;
+    if (income > thresh) {
+      const nextB = brackets[i + 1];
+      const nextThresh = nextB ? nextB.threshold * mult * scale : Infinity;
+      tax += Math.min(income - thresh, nextThresh - thresh) * b.rate;
+    }
+  }
+  return tax;
+}
+
+function walkStackedBrackets(
+  baseIncome: number,
+  stackedIncome: number,
+  brackets: BracketList,
+  mult: number,
+  scale: number
+): number {
+  if (stackedIncome <= 0 || brackets.length === 0) return 0;
+  let tax = 0;
+  for (let i = 0; i < brackets.length; i++) {
+    const b = brackets[i];
+    const thresh = b.threshold * mult * scale;
+    const nextB = brackets[i + 1];
+    const nextThresh = nextB ? nextB.threshold * mult * scale : Infinity;
+    const bracketStart = Math.max(thresh, baseIncome);
+    const bracketEnd = Math.min(nextThresh, baseIncome + stackedIncome);
+    if (bracketEnd > bracketStart) {
+      tax += (bracketEnd - bracketStart) * b.rate;
+    }
+  }
+  return tax;
+}
 
 export function runRetirementSimulation(
   plan: EnginePlan,
@@ -206,8 +298,8 @@ export function runRetirementSimulation(
 
       if (plan.enableSpousalSsBenefit !== false && plan.primarySsMonthlyAmount && primaryAge >= (plan.primarySsStartAge || 67)) {
         const halfPrimary = plan.primarySsMonthlyAmount * 0.5;
-        // Delayed Retirement Credits do NOT apply to spousal benefits (cap multiplier at 1.0)
-        const spousalMult = Math.min(1.0, spouseOwnMult);
+        // Spousal benefit uses official SSA spousal early-claiming reduction (no DRCs above FRA 67).
+        const spousalMult = calculateSpousalSsMultiplier(spouseStartOpt);
         const spousalBenefit = halfPrimary * 12 * spousalMult * compoundInflation;
         spouseSsIncome = Math.max(spouseOwnBenefit, spousalBenefit);
       } else {
@@ -215,10 +307,10 @@ export function runRetirementSimulation(
       }
     }
 
-    // WS-02-F05: SSA Survivor Transition upon spousal death
+    // WS-02-F05: SSA Survivor Transition upon spousal death (minimum survivor claiming age 60)
     if (isSpouseDeceased) {
       let deceasedSpouseAnnualSs = 0;
-      if (plan.spouseSsMonthlyAmount) {
+      if (plan.spouseSsMonthlyAmount && primaryAge >= 60) {
         const spouseStartOpt = plan.spouseSsStartAge || 67;
         const spouseOwnMult = getSsClaimingMultiplier(spouseStartOpt, rules);
         deceasedSpouseAnnualSs = plan.spouseSsMonthlyAmount * 12 * spouseOwnMult * compoundInflation;
@@ -247,17 +339,16 @@ export function runRetirementSimulation(
       }
     }
 
-    // Debt Payments (amortization)
+    // Debt Payments (12-month compounding amortization)
     let debtPayments = 0;
     for (const liabId in liabilitiesState) {
       const liab = liabilitiesState[liabId];
-      if (liab.balance > 0) {
-        const annualInterest = liab.balance * (liab.interestRate / 100);
-        const annualPay = liab.monthlyPayment * 12;
-        const pay = Math.min(liab.balance + annualInterest, annualPay);
-        const principalPaid = Math.max(0, pay - annualInterest);
+      const monthlyRate = (liab.interestRate || 0) / 100 / 12;
+      for (let m = 0; m < 12 && liab.balance > 0; m++) {
+        const monthlyInterest = liab.balance * monthlyRate;
+        const pay = Math.min(liab.balance + monthlyInterest, liab.monthlyPayment);
         debtPayments += pay;
-        liab.balance = Math.max(0, liab.balance - principalPaid);
+        liab.balance = Math.max(0, liab.balance + monthlyInterest - pay);
       }
     }
 
@@ -591,21 +682,14 @@ export function runRetirementSimulation(
 
     const taxableOrdinaryIncome = Math.max(0, taxableSalary + pensionIncome + otherIncome + taxableSs - stdDeduction);
 
-    let ordinaryTax = 0;
-    // WS-02-F05: Single bracket multiplier when spouse is deceased (Widow's tax penalty)
+    // WS-02-F05: Explicit 4-status brackets with automatic fallback for custom rules without MFJ/MFS overrides
+    const activeOrd = getOrdinaryBracketsForStatus(rules, effectiveIsMfj, isMfs, isHoH);
+    const activeCapGains = getCapGainsBracketsForStatus(rules, effectiveIsMfj, isMfs, isHoH);
+    const activeOrdinaryBrackets = activeOrd.brackets;
+    const ordBracketMult = activeOrd.mult;
     const bracketMult = effectiveIsMfj ? 2 : 1;
-    const activeOrdinaryBrackets = (isHoH && rules.headOfHouseholdBrackets) ? rules.headOfHouseholdBrackets : rules.ordinaryTaxBrackets;
 
-    for (let i = 0; i < activeOrdinaryBrackets.length; i++) {
-      const b = activeOrdinaryBrackets[i];
-      const thresh = b.threshold * bracketMult * ruleScale;
-      if (taxableOrdinaryIncome > thresh) {
-        const nextB = activeOrdinaryBrackets[i + 1];
-        const nextThresh = nextB ? nextB.threshold * bracketMult * ruleScale : Infinity;
-        const taxableChunk = Math.min(taxableOrdinaryIncome - thresh, nextThresh - thresh);
-        ordinaryTax += taxableChunk * b.rate;
-      }
-    }
+    let ordinaryTax = walkBrackets(taxableOrdinaryIncome, activeOrdinaryBrackets, ordBracketMult, ruleScale);
 
     let capGainsTax = 0;
     let niitTax = 0;
@@ -618,6 +702,7 @@ export function runRetirementSimulation(
       stateTaxStandardDeduction: plan.settings?.stateTaxStandardDeduction,
       stateGrossFloorRate: plan.settings?.stateGrossFloorRate,
       stateCode: plan.settings?.stateCode,
+      exemptSocialSecurityFromStateTax: plan.settings?.exemptSocialSecurityFromStateTax,
       // MFJ: double the table thresholds (state joint ≈ 2× single), same
       // convention as the federal bracketMult.
       bracketMultOverride: bracketMult,
@@ -630,7 +715,8 @@ export function runRetirementSimulation(
       plan.settings?.incomeTaxModifier || 0,
       stateTaxCfg,
       ruleScale,
-      federalAgiInitial
+      federalAgiInitial,
+      taxableSs
     );
     let taxesPaid = ficaTax + ordinaryTax + capGainsTax + stateTax;
     const initialTaxesPaid = taxesPaid;
@@ -787,7 +873,7 @@ export function runRetirementSimulation(
         }
 
         acc.costBasis = Math.max(0, currentBasis - actual);
-      } else if (acc.costBasis && acc.costBasis > 0) {
+      } else if (cat !== 'taxable' && acc.costBasis && acc.costBasis > 0) {
         acc.costBasis = Math.max(0, acc.costBasis - actual);
       }
 
@@ -831,6 +917,97 @@ export function runRetirementSimulation(
       else if (acc.type === 'roth_ira' || acc.type === 'roth_401k' || cat === 'taxFree') drawdownsByType.roth += actual;
       else if (acc.type === 'hsa' || cat === 'hsa') drawdownsByType.hsa += actual;
       return actual;
+    };
+
+    // Helper: enforce mandatory SECURE 2.0 RMDs across primary & living spouse owners.
+    // Still-working owners defer employer 401k/403b RMDs under IRC 401(a)(9)(C)(ii), while IRAs still owe RMDs.
+    const enforceMandatoryRmds = (): number => {
+      const rmdOwners: Array<{ owner: string; age: number; rmdAge: number; isWorking: boolean }> = [
+        { owner: 'primary', age: primaryAge, rmdAge: rmdStartAge, isWorking: isPrimaryWorking },
+      ];
+      if (effectiveIsMfj && spouseAge !== undefined && !isSpouseDeceased) {
+        const spouseBirthYear = plan.spouseBirthYear || (simYear - spouseAge);
+        const spouseRmdStartAge = getRmdStartAge(spouseBirthYear);
+        rmdOwners.push({ owner: 'spouse', age: spouseAge, rmdAge: spouseRmdStartAge, isWorking: isSpouseWorking });
+      }
+
+      let rmdWithdrawn = 0;
+      for (const o of rmdOwners) {
+        if (o.age < o.rmdAge) continue;
+        const tradAccsForOwner = Object.values(accountsState).filter((a) => {
+          const matchesOwner = a.owner === o.owner || (!a.owner && o.owner === 'primary');
+          if (!matchesOwner || a.balance <= 0) return false;
+          const cat = getAccountCategory(a.type);
+          const isTrad =
+            a.type === 'traditional_ira' ||
+            a.type === 'traditional_401k' ||
+            a.type.includes('traditional') ||
+            cat === 'taxDeferred';
+          if (!isTrad) return false;
+          const isEmployerPlan = a.type.includes('401k') || a.type.includes('403b') || a.type.includes('457');
+          if (o.isWorking && isEmployerPlan) return false;
+          return true;
+        });
+        const currentTradBalance = tradAccsForOwner.reduce((s, a) => s + a.balance, 0);
+
+        if (currentTradBalance > 0) {
+          const divisor =
+            IRS_UNIFORM_LIFETIME_TABLE[o.age] ||
+            (o.age < 70 ? 29.1 : (IRS_UNIFORM_LIFETIME_TABLE[120] || 2.0));
+          const totalRmdRequired = currentTradBalance / divisor;
+          rmdMandatoryDrawdown += totalRmdRequired;
+
+          let remRmd = totalRmdRequired;
+          for (const acc of tradAccsForOwner) {
+            if (remRmd <= 0) break;
+            const accShare = (acc.balance / currentTradBalance) * totalRmdRequired;
+            const actual = Math.min(acc.balance, Math.min(remRmd, accShare));
+            if (actual > 0) {
+              acc.balance -= actual;
+              remRmd -= actual;
+              rmdWithdrawn += actual;
+              drawdownsByType.traditional += actual;
+              accountDrawdowns.push({
+                accountId: acc.id,
+                accountName: acc.name,
+                accountType: acc.type,
+                amount: actual,
+              });
+            }
+          }
+        }
+      }
+      return rmdWithdrawn;
+    };
+
+    const getSurplusDestinationAccount = (): EngineAccount => {
+      const surplusAcc = plan.accounts.find((a) => a.isSurplusDestination);
+      let destAcc = surplusAcc
+        ? accountsState[surplusAcc.id] || accountsState[`${surplusAcc.id}_roth`] || accountsState[`${surplusAcc.id}_trad`]
+        : null;
+      if (!destAcc) {
+        destAcc =
+          Object.values(accountsState).find((a) => (a.owner === 'primary' || a.owner === 'joint' || !a.owner) && a.type === 'cash') ||
+          Object.values(accountsState).find((a) => (a.owner === 'primary' || a.owner === 'joint' || !a.owner) && (getAccountCategory(a.type) === 'taxable' || a.type === 'cash')) ||
+          Object.values(accountsState).find((a) => a.type === 'cash' || getAccountCategory(a.type) === 'taxable');
+      }
+      if (!destAcc) {
+        const newCashId = 'retirement_rmd_sweep_target';
+        accountsState[newCashId] = {
+          id: newCashId,
+          name: 'Cash / Taxable Savings',
+          type: 'cash',
+          owner: 'primary',
+          balance: 0,
+          costBasis: 0,
+          expectedGrowthRate: 2.0,
+          dividendYield: 0,
+          reinvestDividends: true,
+          qualifiedDividendRatio: 1.0,
+        };
+        destAcc = accountsState[newCashId];
+      }
+      return destAcc;
     };
 
     // 5. Post-Tax Savings Routing (Accumulation) or Deficit Drawdown & RMD Sweep (Retirement)
@@ -990,6 +1167,18 @@ export function runRetirementSimulation(
         }
       }
 
+      // Enforce mandatory RMDs in mixed-couple or past-RMD-age accumulation years and sweep proceeds without touching portfolio expenses
+      const mixedYearRmd = enforceMandatoryRmds();
+      if (mixedYearRmd > 0) {
+        const destAcc = getSurplusDestinationAccount();
+        destAcc.balance += mixedYearRmd;
+        const destCat = getAccountCategory(destAcc.type);
+        if (destCat === 'taxable' || destCat === 'taxFree') {
+          destAcc.costBasis = (destAcc.costBasis || 0) + mixedYearRmd;
+        }
+        surplusSaved += mixedYearRmd;
+      }
+
       netCashFlow = surplusSaved;
     } else {
       // ── Distribution / Retirement Phase ──
@@ -999,54 +1188,7 @@ export function runRetirementSimulation(
       const baselineSurplus = netCashFlow > 0 ? netCashFlow : 0;
 
       // 2. RMD Enforcement (Required Minimum Distributions — SECURE Act 2.0)
-      const rmdOwners: Array<{ owner: string; age: number; rmdAge: number }> = [
-        { owner: 'primary', age: primaryAge, rmdAge: rmdStartAge },
-      ];
-      if (effectiveIsMfj && spouseAge !== undefined && !isSpouseDeceased) {
-        const spouseBirthYear = plan.spouseBirthYear || (simYear - spouseAge);
-        const spouseRmdStartAge = getRmdStartAge(spouseBirthYear);
-        rmdOwners.push({ owner: 'spouse', age: spouseAge, rmdAge: spouseRmdStartAge });
-      }
-
-      let totalRmdWithdrawnThisYear = 0;
-
-      for (const o of rmdOwners) {
-        if (o.age >= o.rmdAge) {
-          const tradAccsForOwner = Object.values(accountsState).filter(
-            (a) =>
-              (a.owner === o.owner || (!a.owner && o.owner === 'primary')) &&
-              (a.type === 'traditional_ira' || a.type === 'traditional_401k' || a.type.includes('traditional') || getAccountCategory(a.type) === 'taxDeferred') &&
-              a.balance > 0
-          );
-          const currentTradBalance = tradAccsForOwner.reduce((s, a) => s + a.balance, 0);
-
-          if (currentTradBalance > 0) {
-            // WS-02-F02: Fallback to 29.1 for ages < 70, otherwise age 120 divisor
-            const divisor = IRS_UNIFORM_LIFETIME_TABLE[o.age] || (o.age < 70 ? 29.1 : (IRS_UNIFORM_LIFETIME_TABLE[120] || 2.0));
-            const totalRmdRequired = currentTradBalance / divisor;
-            rmdMandatoryDrawdown += totalRmdRequired;
-
-            let remRmd = totalRmdRequired;
-            for (const acc of tradAccsForOwner) {
-              if (remRmd <= 0) break;
-              const accShare = (acc.balance / currentTradBalance) * totalRmdRequired;
-              const actual = Math.min(acc.balance, Math.min(remRmd, accShare));
-              if (actual > 0) {
-                acc.balance -= actual;
-                remRmd -= actual;
-                totalRmdWithdrawnThisYear += actual;
-                drawdownsByType.traditional += actual;
-                accountDrawdowns.push({
-                  accountId: acc.id,
-                  accountName: acc.name,
-                  accountType: acc.type,
-                  amount: actual,
-                });
-              }
-            }
-          }
-        }
-      }
+      const totalRmdWithdrawnThisYear = enforceMandatoryRmds();
 
       // 3. RMDs offset the retirement expense deficit first
       let rmdExcess = 0;
@@ -1126,7 +1268,7 @@ export function runRetirementSimulation(
           discretionaryDeficitWithdrawn = deficit - remDeficit;
           deficitWithdrawn += discretionaryDeficitWithdrawn;
         } else if (method === 'tax_optimized') {
-          const ordBrackets = rules.ordinaryTaxBrackets || [];
+          const ordBrackets = activeOrdinaryBrackets;
           const ceilingSetting = plan.settings?.rothConversionTargetCeiling || 'top_of_12';
           let targetCeilingRate = 0.12;
           if (ceilingSetting === 'top_of_10') targetCeilingRate = 0.10;
@@ -1137,7 +1279,7 @@ export function runRetirementSimulation(
 
           const targetBracketIdx = ordBrackets.findIndex((b: any) => Math.abs(b.rate - targetCeilingRate) < 0.01);
           const nextBracketObj = targetBracketIdx >= 0 ? ordBrackets[targetBracketIdx + 1] : undefined;
-          const targetLimit = (nextBracketObj ? nextBracketObj.threshold : (targetCeilingRate === 0.10 ? 12400 : 48475)) * bracketMult * ruleScale;
+          const targetLimit = (nextBracketObj ? nextBracketObj.threshold : (targetCeilingRate === 0.10 ? 12400 : 48475)) * ordBracketMult * ruleScale;
           const currentTaxable = taxableOrdinaryIncome + drawdownsByType.traditional;
           let bracketRoom = Math.max(0, targetLimit - currentTaxable);
 
@@ -1269,34 +1411,11 @@ export function runRetirementSimulation(
       // 5. Sweep RMDs above expenses (and baseline non-RMD surplus) into the specified account
       const totalRetirementSurplusToSweep = rmdExcess + baselineSurplus;
       if (totalRetirementSurplusToSweep > 0) {
-        const surplusAcc = plan.accounts.find(a => a.isSurplusDestination);
-        let destAcc = surplusAcc ? (accountsState[surplusAcc.id] || accountsState[`${surplusAcc.id}_roth`] || accountsState[`${surplusAcc.id}_trad`]) : null;
-        if (!destAcc) {
-          destAcc = Object.values(accountsState).find(a => (a.owner === 'primary' || a.owner === 'joint' || !a.owner) && a.type === 'cash')
-            || Object.values(accountsState).find(a => (a.owner === 'primary' || a.owner === 'joint' || !a.owner) && (getAccountCategory(a.type) === 'taxable' || a.type === 'cash'))
-            || Object.values(accountsState).find(a => a.type === 'cash' || getAccountCategory(a.type) === 'taxable');
-        }
-        if (!destAcc) {
-          const newCashId = 'retirement_rmd_sweep_target';
-          accountsState[newCashId] = {
-            id: newCashId,
-            name: 'Cash / Taxable Savings',
-            type: 'cash',
-            owner: 'primary',
-            balance: 0,
-            costBasis: 0,
-            expectedGrowthRate: 2.0,
-            dividendYield: 0,
-            reinvestDividends: true,
-            qualifiedDividendRatio: 1.0,
-          };
-          destAcc = accountsState[newCashId];
-        }
-
+        const destAcc = getSurplusDestinationAccount();
         destAcc.balance += totalRetirementSurplusToSweep;
         const destCat = getAccountCategory(destAcc.type);
         if (destCat === 'taxable' || destCat === 'taxFree') {
-          destAcc.costBasis = (destCat === 'taxable' || destCat === 'taxFree') ? ((destAcc.costBasis || 0) + totalRetirementSurplusToSweep) : destAcc.costBasis;
+          destAcc.costBasis = (destAcc.costBasis || 0) + totalRetirementSurplusToSweep;
         }
         surplusSaved += totalRetirementSurplusToSweep;
       }
@@ -1336,9 +1455,9 @@ export function runRetirementSimulation(
         else if (ceilingSetting === 'top_of_24') targetCeilingRate = 0.24;
         else if (ceilingSetting === 'top_of_32') targetCeilingRate = 0.32;
 
-        const targetBracketIdx = rules.ordinaryTaxBrackets.findIndex((b: any) => Math.abs(b.rate - targetCeilingRate) < 0.01);
-        const nextBracketObj = rules.ordinaryTaxBrackets[targetBracketIdx + 1];
-        const targetCeilingDollars = (nextBracketObj ? nextBracketObj.threshold : 47150) * bracketMult * ruleScale;
+        const targetBracketIdx = activeOrdinaryBrackets.findIndex((b: any) => Math.abs(b.rate - targetCeilingRate) < 0.01);
+        const nextBracketObj = activeOrdinaryBrackets[targetBracketIdx + 1];
+        const targetCeilingDollars = (nextBracketObj ? nextBracketObj.threshold : 50400) * ordBracketMult * ruleScale;
 
         const currentTaxable = taxableOrdinaryIncome + drawdownsByType.traditional;
         convHeadroom = Math.max(0, targetCeilingDollars - currentTaxable);
@@ -1436,13 +1555,76 @@ export function runRetirementSimulation(
       }
     }
 
-    // 5c. Tax Reconciliation — ordinary tax, capital gains tax, and 3.8% NIIT tax
+    // Cache per-account growth and dividend rates once per year so reconciliation & growth share identical assumptions
+    const yearGrowthCache: Record<string, { growth: number; dividend: number }> = {};
+    for (const accId in accountsState) {
+      const acc = accountsState[accId];
+      if (yearGrowthFn) {
+        yearGrowthCache[accId] = yearGrowthFn(yearOffset, acc);
+      } else {
+        yearGrowthCache[accId] = {
+          growth: acc.expectedGrowthRate / 100,
+          dividend: (acc.dividendYield || 0) / 100,
+        };
+      }
+    }
+
+    // 5c. Tax Reconciliation — ordinary dividends, qualified dividends, SS taxation, LTCG, NIIT & iterative tax gross-up (FR-C2 / FR-C7)
     let finalTaxableOrdinary = taxableOrdinaryIncome;
+    let totalTaxableDividends = 0;
+    let totalTaxableQualDivs = 0;
+    let totalTaxableOrdDivs = 0;
+    for (const accId in accountsState) {
+      const a = accountsState[accId];
+      const isTaxableType =
+        a.type === 'taxable' ||
+        a.type === 'crypto' ||
+        a.type === 'brokerage' ||
+        a.type === 'investment' ||
+        getAccountCategory(a.type) === 'taxable';
+      if (isTaxableType && a.balance > 0) {
+        const divYield = yearGrowthCache[accId]?.dividend ?? (a.dividendYield || 0) / 100;
+        if (divYield > 0) {
+          const divAmt = a.balance * divYield;
+          const qRatio = a.qualifiedDividendRatio ?? 1.0;
+          totalTaxableQualDivs += divAmt * qRatio;
+          totalTaxableOrdDivs += divAmt * (1 - qRatio);
+        }
+      }
+    }
+    totalTaxableDividends = totalTaxableQualDivs + totalTaxableOrdDivs;
+
+    let totalDivTax = 0;
+    let amtTax = 0;
+    let magi = taxableSalary + pensionIncome + taxableSs + otherIncome;
+    let taxSettlementOrdIncome = 0;
+    let taxSettlementTaxableGains = 0;
+
+    const niitRules = rules.niitRules || DEFAULT_2026_RULES.niitRules;
+    const niitRate = niitRules.rate ?? 0.038;
+    const niitThreshBase = effectiveIsMfj ? (niitRules.thresholdMfj ?? 250000) : (isMfs ? (niitRules.thresholdMfs ?? 125000) : (niitRules.thresholdSingle ?? 200000));
+    // Statutory thresholds under IRC § 1411 are NOT indexed for inflation
+    const niitThresh = niitThreshBase;
+
     const hsaOrdinaryIncome = totalNonQualifiedHsaWithdrawals;
-    const additionalOrdinaryIncome = drawdownsByType.traditional + rothConversionAmount + totalNonQualifiedRothEarnings + hsaOrdinaryIncome;
-    if (additionalOrdinaryIncome > 0 || totalTaxableGains > 0) {
-      // Recalculate provisional income & taxable Social Security incorporating traditional drawdowns & conversions (IRS Pub 915)
-      const updatedProvisional = taxableSalary + pensionIncome + otherIncome + additionalOrdinaryIncome + totalTaxableGains + totalSsIncome * 0.5;
+    const additionalOrdinaryIncome =
+      drawdownsByType.traditional +
+      rothConversionAmount +
+      totalNonQualifiedRothEarnings +
+      hsaOrdinaryIncome;
+
+    const reconcileYearTaxes = () => {
+      const effectiveAdditionalOrdinary = additionalOrdinaryIncome + taxSettlementOrdIncome;
+      const effectiveTaxableGains = totalTaxableGains + taxSettlementTaxableGains;
+
+      const updatedProvisional =
+        taxableSalary +
+        pensionIncome +
+        otherIncome +
+        effectiveAdditionalOrdinary +
+        effectiveTaxableGains +
+        totalTaxableDividends +
+        totalSsIncome * 0.5;
       if (isMfs) {
         taxableSs = Math.min(0.85 * totalSsIncome, 0.85 * updatedProvisional);
       } else if (updatedProvisional > ssTier2) {
@@ -1454,128 +1636,156 @@ export function runRetirementSimulation(
         taxableSs = 0;
       }
 
-      const fullTaxableOrdinary = Math.max(0,
-        taxableSalary + pensionIncome + otherIncome + taxableSs + additionalOrdinaryIncome - stdDeduction
+      const fullTaxableOrdinaryBase = Math.max(
+        0,
+        taxableSalary + pensionIncome + otherIncome + taxableSs + effectiveAdditionalOrdinary - stdDeduction
       );
-      finalTaxableOrdinary = fullTaxableOrdinary;
-      ordinaryTax = 0;
-      for (let i = 0; i < activeOrdinaryBrackets.length; i++) {
-        const b = activeOrdinaryBrackets[i];
-        const thresh = b.threshold * bracketMult * ruleScale;
-        if (fullTaxableOrdinary > thresh) {
-          const nextB = activeOrdinaryBrackets[i + 1];
-          const nextThresh = nextB ? nextB.threshold * bracketMult * ruleScale : Infinity;
-          const taxableChunk = Math.min(fullTaxableOrdinary - thresh, nextThresh - thresh);
-          ordinaryTax += taxableChunk * b.rate;
-        }
-      }
+      const fullTaxableOrdinaryWithOrdDivs = Math.max(
+        0,
+        taxableSalary +
+          pensionIncome +
+          otherIncome +
+          taxableSs +
+          effectiveAdditionalOrdinary +
+          totalTaxableOrdDivs -
+          stdDeduction
+      );
+      finalTaxableOrdinary = fullTaxableOrdinaryWithOrdDivs;
 
-      if (totalTaxableGains > 0 && rules.capitalGainsBrackets) {
-        const capBrackets = rules.capitalGainsBrackets;
-        const ordinaryBase = fullTaxableOrdinary;
-        for (let i = 0; i < capBrackets.length; i++) {
-          const b = capBrackets[i];
-          const thresh = b.threshold * bracketMult * ruleScale;
-          const nextB = capBrackets[i + 1];
-          const nextThresh = nextB ? nextB.threshold * bracketMult * ruleScale : Infinity;
-          const bracketStart = Math.max(thresh, ordinaryBase);
-          const bracketEnd = Math.min(nextThresh, ordinaryBase + totalTaxableGains);
-          if (bracketEnd > bracketStart) {
-            capGainsTax += (bracketEnd - bracketStart) * b.rate;
-          }
-        }
-      }
+      const ordTaxBase = walkBrackets(fullTaxableOrdinaryBase, activeOrdinaryBrackets, ordBracketMult, ruleScale);
+      const ordTaxTotal = walkBrackets(fullTaxableOrdinaryWithOrdDivs, activeOrdinaryBrackets, ordBracketMult, ruleScale);
+      ordinaryTax = ordTaxBase;
+      const ordDivTax = Math.max(0, ordTaxTotal - ordTaxBase);
 
-      const totalTaxableIncome = grossIncome + additionalOrdinaryIncome + totalTaxableGains;
-      // ── L-1: keep the graduated/flat parity with the initial state-tax
-      // computation (both use the same helper + table).
-      // WS-02-F15: Pass federal AGI to prevent double-deducting federal standard deduction
-      const federalAgiReconciled = taxableSalary + pensionIncome + otherIncome + taxableSs + additionalOrdinaryIncome + totalTaxableGains;
+      capGainsTax = walkStackedBrackets(
+        fullTaxableOrdinaryWithOrdDivs,
+        effectiveTaxableGains,
+        activeCapGains.brackets,
+        activeCapGains.mult,
+        ruleScale
+      );
+
+      const qualDivTax = walkStackedBrackets(
+        fullTaxableOrdinaryWithOrdDivs + effectiveTaxableGains,
+        totalTaxableQualDivs,
+        activeCapGains.brackets,
+        activeCapGains.mult,
+        ruleScale
+      );
+      totalDivTax = qualDivTax + ordDivTax;
+
+      const federalAgiReconciled =
+        taxableSalary +
+        pensionIncome +
+        otherIncome +
+        taxableSs +
+        effectiveAdditionalOrdinary +
+        effectiveTaxableGains +
+        totalTaxableDividends;
+      const totalTaxableIncome =
+        grossIncome + effectiveAdditionalOrdinary + effectiveTaxableGains + totalTaxableDividends;
       stateTax = computeStateTax(
-        fullTaxableOrdinary + totalTaxableGains,
+        fullTaxableOrdinaryWithOrdDivs + effectiveTaxableGains,
         totalTaxableIncome,
         plan.settings?.incomeTaxModifier || 0,
         stateTaxCfg,
         ruleScale,
-        federalAgiReconciled
+        federalAgiReconciled,
+        taxableSs
       );
-    }
 
-    // Precalculate taxable dividend income for Net Investment Income (IRC § 1411)
-    let totalTaxableDividends = 0;
-    for (const accId in accountsState) {
-      const a = accountsState[accId];
-      const isTaxableType = a.type === 'taxable' || a.type === 'crypto' || a.type === 'brokerage' || a.type === 'investment' || getAccountCategory(a.type) === 'taxable';
-      if (isTaxableType && a.balance > 0 && a.dividendYield) {
-        totalTaxableDividends += a.balance * (a.dividendYield / 100);
+      const netInvestmentIncome = effectiveTaxableGains + totalTaxableDividends;
+      magi = federalAgiReconciled;
+      niitTax = 0;
+      if (magi > niitThresh && netInvestmentIncome > 0) {
+        const excessMagi = magi - niitThresh;
+        niitTax = niitRate * Math.min(netInvestmentIncome, excessMagi);
       }
-    }
 
-    // Compute Net Investment Income Tax (NIIT) — WS-02-F10
-    const netInvestmentIncome = totalTaxableGains + totalTaxableDividends;
-    const magi = salaryIncome + pensionIncome + taxableSs + otherIncome + drawdownsByType.traditional + rothConversionAmount + netInvestmentIncome;
-    const niitRules = rules.niitRules || DEFAULT_2026_RULES.niitRules;
-    const niitRate = niitRules.rate ?? 0.038;
-    const niitThreshBase = effectiveIsMfj ? (niitRules.thresholdMfj ?? 250000) : (isMfs ? (niitRules.thresholdMfs ?? 125000) : (niitRules.thresholdSingle ?? 200000));
-    // Statutory thresholds under IRC § 1411 are NOT indexed for inflation
-    const niitThresh = niitThreshBase;
-    if (magi > niitThresh && netInvestmentIncome > 0) {
-      const excessMagi = magi - niitThresh;
-      niitTax = niitRate * Math.min(netInvestmentIncome, excessMagi);
-    }
+      amtTax = 0;
+      if (plan.settings?.enableAmt) {
+        const amtExemptBase = (effectiveIsMfj ? 139000 : isMfs ? 69500 : 85800) * ruleScale;
+        const amtPhaseoutStart = (isMfs ? 699500 : effectiveIsMfj ? 1399000 : 699500) * ruleScale;
+        const amtTaxBase = magi + hsaOrdinaryIncome + stateTax;
+        const amtExempt = Math.max(0, amtExemptBase - 0.25 * Math.max(0, amtTaxBase - amtPhaseoutStart));
+        // WS-02-F19: Regular Tax for AMT purposes does NOT include NIIT (IRC § 55)
+        const federalRegTax = ordinaryTax + totalDivTax + capGainsTax;
+        const minimumTax = Math.max(0, (amtTaxBase - amtExempt) * 0.26);
+        amtTax = Math.max(0, minimumTax - federalRegTax);
+      }
+    };
 
-    // ── T-5: Alternative Minimum Tax (opt-in via plan.settings.enableAmt) ──
-    // Simplified IRC §55: AMT tax base = MAGI (+ HSA ordinary income) with
-    // the state/local tax add-back (state income tax is nondeductible for AMT
-    // purposes). Exemption base (2025 statutory) is inflation-escalated the
-    // same way as the other statutory amounts, then phased out at 25% above
-    // the phaseout-start threshold. AMT is 26% of (base − exemption); only
-    // the excess over the regular federal income tax is charged.
-    let amtTax = 0;
-    if (plan.settings?.enableAmt) {
-      const amtExemptBase = ((effectiveIsMfj ? 139000 : isMfs ? 69500 : 85800) * ruleScale);
-      const amtPhaseoutStart = ((isMfs ? 699500 : effectiveIsMfj ? 1399000 : 699500) * ruleScale);
-      const amtTaxBase = magi + hsaOrdinaryIncome + stateTax;
-      const amtExempt = Math.max(0, amtExemptBase - 0.25 * Math.max(0, amtTaxBase - amtPhaseoutStart));
-      // WS-02-F19: Regular Tax for AMT purposes does NOT include NIIT (IRC § 55)
-      const federalRegTax = ordinaryTax + capGainsTax;
-      const minimumTax = Math.max(0, (amtTaxBase - amtExempt) * 0.26);
-      amtTax = Math.max(0, minimumTax - federalRegTax);
-    }
+    reconcileYearTaxes();
 
-    taxesPaid = ficaTax + ordinaryTax + capGainsTax + stateTax + niitTax + amtTax;
+    // Iterative tax gross-up solver: pay incremental taxes (and early penalties) from liquid/taxable accounts first,
+    // recomputing LTCG/SS/ordinary/NIIT brackets when paying from taxable gains or pre-tax retirement accounts,
+    // without distorting spending drawdownsByType or compounding recursive penalty-on-penalty.
+    let nonDivTaxesPaidSoFar = initialTaxesPaid;
+    const taxPayPriority: Record<string, number> = {
+      cash: 1,
+      taxable: 2,
+      taxDeferred: 3,
+      taxFree: 4,
+      hsa: 5,
+    };
 
-    // Deduct incremental taxes (plus any early withdrawal penalties) from liquid accounts first,
-    // falling back to retirement accounts if liquid cash/taxable accounts are exhausted.
-    // WS-02-F16: Adjust cost basis proportionally when paying incremental taxes from taxable accounts.
-    const taxDelta = Math.max(0, taxesPaid - initialTaxesPaid) + earlyPenaltyTax;
-    if (taxDelta > 0) {
-      let remTaxDelta = taxDelta;
-      const taxPayPriority: Record<string, number> = {
-        cash: 1,
-        taxable: 2,
-        taxDeferred: 3,
-        taxFree: 4,
-        hsa: 5,
-      };
+    for (let taxIter = 0; taxIter < 6; taxIter++) {
+      const requiredNonDivTotal =
+        ficaTax + ordinaryTax + capGainsTax + stateTax + niitTax + amtTax + earlyPenaltyTax;
+      const iterDelta = requiredNonDivTotal - nonDivTaxesPaidSoFar;
+      if (iterDelta <= 0.01) break;
+
+      let remTaxDelta = iterDelta;
+      const prevOrdInc = taxSettlementOrdIncome;
+      const prevGains = taxSettlementTaxableGains;
+
       const sortedTaxAccs = Object.values(accountsState)
         .filter((a) => a.balance > 0)
-        .sort((a, b) => (taxPayPriority[getAccountCategory(a.type)] ?? 99) - (taxPayPriority[getAccountCategory(b.type)] ?? 99));
+        .sort(
+          (a, b) =>
+            (taxPayPriority[getAccountCategory(a.type)] ?? 99) -
+            (taxPayPriority[getAccountCategory(b.type)] ?? 99)
+        );
       for (const acc of sortedTaxAccs) {
         if (remTaxDelta <= 0) break;
         const w = Math.min(acc.balance, remTaxDelta);
-        if (acc.costBasis && acc.costBasis > 0 && acc.balance > 0) {
+        if (w <= 0) continue;
+        const cat = getAccountCategory(acc.type);
+        if (cat === 'taxable' && acc.balance > 0) {
+          const basis = Math.max(0, acc.costBasis || 0);
+          const gainRatio = Math.max(0, (acc.balance - basis) / acc.balance);
+          taxSettlementTaxableGains += w * gainRatio;
+          acc.costBasis = Math.max(0, basis * (1 - w / acc.balance));
+        } else if (cat === 'taxDeferred') {
+          taxSettlementOrdIncome += w;
+        } else if (acc.costBasis && acc.costBasis > 0 && acc.balance > 0) {
           acc.costBasis = Math.max(0, acc.costBasis * (1 - w / acc.balance));
         }
         acc.balance = Math.max(0, acc.balance - w);
         remTaxDelta -= w;
+        nonDivTaxesPaidSoFar += w;
       }
       if (remTaxDelta > 0) {
         shortfall += remTaxDelta;
+        nonDivTaxesPaidSoFar += remTaxDelta;
+        break;
+      }
+      if (taxSettlementOrdIncome > prevOrdInc || taxSettlementTaxableGains > prevGains) {
+        reconcileYearTaxes();
+      } else {
+        break;
       }
     }
-    const totalTaxBase = grossIncome + additionalOrdinaryIncome + totalTaxableGains;
-    effectiveTaxRate = totalTaxBase > 0 ? ((taxesPaid + earlyPenaltyTax) / totalTaxBase) * 100 : 0;
+
+    taxesPaid = ficaTax + ordinaryTax + capGainsTax + stateTax + niitTax + amtTax;
+    const totalTaxBase =
+      grossIncome +
+      additionalOrdinaryIncome +
+      taxSettlementOrdIncome +
+      totalTaxableGains +
+      taxSettlementTaxableGains +
+      totalTaxableDividends;
+    effectiveTaxRate = totalTaxBase > 0 ? ((taxesPaid + totalDivTax + earlyPenaltyTax) / totalTaxBase) * 100 : 0;
 
     // 5d. Compute MAGI & Queue IRMAA Surcharges for Year Y+2 (inflation-indexed with ruleScale)
     // WS-02-F14: Check Medicare eligibility per spouse for IRMAA in payment year
@@ -1615,17 +1825,30 @@ export function runRetirementSimulation(
       const fplHousehold = fplBase * (effectiveIsMfj ? (acaRules.fplMfjMultiplier ?? 1.35) : 1.0) * ruleScale;  // T-2
       const fplPercent = (magi / fplHousehold) * 100;
 
-      let premiumCapPct = 0.085;
-      const subsTable = rules.acaSubsidyTable || [];
-      for (let i = subsTable.length - 1; i >= 0; i--) {
-        if (fplPercent <= subsTable[i].fplPercent) {
-          premiumCapPct = subsTable[i].premiumCapPercent;
+      const subsTable = [...(rules.acaSubsidyTable || [])].sort((a, b) => a.fplPercent - b.fplPercent);
+      if (fplPercent >= 100 && subsTable.length > 0) {
+        let premiumCapPct = subsTable[subsTable.length - 1].premiumCapPercent;
+        if (fplPercent <= subsTable[0].fplPercent) {
+          premiumCapPct = subsTable[0].premiumCapPercent;
+        } else if (fplPercent >= subsTable[subsTable.length - 1].fplPercent) {
+          premiumCapPct = subsTable[subsTable.length - 1].premiumCapPercent;
+        } else {
+          for (let i = 0; i < subsTable.length - 1; i++) {
+            const lo = subsTable[i];
+            const hi = subsTable[i + 1];
+            if (fplPercent >= lo.fplPercent && fplPercent <= hi.fplPercent) {
+              const span = hi.fplPercent - lo.fplPercent;
+              const t = span > 0 ? (fplPercent - lo.fplPercent) / span : 0;
+              premiumCapPct = lo.premiumCapPercent + t * (hi.premiumCapPercent - lo.premiumCapPercent);
+              break;
+            }
+          }
         }
-      }
 
-      const benchmarkCost = (effectiveIsMfj ? (acaRules.benchmarkCostMfj ?? 16800) : (acaRules.benchmarkCostSingle ?? 8400)) * ruleScale;  // T-2
-      const maxContrib = magi * premiumCapPct;
-      acaSubsidy = Math.max(0, benchmarkCost - maxContrib);
+        const benchmarkCost = (effectiveIsMfj ? (acaRules.benchmarkCostMfj ?? 16800) : (acaRules.benchmarkCostSingle ?? 8400)) * ruleScale;  // T-2
+        const maxContrib = magi * premiumCapPct;
+        acaSubsidy = Math.max(0, benchmarkCost - maxContrib);
+      }
     }
 
     // 5. Asset Growth & Dividend Yield Accrual
@@ -1635,77 +1858,31 @@ export function runRetirementSimulation(
     let hsaTotal = 0;
     let cashTotal = 0;
     let unreinvestedDividendsToCash = 0;
-    let totalDivTax = 0;
-    let cumulativeQualDivs = 0;
     const accountBalances: YearlyAccountBalance[] = [];
 
     for (const accId in accountsState) {
       const acc = accountsState[accId];
       if (acc.balance > 0) {
-        let growth: number;
-        let divYield: number;
-
-        if (yearGrowthFn) {
-          const res = yearGrowthFn(yearOffset, acc);
-          growth = res.growth;
-          divYield = res.dividend;
-        } else {
-          // WS-02-F18: expectedGrowthRate is capital growth, dividendYield is dividend return added on top
-          growth = acc.expectedGrowthRate / 100;
-          divYield = (acc.dividendYield || 0) / 100;
-        }
+        const growthEntry = yearGrowthCache[accId] ?? (yearGrowthFn
+          ? yearGrowthFn(yearOffset, acc)
+          : { growth: acc.expectedGrowthRate / 100, dividend: (acc.dividendYield || 0) / 100 });
+        const growth = growthEntry.growth;
+        const divYield = growthEntry.dividend;
 
         const isTaxableType = acc.type === 'taxable' || acc.type === 'crypto' || acc.type === 'brokerage' || acc.type === 'investment' || getAccountCategory(acc.type) === 'taxable';
 
         if (isTaxableType && divYield > 0) {
           const divAmount = acc.balance * divYield;
-          const qualRatio = acc.qualifiedDividendRatio ?? 1.0;
-          const qualDivs = divAmount * qualRatio;
-          const ordDivs = divAmount * (1 - qualRatio);
-
-          let qualDivTax = 0;
-          if (rules.capitalGainsBrackets && qualDivs > 0) {
-            const capBrackets = rules.capitalGainsBrackets;
-            // WS-02-F06: Stack qualified dividends on top of ordinary income + capital gains + prior qual dividends
-            const ordinaryBase = finalTaxableOrdinary + totalTaxableGains + cumulativeQualDivs;
-            for (let i = 0; i < capBrackets.length; i++) {
-              const b = capBrackets[i];
-              const thresh = b.threshold * bracketMult * ruleScale;
-              const nextB = capBrackets[i + 1];
-              const nextThresh = nextB ? nextB.threshold * bracketMult * ruleScale : Infinity;
-              const bracketStart = Math.max(thresh, ordinaryBase);
-              const bracketEnd = Math.min(nextThresh, ordinaryBase + qualDivs);
-              if (bracketEnd > bracketStart) {
-                qualDivTax += (bracketEnd - bracketStart) * b.rate;
-              }
-            }
-            cumulativeQualDivs += qualDivs;
-          } else {
-            qualDivTax = qualDivs * 0.15;
-          }
-
-          let ordDivTax = 0;
-          if (ordDivs > 0) {
-            const topMarginalRate = (() => {
-              const ordBase = finalTaxableOrdinary;
-              for (let i = rules.ordinaryTaxBrackets.length - 1; i >= 0; i--) {
-                const b = rules.ordinaryTaxBrackets[i];
-                if (ordBase >= b.threshold * bracketMult * ruleScale) return b.rate;
-              }
-              return 0.10;
-            })();
-            ordDivTax = ordDivs * topMarginalRate;
-          }
-
-          const divTax = qualDivTax + ordDivTax;
-          totalDivTax += divTax;
+          // Attribute canonical reconciled dividend tax proportionally across dividend-paying taxable accounts
+          const divShare = totalTaxableDividends > 0 ? divAmount / totalTaxableDividends : 0;
+          const accDivTax = totalDivTax * divShare;
 
           if (acc.reinvestDividends) {
-            acc.balance = Math.max(0, acc.balance * (1 + growth) + Math.max(0, divAmount - divTax));
-            acc.costBasis = (acc.costBasis || 0) + Math.max(0, divAmount - divTax);
+            acc.balance = Math.max(0, acc.balance * (1 + growth) + Math.max(0, divAmount - accDivTax));
+            acc.costBasis = (acc.costBasis || 0) + Math.max(0, divAmount - accDivTax);
           } else {
             acc.balance = Math.max(0, acc.balance * (1 + growth));
-            const netDiv = Math.max(0, divAmount - divTax);
+            const netDiv = Math.max(0, divAmount - accDivTax);
             unreinvestedDividendsToCash += netDiv;
           }
         } else {
@@ -1780,19 +1957,19 @@ export function runRetirementSimulation(
       }
     }
 
-    if (netWorth <= 0 && depletionAge === undefined) {
+    if ((netWorth <= 0 || shortfall > 1) && depletionAge === undefined) {
       depletionAge = primaryAge;
     }
 
     // 0% Long-Term Capital Gains tax headroom and NIIT headroom
-    const ltcg15Bracket = rules.capitalGainsBrackets?.find((b: any) => b.rate === 0.15)
-      || rules.capitalGainsBrackets?.[1]
-      || { threshold: 50600 };
-    const ltcg0PctCeiling = ltcg15Bracket.threshold * bracketMult * ruleScale;  // T-2
+    const ltcg15Bracket = activeCapGains.brackets.find((b: any) => b.rate === 0.15)
+      || activeCapGains.brackets[1]
+      || { threshold: 49450 };
+    const ltcg0PctCeiling = ltcg15Bracket.threshold * activeCapGains.mult * ruleScale;  // T-2
     const capitalGains0PctRoom = Math.max(0, ltcg0PctCeiling - finalTaxableOrdinary);
     const niitHeadroom = Math.max(0, niitThresh - magi);
 
-      taxesPaid = ficaTax + ordinaryTax + capGainsTax + stateTax + niitTax + totalDivTax + amtTax;
+    taxesPaid = ficaTax + ordinaryTax + capGainsTax + stateTax + niitTax + totalDivTax + amtTax;
     effectiveTaxRate = totalTaxBase > 0 ? ((taxesPaid + earlyPenaltyTax) / totalTaxBase) * 100 : 0;
 
     yearlyResults.push({
@@ -1865,7 +2042,20 @@ export function runRetirementSimulation(
 
   const deferredDrag = (finalResult?.portfolioBreakdown.taxDeferred ?? 0) * heirTaxRate;
   const adminDrag = (finalResult?.totalAssets ?? 0) * adminCostRate;
-  const netLegacy = Math.max(0, endingNetWorth - deferredDrag - adminDrag);
+  const unrealizedTaxableGainDrag =
+    plan.settings?.stepUpBasis === false
+      ? (finalResult?.accountBalances || [])
+          .filter((b) => b.category === 'taxable')
+          .reduce((s, b) => s + Math.max(0, b.balance - (b.costBasis || 0)) * 0.15, 0)
+      : 0;
+  const finalInfRate = (plan.settings?.fixedInflationRate ?? 3.0) / 100;
+  const finalScale = yearlyResults.length > 0 ? Math.pow(1 + finalInfRate, yearlyResults.length - 1) : 1;
+  const estateExemption =
+    (baseRules.giftEstateExemptions?.lifetimeEstateLimit ?? DEFAULT_2026_RULES.giftEstateExemptions.lifetimeEstateLimit) *
+    finalScale *
+    (isMfj ? 2 : 1);
+  const estateTaxDrag = Math.max(0, endingNetWorth - estateExemption) * 0.40;
+  const netLegacy = Math.max(0, endingNetWorth - deferredDrag - adminDrag - unrealizedTaxableGainDrag - estateTaxDrag);
 
   return {
     planId: plan.id,

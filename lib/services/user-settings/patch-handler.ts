@@ -636,126 +636,147 @@ export async function handleUserSettingsPatch(userId: string, body: any): Promis
     .where(eq(userSettings.userId, userId))
     .returning();
 
-  if (showSyntheticData !== undefined || useMarketDataForSnapshots !== undefined) {
+  const prevCurrency = settings[0].currency;
+  const currencyChanged = currency !== undefined && currency.toUpperCase() !== (prevCurrency || 'USD').toUpperCase();
+  const prevImported = settings[0].showImportedData as Record<string, boolean> | null;
+  const nextImported = showImportedData !== undefined ? (showImportedData as Record<string, boolean>) : prevImported;
+  const importedChanged = showImportedData !== undefined && (
+    ((prevImported?.global !== false) && (prevImported?.netWorth !== false)) !== ((nextImported?.global !== false) && (nextImported?.netWorth !== false)) ||
+    ((prevImported?.global !== false) && (prevImported?.investments !== false)) !== ((nextImported?.global !== false) && (nextImported?.investments !== false))
+  );
+
+  if (showSyntheticData !== undefined || useMarketDataForSnapshots !== undefined || currencyChanged || importedChanged) {
     const prevSynthetic = settings[0].showSyntheticData as Record<string, boolean> | null;
     const nextSynthetic = showSyntheticData !== undefined ? (showSyntheticData as Record<string, boolean>) : (prevSynthetic || (DEFAULTS.showSyntheticData as Record<string, boolean>));
 
     const prevUseMarketData = settings[0].useMarketDataForSnapshots;
     const nextUseMarketData = useMarketDataForSnapshots !== undefined ? useMarketDataForSnapshots : prevUseMarketData;
 
-    const netWorthChanged = showSyntheticData !== undefined && (prevSynthetic?.netWorth !== false) !== (nextSynthetic.netWorth !== false);
-    const investmentsChanged = (showSyntheticData !== undefined && (prevSynthetic?.investments !== false) !== (nextSynthetic.investments !== false)) || (prevUseMarketData !== nextUseMarketData);
-    const realEstateChanged = showSyntheticData !== undefined && (prevSynthetic?.realEstate !== false) !== (nextSynthetic.realEstate !== false);
+    const prevEffNetWorth = (prevSynthetic?.global !== false) && (prevSynthetic?.netWorth !== false);
+    const nextEffNetWorth = (nextSynthetic?.global !== false) && (nextSynthetic?.netWorth !== false);
+    const prevEffInvestments = (prevSynthetic?.global !== false) && (prevSynthetic?.investments !== false);
+    const nextEffInvestments = (nextSynthetic?.global !== false) && (nextSynthetic?.investments !== false);
+    const prevEffRealEstate = (prevSynthetic?.global !== false) && (prevSynthetic?.realEstate !== false);
+    const nextEffRealEstate = (nextSynthetic?.global !== false) && (nextSynthetic?.realEstate !== false);
 
-    if (netWorthChanged || investmentsChanged || realEstateChanged) {
+    const netWorthChanged = showSyntheticData !== undefined && prevEffNetWorth !== nextEffNetWorth;
+    const investmentsChanged = (showSyntheticData !== undefined && prevEffInvestments !== nextEffInvestments) || (prevUseMarketData !== nextUseMarketData);
+    const realEstateChanged = showSyntheticData !== undefined && prevEffRealEstate !== nextEffRealEstate;
+
+    if (netWorthChanged || investmentsChanged || realEstateChanged || currencyChanged || importedChanged) {
       const today = new Date().toISOString().split('T')[0];
 
       (async () => {
-        const userAccounts = await db
-          .select()
-          .from(accounts)
-          .where(eq(accounts.userId, userId));
-        const decrypted = await decryptRows('accounts', userAccounts, dek);
-
-        const MODEL_SNAPSHOT_TYPES = [
-          'realestate', 'primaryhome', 'secondaryhome', 'rentalproperty', 'commercial', 'land', 'otherrealestate',
-          'single-family', 'condo', 'townhouse', 'multi-family', 'other',
-          'vehicle', 'metals', 'mortgage'
-        ];
-
-        const { isInvestmentAccount } = await import('@/lib/utils/account-scope');
+        const { isInvestmentAccount, MODEL_SNAPSHOT_TYPES } = await import('@/lib/utils/account-scope');
         const { generateHistoricalAccountSnapshots, recalculateNetWorthSnapshots, getAccountEarliestCalculationDate } = await import('@/lib/services/account-history');
         const { generateAssetHistorySnapshots } = await import('@/lib/services/asset-estimator');
         const { readApiConfig } = await import('@/lib/services/manual-accounts');
+        const { invalidateUserServerCache } = await import('@/lib/server-cache');
 
-        // 1. Process Net Worth (Standard) accounts
-        if (netWorthChanged) {
-          const standardAccounts = decrypted.filter(acc =>
-            !isInvestmentAccount(acc.type) && !MODEL_SNAPSHOT_TYPES.includes(acc.type)
-          );
-          const standardIds = standardAccounts.map(a => a.id);
+        if (netWorthChanged || investmentsChanged || realEstateChanged) {
+          const userAccounts = await db
+            .select()
+            .from(accounts)
+            .where(eq(accounts.userId, userId));
+          const decrypted = await decryptRows('accounts', userAccounts, dek);
 
-          if (nextSynthetic.netWorth === false) {
-            if (standardIds.length > 0) {
-              await db.delete(accountSnapshots).where(
-                and(
-                  eq(accountSnapshots.userId, userId),
-                  eq(accountSnapshots.isSynthetic, true),
-                  inArray(accountSnapshots.accountId, standardIds)
-                )
-              );
+          // 1. Process Net Worth (Standard) accounts
+          if (netWorthChanged) {
+            const standardAccounts = decrypted.filter(acc =>
+              !isInvestmentAccount(acc.type) && !(MODEL_SNAPSHOT_TYPES as readonly string[]).includes(acc.type)
+            );
+            const standardIds = standardAccounts.map(a => a.id);
+
+            if (!nextEffNetWorth) {
+              if (standardIds.length > 0) {
+                await db.delete(accountSnapshots).where(
+                  and(
+                    eq(accountSnapshots.userId, userId),
+                    eq(accountSnapshots.isSynthetic, true),
+                    inArray(accountSnapshots.accountId, standardIds)
+                  )
+                );
+              }
+            } else {
+              for (const acc of standardAccounts) {
+                try {
+                  const fromDate = await getAccountEarliestCalculationDate(acc.id, userId, acc.metadata, dek);
+                  await generateHistoricalAccountSnapshots(acc.id, userId, fromDate, today, dek);
+                } catch (err) {
+                  console.error(`Failed to recalculate synthetic netWorth snapshots for ${acc.id}:`, err);
+                }
+              }
             }
-          } else {
-            for (const acc of standardAccounts) {
-              try {
-                const fromDate = await getAccountEarliestCalculationDate(acc.id, userId, acc.metadata, dek);
-                await generateHistoricalAccountSnapshots(acc.id, userId, fromDate, today, dek);
-              } catch (err) {
-                console.error(`Failed to recalculate synthetic netWorth snapshots for ${acc.id}:`, err);
+          }
+
+          // 2. Process Investments accounts
+          if (investmentsChanged) {
+            const investmentAccounts = decrypted.filter(acc => isInvestmentAccount(acc.type));
+            const investmentIds = investmentAccounts.map(a => a.id);
+
+            if (!nextEffInvestments) {
+              if (investmentIds.length > 0) {
+                await db.delete(accountSnapshots).where(
+                  and(
+                    eq(accountSnapshots.userId, userId),
+                    eq(accountSnapshots.isSynthetic, true),
+                    inArray(accountSnapshots.accountId, investmentIds)
+                  )
+                );
+              }
+            } else {
+              for (const acc of investmentAccounts) {
+                try {
+                  if (acc.type === 'stock_option') {
+                    const { syncEquityAccountAndSnapshots } = await import('@/lib/services/equity-grants');
+                    if (dek) {
+                      await syncEquityAccountAndSnapshots(acc.id, userId, dek);
+                    }
+                  } else {
+                    const fromDate = await getAccountEarliestCalculationDate(acc.id, userId, acc.metadata, dek);
+                    await generateHistoricalAccountSnapshots(acc.id, userId, fromDate, today, dek);
+                  }
+                } catch (err) {
+                  console.error(`Failed to recalculate synthetic investments snapshots for ${acc.id}:`, err);
+                }
+              }
+            }
+          }
+
+          // 3. Process Real Estate (Model) accounts
+          if (realEstateChanged) {
+            const modelAccounts = decrypted.filter(acc => (MODEL_SNAPSHOT_TYPES as readonly string[]).includes(acc.type));
+            const modelIds = modelAccounts.map(a => a.id);
+
+            if (!nextEffRealEstate) {
+              if (modelIds.length > 0) {
+                await db.delete(accountSnapshots).where(
+                  and(
+                    eq(accountSnapshots.userId, userId),
+                    eq(accountSnapshots.isSynthetic, true),
+                    inArray(accountSnapshots.accountId, modelIds)
+                  )
+                );
+              }
+            } else {
+              const apiConfig = await readApiConfig(userId).catch(() => undefined);
+              for (const acc of modelAccounts) {
+                try {
+                  const meta = typeof acc.metadata === 'string'
+                    ? JSON.parse(acc.metadata)
+                    : (typeof acc.metadata === 'object' && acc.metadata !== null ? acc.metadata : {});
+                  await generateAssetHistorySnapshots(acc.id, userId, acc.type, meta, apiConfig, dek);
+                } catch (err) {
+                  console.error(`Failed to recalculate synthetic realEstate snapshots for ${acc.id}:`, err);
+                }
               }
             }
           }
         }
 
-        // 2. Process Investments accounts
-        if (investmentsChanged) {
-          const investmentAccounts = decrypted.filter(acc => isInvestmentAccount(acc.type));
-          const investmentIds = investmentAccounts.map(a => a.id);
-
-          if (nextSynthetic.investments === false) {
-            if (investmentIds.length > 0) {
-              await db.delete(accountSnapshots).where(
-                and(
-                  eq(accountSnapshots.userId, userId),
-                  eq(accountSnapshots.isSynthetic, true),
-                  inArray(accountSnapshots.accountId, investmentIds)
-                )
-              );
-            }
-          } else {
-            for (const acc of investmentAccounts) {
-              try {
-                const fromDate = await getAccountEarliestCalculationDate(acc.id, userId, acc.metadata, dek);
-                await generateHistoricalAccountSnapshots(acc.id, userId, fromDate, today, dek);
-              } catch (err) {
-                console.error(`Failed to recalculate synthetic investments snapshots for ${acc.id}:`, err);
-              }
-            }
-          }
-        }
-
-        // 3. Process Real Estate (Model) accounts
-        if (realEstateChanged) {
-          const modelAccounts = decrypted.filter(acc => MODEL_SNAPSHOT_TYPES.includes(acc.type));
-          const modelIds = modelAccounts.map(a => a.id);
-
-          if (nextSynthetic.realEstate === false) {
-            if (modelIds.length > 0) {
-              await db.delete(accountSnapshots).where(
-                and(
-                  eq(accountSnapshots.userId, userId),
-                  eq(accountSnapshots.isSynthetic, true),
-                  inArray(accountSnapshots.accountId, modelIds)
-                )
-              );
-            }
-          } else {
-            const apiConfig = await readApiConfig(userId).catch(() => undefined);
-            for (const acc of modelAccounts) {
-              try {
-                const meta = typeof acc.metadata === 'string'
-                  ? JSON.parse(acc.metadata)
-                  : (typeof acc.metadata === 'object' && acc.metadata !== null ? acc.metadata : {});
-                await generateAssetHistorySnapshots(acc.id, userId, acc.type, meta, apiConfig, dek);
-              } catch (err) {
-                console.error(`Failed to recalculate synthetic realEstate snapshots for ${acc.id}:`, err);
-              }
-            }
-          }
-        }
-
-        // 4. Rebuild Net Worth Snapshots
+        // 4. Rebuild Net Worth Snapshots & invalidate server cache
         await recalculateNetWorthSnapshots(userId, dek);
+        invalidateUserServerCache(userId);
 
       })().catch(e => {
         console.error('Failed to update synthetic snapshots in background settings change:', e);

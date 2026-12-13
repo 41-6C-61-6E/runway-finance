@@ -2,10 +2,12 @@ import { NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { logger } from '@/lib/logger';
-import { budgets, categorySpendingSummary, categoryIncomeSummary, categories } from '@/lib/db/schema';
+import { budgets, categorySpendingSummary, categoryIncomeSummary, categories, userSettings } from '@/lib/db/schema';
 import { eq, and, inArray } from 'drizzle-orm';
 import { getSessionDEK } from '@/lib/crypto-context';
 import { decryptField } from '@/lib/crypto';
+import { formatInTimezone } from '@/lib/utils/timeframe';
+import { isExcludedFromReports } from '@/lib/finance/cash-flow-classify';
 
 function parsePeriodRange(keyOrDate: string | null | undefined): { start: string; end: string } {
   if (!keyOrDate) {
@@ -42,37 +44,53 @@ export async function GET(request: Request) {
   const dek = await getSessionDEK();
   const userId = session.user.id;
   const { searchParams } = new URL(request.url);
+  const db = getDb();
+  const [settingRow] = await db
+    .select({ timezone: userSettings.timezone })
+    .from(userSettings)
+    .where(eq(userSettings.userId, userId))
+    .limit(1);
+  const userTz = settingRow?.timezone || 'America/New_York';
   const now = new Date();
-  const month = searchParams.get('month') || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const month = searchParams.get('month') || formatInTimezone(now, userTz).slice(0, 7);
   const targetRange = parsePeriodRange(month);
 
-  const db = getDb();
-
   try {
-    const allUserBudgets = await db
-      .select({
-        budgetId: budgets.id,
-        categoryId: budgets.categoryId,
-        amount: budgets.amount,
-        periodType: budgets.periodType,
-        isRecurring: budgets.isRecurring,
-        yearMonth: budgets.yearMonth,
-        effectiveFrom: budgets.effectiveFrom,
-        effectiveTo: budgets.effectiveTo,
-        categoryName: categories.name,
-        categoryColor: categories.color,
-        isIncome: categories.isIncome,
-      })
-      .from(budgets)
-      .leftJoin(categories, eq(budgets.categoryId, categories.id))
-      .where(
-        and(
-          eq(budgets.userId, userId),
-          eq(categories.excludeFromReports, false)
-        )
-      );
+    const [allUserBudgets, allUserCategories] = await Promise.all([
+      db
+        .select({
+          budgetId: budgets.id,
+          categoryId: budgets.categoryId,
+          amount: budgets.amount,
+          periodType: budgets.periodType,
+          isRecurring: budgets.isRecurring,
+          yearMonth: budgets.yearMonth,
+          effectiveFrom: budgets.effectiveFrom,
+          effectiveTo: budgets.effectiveTo,
+          categoryName: categories.name,
+          categoryColor: categories.color,
+          isIncome: categories.isIncome,
+          categoryType: categories.categoryType,
+        })
+        .from(budgets)
+        .leftJoin(categories, eq(budgets.categoryId, categories.id))
+        .where(eq(budgets.userId, userId)),
+      db
+        .select({
+          id: categories.id,
+          parentId: categories.parentId,
+          excludeFromReports: categories.excludeFromReports,
+          categoryType: categories.categoryType,
+        })
+        .from(categories)
+        .where(eq(categories.userId, userId)),
+    ]);
+
+    const catMap = new Map(allUserCategories.map((c) => [c.id, c]));
 
     const budgetRows = allUserBudgets.filter((b) => {
+      if (b.categoryType === 'transfer') return false;
+      if (isExcludedFromReports(catMap.get(b.categoryId), catMap)) return false;
       if (!b.isRecurring) {
         const oneOff = b.yearMonth || b.effectiveFrom;
         if (!oneOff) return false;
@@ -110,7 +128,10 @@ export async function GET(request: Request) {
       for (const row of rows) {
         try {
           const decrypted = await decryptField(row.amount, dek);
-          map.set(row.categoryId, parseFloat(decrypted));
+          const val = parseFloat(decrypted);
+          if (Number.isFinite(val)) {
+            map.set(row.categoryId, (map.get(row.categoryId) || 0) + val);
+          }
         } catch { /* skip unparseable */ }
       }
       return map;
@@ -134,10 +155,13 @@ export async function GET(request: Request) {
         : expenseActualMap.get(row.categoryId) || 0;
       const remaining = isIncome ? actual - budgeted : budgeted - actual;
       const percentUsed = budgeted > 0 ? (actual / budgeted) * 100 : 0;
+      const decryptedName = row.categoryName
+        ? await decryptField(row.categoryName, dek)
+        : 'Uncategorized';
 
       return {
         categoryId: row.categoryId,
-        categoryName: row.categoryName || 'Uncategorized',
+        categoryName: decryptedName || 'Uncategorized',
         categoryColor: row.categoryColor || '#6366f1',
         budgeted,
         actual,

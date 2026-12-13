@@ -391,7 +391,10 @@ export function PropertyCard({
                           aria-label="About estimated net proceeds"
                         />
                       </div>
-                      <div className="text-xl sm:text-2xl font-extrabold font-mono text-chart-1 blur-number">
+                      <div className={cn(
+                        'text-xl sm:text-2xl font-extrabold font-mono blur-number',
+                        property.saleProceeds >= 0 ? 'text-chart-1' : 'text-destructive'
+                      )}>
                         {formatCurrency(property.saleProceeds)}
                       </div>
                       <div className="text-[11px] text-muted-foreground mt-0.5">
@@ -758,6 +761,7 @@ export function PropertyCard({
                       mortgage={selectedMortgage}
                       propertyName={property.name}
                       propertyPurchaseDate={purchaseDate}
+                      propertyPurchasePrice={purchasePrice}
                       allLinkedMortgages={property.linkedMortgages}
                       mortgageSnapshots={property.mortgageSnapshots ?? []}
                       propertySnapshots={property.snapshots ?? []}

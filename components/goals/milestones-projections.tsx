@@ -396,8 +396,20 @@ function GoalTimelineGantt({
     }
 
     const flatGoals = rawGroups.flatMap((grp) => grp.goals);
-    const totalTarget = flatGoals.reduce((s, g) => s + g.targetAmount, 0);
-    const totalCurrent = flatGoals.reduce((s, g) => s + g.allocatedAmount, 0);
+    const totalTarget = flatGoals.reduce((s, g) => {
+      if (g.type === 'payoff') {
+        const payoffTarget = g.initialAmount > g.targetAmount ? g.initialAmount - g.targetAmount : g.initialAmount;
+        return s + Math.max(0, payoffTarget);
+      }
+      return s + g.targetAmount;
+    }, 0);
+    const totalCurrent = flatGoals.reduce((s, g) => {
+      if (g.type === 'payoff') {
+        const payoffTarget = g.initialAmount > g.targetAmount ? g.initialAmount - g.targetAmount : g.initialAmount;
+        return s + Math.max(0, Math.min(payoffTarget, g.initialAmount - g.allocatedAmount));
+      }
+      return s + Math.min(g.targetAmount, g.allocatedAmount);
+    }, 0);
     const pct = totalTarget > 0 ? Math.min(100, (totalCurrent / totalTarget) * 100) : 0;
     const fundedNowCount = flatGoals.filter((g) => g.isFunded).length;
     const willFundCount = flatGoals.filter((g) => g.willFund).length;
@@ -1766,7 +1778,6 @@ export function MilestonesProjections() {
 
   const { data, isLoading, isFetching, error } = useGoalProjectionsQuery({
     accountInflows: savedInflows,
-    projectionMonths: 120,
     enabled: savedInflows !== undefined,
   });
 

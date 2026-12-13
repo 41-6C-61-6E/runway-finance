@@ -97,8 +97,8 @@ export function CashFlowBreakdownModal({ selectedPoint, timeframe, onClose }: Ca
                                   )}
                                 </span>
                               </div>
-                              <span className="font-mono font-medium text-primary">
-                                +{formatCurrency(Math.abs(tx.amount))}
+                              <span className={`font-mono font-medium ${tx.amount >= 0 ? 'text-primary' : 'text-destructive'}`}>
+                                {tx.amount >= 0 ? '+' : ''}{formatCurrency(tx.amount)}
                               </span>
                             </Link>
                           ))
@@ -150,8 +150,8 @@ export function CashFlowBreakdownModal({ selectedPoint, timeframe, onClose }: Ca
                                   )}
                                 </span>
                               </div>
-                              <span className="font-mono font-medium text-destructive">
-                                -{formatCurrency(Math.abs(tx.amount))}
+                              <span className={`font-mono font-medium ${tx.amount >= 0 ? 'text-primary' : 'text-destructive'}`}>
+                                {tx.amount >= 0 ? '+' : ''}{formatCurrency(tx.amount)}
                               </span>
                             </Link>
                           ))

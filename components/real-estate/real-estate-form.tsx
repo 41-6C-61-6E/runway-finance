@@ -10,6 +10,7 @@ export interface RealEstateFormMeta {
   /** Legacy: previously used for address-based lookup; kept for display only. */
   address?: string;
   valuationMethod?: string;
+  redfinEstimateTier?: 'conservative' | 'normal' | 'optimistic';
   bedrooms?: string | number;
   bathrooms?: string | number;
   squareFootage?: string | number;
@@ -104,6 +105,21 @@ export function RealEstateFormFields({
           <option value="hpi">FHFA Housing Price Index (HPI) Growth</option>
         </Select>
       </div>
+
+      {(meta.valuationMethod === 'redfin' || propertyIdValue) && (
+        <div>
+          <label className="block text-sm font-medium text-foreground mb-1">Redfin Estimate Tier</label>
+          <Select
+            className="rounded-md"
+            value={meta.redfinEstimateTier || 'normal'}
+            onChange={(e) => onChange({ ...meta, redfinEstimateTier: e.target.value as 'conservative' | 'normal' | 'optimistic' })}
+          >
+            <option value="conservative">Conservative</option>
+            <option value="normal">Normal (Midpoint)</option>
+            <option value="optimistic">Optimistic</option>
+          </Select>
+        </div>
+      )}
 
       {/* Beds, Baths, Sq Ft */}
       <div className="grid grid-cols-3 gap-3">

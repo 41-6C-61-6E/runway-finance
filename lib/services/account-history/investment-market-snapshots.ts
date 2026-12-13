@@ -1,8 +1,9 @@
 import { getDb, getPool } from "@/lib/db";
-import { accounts, accountSnapshots, holdingSnapshots } from "@/lib/db/schema";
-import { eq, and, asc, desc } from "drizzle-orm";
+import { accounts, accountSnapshots, holdings, holdingSnapshots } from "@/lib/db/schema";
+import { eq, and, asc, gte } from "drizzle-orm";
 import { decryptRows, decryptField, encryptField } from "@/lib/crypto";
 import { isConstantPriceTicker, resolvePriceSourceTicker } from "@/lib/utils/ticker-mappings";
+import { convertCurrency } from "@/lib/constants/currency-rates";
 import { roundToCents, formatToCents } from "@/lib/utils/format";
 import { getAccountCurrentBalance } from "../asset-estimator";
 import { logger } from "@/lib/logger";
@@ -24,7 +25,31 @@ export async function generateInvestmentMarketSnapshots(
 ): Promise<number | null> {
   const db = getDb();
   
-  // 1. Get all holding snapshots for this account
+  // 1. Fetch account currency and all holding snapshots + current holdings overrides for this account
+  const [accountMetaRow] = await db
+    .select({ externalId: accounts.externalId, currency: accounts.currency })
+    .from(accounts)
+    .where(and(eq(accounts.id, accountId), eq(accounts.userId, userId)))
+    .limit(1);
+  const accountCurrency = accountMetaRow?.currency || 'USD';
+
+  const dbHoldings = await db
+    .select()
+    .from(holdings)
+    .where(and(eq(holdings.accountId, accountId), eq(holdings.userId, userId)));
+  const decryptedHoldings = await decryptRows('holdings', dbHoldings, dek);
+
+  const overrideByTicker = new Map<string, { tickerOverride?: string | null; publicEquivalent?: string | null }>();
+  const overrideBySecId = new Map<string, { tickerOverride?: string | null; publicEquivalent?: string | null }>();
+  for (const h of decryptedHoldings) {
+    if (h.securityId) {
+      overrideBySecId.set(String(h.securityId), { tickerOverride: h.tickerOverride, publicEquivalent: h.publicEquivalent });
+    }
+    if (h.ticker) {
+      overrideByTicker.set(String(h.ticker).trim().toUpperCase(), { tickerOverride: h.tickerOverride, publicEquivalent: h.publicEquivalent });
+    }
+  }
+
   const dbSnapshots = await db
     .select()
     .from(holdingSnapshots)
@@ -57,17 +82,31 @@ export async function generateInvestmentMarketSnapshots(
   // Get all unique dates in sorted order
   const sortedSnapshotDates = Array.from(snapsByDate.keys()).sort((a, b) => a.localeCompare(b));
 
-  // Determine unique valid tickers
-  const uniqueTickers = new Set<string>();
+  // Resolve effective ticker & price source per raw ticker
+  const effectiveInfoByRawTicker = new Map<string, { effectiveTicker: string; priceSource: string; isProxy: boolean; anchorDate: string; anchorPrice: number }>();
   const isValidTicker = (t: string) => {
     const clean = t.trim().toUpperCase();
-    return clean.length > 0 && clean.length <= 10 && /^[A-Z0-9=\-\.]+$/.test(clean);
+    return clean.length > 0 && clean.length <= 12 && /^[A-Z0-9=\-\.]+$/.test(clean);
   };
 
   for (const s of decryptedSnaps) {
-    if (s.ticker && isValidTicker(s.ticker)) {
-      uniqueTickers.add(s.ticker.toUpperCase().trim());
-    }
+    const rawTicker = (s.ticker || '').trim().toUpperCase();
+    if (!rawTicker || !isValidTicker(rawTicker)) continue;
+    const ov = (s.securityId ? overrideBySecId.get(String(s.securityId)) : undefined) || overrideByTicker.get(rawTicker);
+    const effectiveTicker = (ov?.tickerOverride || rawTicker).trim().toUpperCase();
+    const priceSource = isConstantPriceTicker(effectiveTicker)
+      ? effectiveTicker
+      : resolvePriceSourceTicker(effectiveTicker, ov?.publicEquivalent);
+    const snapPrice = parseFloat(s.price) || 0;
+    const snapDateStr = toDateString(s.snapshotDate);
+    // Keep latest snapshot as anchor price in case of proxy scaling
+    effectiveInfoByRawTicker.set(rawTicker, {
+      effectiveTicker,
+      priceSource,
+      isProxy: priceSource !== '' && priceSource !== effectiveTicker,
+      anchorDate: snapDateStr,
+      anchorPrice: snapPrice,
+    });
   }
 
   // Determine overall range of days to evaluate
@@ -82,55 +121,91 @@ export async function generateInvestmentMarketSnapshots(
     curr.setUTCDate(curr.getUTCDate() + 1);
   }
 
-  // 3. Fetch historical prices from Yahoo Finance for each unique ticker
+  // 3. Fetch historical prices from Yahoo Finance for each unique ticker (from calculationStartDate - 10d)
   const tickerPrices = new Map<string, Map<string, number>>();
   
   // Pre-populate constant-price tickers with 1.00
-  for (const ticker of uniqueTickers) {
-    if (isConstantPriceTicker(ticker)) {
+  for (const [rawTicker, info] of effectiveInfoByRawTicker) {
+    if (isConstantPriceTicker(info.effectiveTicker)) {
       const priceMap = new Map<string, number>();
       for (const d of dailyDates) {
         priceMap.set(d, 1.00);
       }
-      tickerPrices.set(ticker, priceMap);
+      tickerPrices.set(rawTicker, priceMap);
     }
   }
 
-  const fetchableTickers = Array.from(uniqueTickers).filter(t => !isConstantPriceTicker(t));
+  const fetchableEntries = Array.from(effectiveInfoByRawTicker.entries()).filter(
+    ([, info]) => !isConstantPriceTicker(info.effectiveTicker) && info.priceSource !== ''
+  );
 
-  if (fetchableTickers.length > 0) {
-    const startTs = Math.floor(new Date(fromDate + 'T00:00:00Z').getTime() / 1000);
+  if (fetchableEntries.length > 0) {
+    const fetchStart = new Date(calculationStartDate + 'T00:00:00Z');
+    fetchStart.setUTCDate(fetchStart.getUTCDate() - 10);
+    const startTs = Math.floor(fetchStart.getTime() / 1000);
     const endTs = Math.floor(new Date(toDate + 'T00:00:00Z').getTime() / 1000) + 86400; // include end date
 
     await Promise.all(
-      fetchableTickers.map(async (ticker) => {
+      fetchableEntries.map(async ([rawTicker, info]) => {
         try {
-          const mappedTicker = resolvePriceSourceTicker(ticker);
-          const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(mappedTicker)}?period1=${startTs}&period2=${endTs}&interval=1d`;
+          const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(info.priceSource)}?period1=${startTs}&period2=${endTs}&interval=1d`;
           const res = await fetch(url, {
             headers: { 'User-Agent': 'Mozilla/5.0' },
             signal: AbortSignal.timeout(8000),
           });
           if (!res.ok) {
-            logger.warn(`${LOG_TAG} Yahoo Finance fetch failed for ticker ${ticker} (mapped to ${mappedTicker}): ${res.status}`);
+            logger.warn(`${LOG_TAG} Yahoo Finance fetch failed for ticker ${rawTicker} (mapped to ${info.priceSource}): ${res.status}`);
             return;
           }
           const data = await res.json() as any;
-          const timestamps = data?.chart?.result?.[0]?.timestamp;
-          const closes = data?.chart?.result?.[0]?.indicators?.quote?.[0]?.close;
+          const resultObj = data?.chart?.result?.[0];
+          const rawCurrency: string = resultObj?.meta?.currency || 'USD';
+          const isPence = rawCurrency === 'GBp';
+          const normalizedCurrency = isPence ? 'GBP' : rawCurrency;
+          const timestamps = resultObj?.timestamp;
+          const closes = resultObj?.indicators?.quote?.[0]?.close;
           if (timestamps && closes) {
-            const priceMap = new Map<string, number>();
+            const rawPriceMap = new Map<string, number>();
             for (let i = 0; i < timestamps.length; i++) {
               const dateStr = new Date(timestamps[i] * 1000).toISOString().split('T')[0];
-              const price = parseFloat(closes[i]);
+              let price = parseFloat(closes[i]);
               if (!isNaN(price)) {
-                priceMap.set(dateStr, price);
+                if (isPence) price = price / 100;
+                price = convertCurrency(price, normalizedCurrency, accountCurrency);
+                rawPriceMap.set(dateStr, price);
               }
             }
-            tickerPrices.set(ticker, priceMap); // Store under the original ticker
+            // Scale proxy prices by anchorHoldingPrice / anchorProxyPrice so fund unit valuation stays exact
+            let scaleFactor = 1;
+            if (info.isProxy && info.anchorPrice > 0) {
+              let anchorProxyPrice = rawPriceMap.get(info.anchorDate);
+              if (anchorProxyPrice === undefined) {
+                const probe = new Date(info.anchorDate + 'T00:00:00Z');
+                for (let d = 0; d < 10; d++) {
+                  probe.setUTCDate(probe.getUTCDate() - 1);
+                  const cand = rawPriceMap.get(probe.toISOString().split('T')[0]);
+                  if (cand !== undefined) {
+                    anchorProxyPrice = cand;
+                    break;
+                  }
+                }
+              }
+              if (anchorProxyPrice !== undefined && anchorProxyPrice > 0) {
+                scaleFactor = info.anchorPrice / anchorProxyPrice;
+              }
+            }
+            if (scaleFactor !== 1) {
+              const scaledMap = new Map<string, number>();
+              for (const [d, p] of rawPriceMap) {
+                scaledMap.set(d, p * scaleFactor);
+              }
+              tickerPrices.set(rawTicker, scaledMap);
+            } else {
+              tickerPrices.set(rawTicker, rawPriceMap); // Store under the original ticker
+            }
           }
         } catch (err) {
-          logger.warn(`${LOG_TAG} Error fetching Yahoo Finance history for ticker ${ticker}:`, err);
+          logger.warn(`${LOG_TAG} Error fetching Yahoo Finance history for ticker ${rawTicker}:`, err);
         }
       })
     );
@@ -299,25 +374,21 @@ export async function generateInvestmentMarketSnapshots(
     }
   }
 
-  // 8. Delete existing synthetic snapshots for this account in the date range
+  // 8. Delete existing synthetic snapshots for this account from firstHoldingDate forward (preserve earlier history)
   await db
     .delete(accountSnapshots)
     .where(
       and(
         eq(accountSnapshots.accountId, accountId),
         eq(accountSnapshots.userId, userId),
-        eq(accountSnapshots.isSynthetic, true)
+        eq(accountSnapshots.isSynthetic, true),
+        gte(accountSnapshots.snapshotDate, firstHoldingDate)
       )
     );
 
   // 9. Batch insert estimated snapshots
   const toInsert: Array<{ userId: string; accountId: string; snapshotDate: string; balance: string; isSynthetic: boolean; isImported: boolean }> = [];
-  const [account] = await db
-    .select({ externalId: accounts.externalId })
-    .from(accounts)
-    .where(eq(accounts.id, accountId))
-    .limit(1);
-  const isAccountImported = account?.externalId?.startsWith('imported-') ?? false;
+  const isAccountImported = accountMetaRow?.externalId?.startsWith('imported-') ?? false;
 
   for (const dateStr of dailyDates) {
     // Only insert for dates >= fromDate (to respect the requested range)

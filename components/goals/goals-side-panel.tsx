@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
-import { formatCurrency, formatMonthYearUTC } from '@/lib/utils/goals';
+import { calcDynamicProjectionMonths, formatCurrency, formatMonthYearUTC } from '@/lib/utils/goals';
 import { formatPlainPercent } from '@/lib/utils/format';
 import { useCardCollapsed } from '@/lib/hooks/use-card-collapsed';
 import { SidebarCollapseButton } from '@/components/ui/sidebar-collapse-button';
@@ -264,9 +264,11 @@ export function GoalsSidePanel() {
 
 function ProjectionPacingCard() {
   const { savedInflows } = useGoalInflow();
+  const { data: goals } = useGoalsQuery();
+  const projectionMonths = useMemo(() => calcDynamicProjectionMonths(goals), [goals]);
   const { data: projections } = useGoalProjectionsQuery({
     accountInflows: savedInflows,
-    projectionMonths: 120,
+    projectionMonths,
     enabled: savedInflows !== undefined,
   });
 

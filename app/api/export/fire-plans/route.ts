@@ -5,8 +5,14 @@ import { getSessionDEK } from '@/lib/crypto-context';
 import { decryptRow } from '@/lib/crypto';
 import { eq, and } from 'drizzle-orm';
 import { plans, planAccounts, planEvents, planFlows, planLiabilities, planSettings } from '@/lib/db/schema';
-import { runRetirementSimulation, EnginePlan } from '@/lib/services/retirement-engine';
+import { runRetirementSimulation, EnginePlan, type EngineAccount } from '@/lib/services/retirement-engine';
 import { formatFirePlanTxt, toCsv } from '@/lib/utils/export-formatter';
+
+function parseNumOr(val: unknown, fallback: number): number {
+  if (val === null || val === undefined || val === '') return fallback;
+  const n = typeof val === 'number' ? val : parseFloat(String(val));
+  return Number.isFinite(n) ? n : fallback;
+}
 
 export async function GET(req: NextRequest) {
   const session = await auth();
@@ -107,21 +113,36 @@ export async function GET(req: NextRequest) {
               name: String(a.name || ''),
               type: String(a.type || 'cash'),
               owner: String(a.owner || 'primary'),
-              balance: parseFloat(String(a.balance || '0')),
-              costBasis: parseFloat(String(a.costBasis || '0')),
-              expectedGrowthRate: parseFloat(String(a.expectedGrowthRate || '6.0')),
-              dividendYield: parseFloat(String(a.dividendYield || '2.5')),
+              balance: parseNumOr(a.balance, 0),
+              costBasis: parseNumOr(a.costBasis, 0),
+              expectedGrowthRate: parseNumOr(a.expectedGrowthRate, 6.0),
+              dividendYield: parseNumOr(a.dividendYield, 2.5),
               reinvestDividends: Boolean(a.reinvestDividends),
-              qualifiedDividendRatio: parseFloat(String(a.qualifiedDividendRatio || '1.0')),
-              rothPercentage: typeof a.rothPercentage === 'number' ? a.rothPercentage : undefined,
+              qualifiedDividendRatio: parseNumOr(a.qualifiedDividendRatio, 1.0),
+              rothPercentage: a.rothPercentage !== null && a.rothPercentage !== undefined
+                ? parseNumOr(a.rothPercentage, 0)
+                : undefined,
+              contributionMode: a.contributionMode
+                ? (String(a.contributionMode) as EngineAccount['contributionMode'])
+                : undefined,
+              contributionValue: a.contributionValue !== null && a.contributionValue !== undefined
+                ? parseNumOr(a.contributionValue, 0)
+                : undefined,
+              companyMatchRate: a.companyMatchRate !== null && a.companyMatchRate !== undefined
+                ? parseNumOr(a.companyMatchRate, 0)
+                : undefined,
+              companyMatchLimit: a.companyMatchLimit !== null && a.companyMatchLimit !== undefined
+                ? parseNumOr(a.companyMatchLimit, 0)
+                : undefined,
+              isSurplusDestination: Boolean(a.isSurplusDestination),
             })),
             liabilities: decLiabilities.map((l) => ({
               id: String(l.id || ''),
               name: String(l.name || ''),
-              balance: parseFloat(String(l.balance || '0')),
-              interestRate: parseFloat(String(l.interestRate || '0')),
-              monthlyPayment: parseFloat(String(l.monthlyPayment || '0')),
-              yearsRemaining: parseFloat(String(l.yearsRemaining || '0')),
+              balance: parseNumOr(l.balance, 0),
+              interestRate: parseNumOr(l.interestRate, 0),
+              monthlyPayment: parseNumOr(l.monthlyPayment, 0),
+              yearsRemaining: parseNumOr(l.yearsRemaining, 0),
             })),
             events: decEvents.map((e) => ({
               id: String(e.id || ''),
@@ -129,9 +150,9 @@ export async function GET(req: NextRequest) {
               category: (e.category as any) || 'income',
               type: String(e.type || 'other'),
               owner: String(e.owner || 'primary'),
-              amount: parseFloat(String(e.amount || '0')),
+              amount: parseNumOr(e.amount, 0),
               frequency: (e.frequency as any) || 'yearly',
-              growthRate: parseFloat(String(e.growthRate || '0')),
+              growthRate: parseNumOr(e.growthRate, 0),
               adjustForInflation: Boolean(e.adjustForInflation),
               startTriggerType: String(e.startTriggerType || 'now'),
               startTriggerValue: e.startTriggerValue ? String(e.startTriggerValue) : undefined,
@@ -142,23 +163,33 @@ export async function GET(req: NextRequest) {
               id: String(f.id || ''),
               name: String(f.name || ''),
               type: (f.type as any) || 'invest',
-              rank: Number(f.rank || f.priority || 1),
+              rank: parseNumOr(f.rank ?? f.priority, 1),
               targetAccountId: String(f.targetAccountId || ''),
               ruleType: (f.ruleType as any) || 'fixed_amount',
-              ruleValue: parseFloat(String(f.amount || f.ruleValue || '0')),
+              ruleValue: parseNumOr(f.amount ?? f.ruleValue, 0),
             })),
             settings: {
-              fixedInflationRate: parseFloat(String(decSettings?.fixedInflationRate || '3.0')),
-              withholdingDeferred: parseFloat(String(decSettings?.withholdingDeferred || '20.0')),
-              withholdingTaxable: parseFloat(String(decSettings?.withholdingTaxable || '10.0')),
-              incomeTaxModifier: parseFloat(String(decSettings?.incomeTaxModifier || '0.0')),
-              capGainsTaxModifier: parseFloat(String(decSettings?.capGainsTaxModifier || '0.0')),
-              heirFlatIncomeTaxRate: parseFloat(String(decSettings?.heirFlatIncomeTaxRate || '25.0')),
+              fixedInflationRate: parseNumOr(decSettings?.fixedInflationRate, 2.5),
+              withholdingDeferred: parseNumOr(decSettings?.withholdingDeferred, 20.0),
+              withholdingTaxable: parseNumOr(decSettings?.withholdingTaxable, 10.0),
+              incomeTaxModifier: parseNumOr(decSettings?.incomeTaxModifier, 0.0),
+              capGainsTaxModifier: parseNumOr(decSettings?.capGainsTaxModifier, 0.0),
+              heirFlatIncomeTaxRate: parseNumOr(decSettings?.heirFlatIncomeTaxRate, 25.0),
               stepUpBasis: decSettings?.stepUpBasis !== undefined ? Boolean(decSettings.stepUpBasis) : true,
-              realEstateLiquidationRate: parseFloat(String(decSettings?.realEstateLiquidationRate || '6.0')),
-              administrativeCostRate: parseFloat(String(decSettings?.administrativeCostRate || '1.0')),
-              charitableGiving: parseFloat(String(decSettings?.charitableGiving || '0.0')),
+              realEstateLiquidationRate: parseNumOr(decSettings?.realEstateLiquidationRate, 6.0),
+              administrativeCostRate: parseNumOr(decSettings?.administrativeCostRate, 1.0),
+              charitableGiving: parseNumOr(decSettings?.charitableGiving, 0.0),
               withdrawalMethod: (decSettings?.withdrawalMethod as any) || decPlan.withdrawalMethod || 'textbook',
+              enableRothConversions: Boolean(decSettings?.enableRothConversions),
+              rothConversionTargetCeiling: decSettings?.rothConversionTargetCeiling
+                ? (String(decSettings.rothConversionTargetCeiling) as NonNullable<EnginePlan['settings']>['rothConversionTargetCeiling'])
+                : 'top_of_12',
+              avoidIrmaaCliffs: Boolean(decSettings?.avoidIrmaaCliffs),
+              allowPenaltyWithdrawals: decSettings?.allowPenaltyWithdrawals !== false,
+              projectionMode: decSettings?.projectionMode
+                ? (String(decSettings.projectionMode) as NonNullable<EnginePlan['settings']>['projectionMode'])
+                : 'inflationEscalated',
+              enableAmt: Boolean(decSettings?.enableAmt),
             },
           };
 

@@ -154,6 +154,7 @@ export function IncomeExpenseChart() {
     windowLabel,
     periodOptions,
     showWindowNav,
+    dateRange,
   } = useDateWindow('finance:income-expense:timeframe', 'finance:income-expense:windowEnd', '1y');
   const [chartType, setChartType] = usePersistentState<ChartType>('finance:income-expense:chartType', 'bar');
 
@@ -189,14 +190,13 @@ export function IncomeExpenseChart() {
 
   const numMonths = MONTH_MAP[timeframe] || 12;
 
-  // Windowed Data
-  const effectiveSavingsEndIdx = useMemo(() => {
-    if (timeframe === 'all') return savingsData.length;
-    const idx = savingsData.findIndex((d) => d.yearMonth > windowEnd);
-    return idx === -1 ? savingsData.length : idx;
-  }, [savingsData, windowEnd, timeframe]);
-  const savingsStartIdx = Math.max(0, effectiveSavingsEndIdx - numMonths);
-  const windowedSavingsData = timeframe === 'all' ? savingsData : savingsData.slice(savingsStartIdx, effectiveSavingsEndIdx);
+  // Windowed Data filtered by calendar yearMonth
+  const windowedSavingsData = useMemo(() => {
+    if (timeframe === 'all') return savingsData;
+    const endYm = windowEnd || dateRange.end.slice(0, 7);
+    const startYm = timeframe === 'ytd' ? `${endYm.slice(0, 4)}-01` : dateRange.start.slice(0, 7);
+    return savingsData.filter((d) => d.yearMonth >= startYm && d.yearMonth <= endYm);
+  }, [savingsData, timeframe, windowEnd, dateRange.start, dateRange.end]);
 
   // Map data for Left Chart (Income vs Expenses)
   const data = useMemo(() => {
@@ -212,7 +212,7 @@ export function IncomeExpenseChart() {
 
   const chartData = useMemo(() => data.map((d) => ({
     ...d,
-    expenses: -Math.abs(d.expenses),
+    expenses: -d.expenses,
   })), [data]);
 
   // Map data for Right Chart (Savings Rate)
@@ -235,8 +235,10 @@ export function IncomeExpenseChart() {
 
   const avgSavingsRate = useMemo(() => {
     if (savingsChartData.length === 0) return 0;
-    const total = savingsChartData.reduce((sum, d) => sum + d.savingsRate, 0);
-    return total / savingsChartData.length;
+    const totalIncome = savingsChartData.reduce((sum, d) => sum + Math.max(0, d.income), 0);
+    if (totalIncome <= 0) return 0;
+    const weightedSum = savingsChartData.reduce((sum, d) => sum + d.savingsRate * Math.max(0, d.income), 0);
+    return weightedSum / totalIncome;
   }, [savingsChartData]);
 
   const avgNetIncome = useMemo(() => {

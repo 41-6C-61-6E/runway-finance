@@ -15,6 +15,10 @@ import {
   updateCategorySpendingSummaries,
   updateMonthlyCashFlowSummaries,
 } from '@/lib/services/sync';
+import { recalculateNetWorthSnapshots } from '@/lib/services/account-history';
+import { MODEL_SNAPSHOT_TYPES } from '@/lib/utils/account-scope';
+import { formatToCents } from '@/lib/utils/format';
+import { invalidateUserServerCache } from '@/lib/server-cache';
 import { manualAccountScheduler } from '@/lib/services/manual-account-scheduler';
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -98,7 +102,14 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   if (body.isHidden !== undefined) updateData.isHidden = body.isHidden;
   if (body.isExcludedFromNetWorth !== undefined) updateData.isExcludedFromNetWorth = body.isExcludedFromNetWorth;
   if (body.displayOrder !== undefined) updateData.displayOrder = body.displayOrder;
-  if (body.balance !== undefined) updateData.balance = String(body.balance);
+  if (body.balance !== undefined) {
+    const parsedBal = typeof body.balance === 'number' ? body.balance : parseFloat(String(body.balance));
+    if (!Number.isFinite(parsedBal)) {
+      return NextResponse.json({ error: 'validation_error', message: 'Invalid balance value' }, { status: 400 });
+    }
+    updateData.balance = formatToCents(parsedBal);
+    updateData.balanceDate = new Date();
+  }
   if (body.metadata !== undefined) {
     const meta = { ...(body.metadata as Record<string, unknown>) };
     updateData.metadata = meta;
@@ -168,8 +179,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     await manualAccountScheduler.schedule(id, userId, syncFrequency, decrypted.balanceDate);
 
     // Regenerate synthetic history snapshots if the account type is supported
-    const SNAPSHOT_TYPES = ['realestate', 'primaryhome', 'secondaryhome', 'rentalproperty', 'commercial', 'land', 'otherrealestate', 'vehicle', 'metals', 'mortgage'];
-    if (SNAPSHOT_TYPES.includes(decrypted.type)) {
+    if ((MODEL_SNAPSHOT_TYPES as readonly string[]).includes(decrypted.type)) {
       try {
         const apiConfig = await readApiConfig(userId);
         const oldDecrypted = await decryptRow('accounts', account, dek);
@@ -196,9 +206,12 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     body.balance !== undefined
   ) {
     const today = new Date().toISOString().split('T')[0];
+    const shouldRecalcHistory = body.isHidden !== undefined || body.isExcludedFromNetWorth !== undefined;
     Promise.all([
       createAccountSnapshots(userId, dek, today),
-      createNetWorthSnapshot(userId, dek, today, { skipNotifications: true }),
+      shouldRecalcHistory
+        ? recalculateNetWorthSnapshots(userId, dek)
+        : createNetWorthSnapshot(userId, dek, today, { skipNotifications: true }),
       updateMonthlyCashFlowSummaries(userId, dek),
       updateCategorySpendingSummaries(userId, dek),
       updateCategoryIncomeSummaries(userId, dek),
@@ -209,6 +222,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         error: err instanceof Error ? err.message : String(err),
       });
     });
+    invalidateUserServerCache(userId);
   }
 
   logger.info('PATCH /api/manual-accounts/[id]', { userId, id, fieldsChanged: Object.keys(updateData), tagIdsUpdated: tagIds !== undefined });
@@ -234,6 +248,8 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
   }
 
   await deleteManualAccount(id, userId, false, dek);
+  await recalculateNetWorthSnapshots(userId, dek).catch(() => {});
+  invalidateUserServerCache(userId);
   manualAccountScheduler.cancel(id);
 
   logger.info('DELETE /api/manual-accounts/[id]', { userId, id });

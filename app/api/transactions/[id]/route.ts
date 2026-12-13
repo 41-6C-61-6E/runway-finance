@@ -200,8 +200,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         }
 
         const parentCents = Math.round(parentAmt * 100);
-        const parentAbsCents = Math.abs(parentCents);
-        if (newSumCents !== parentCents && Math.abs(newSumCents) !== parentAbsCents) {
+        if (newSumCents !== parentCents) {
           return NextResponse.json(
             {
               error: 'split_sum_mismatch',

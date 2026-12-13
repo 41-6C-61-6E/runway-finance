@@ -111,6 +111,7 @@ export interface EnginePlan {
     stateTaxStandardDeduction?: number;
     stateGrossFloorRate?: number;
     stateCode?: string;
+    exemptSocialSecurityFromStateTax?: boolean;
     capGainsTaxModifier?: number;
     heirFlatIncomeTaxRate?: number;
     stepUpBasis?: boolean;

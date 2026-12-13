@@ -15,7 +15,10 @@ function validateTaxUpdates(updates: Record<string, any>): string | null {
   }
 
   // Validate brackets
-  for (const bracketKey of ['ordinaryTaxBrackets', 'headOfHouseholdBrackets', 'capitalGainsBrackets']) {
+  for (const bracketKey of [
+    'ordinaryTaxBrackets', 'mfjOrdinaryBrackets', 'mfsOrdinaryBrackets', 'headOfHouseholdBrackets',
+    'capitalGainsBrackets', 'mfjCapitalGainsBrackets', 'mfsCapitalGainsBrackets', 'hohCapitalGainsBrackets',
+  ]) {
     if (updates[bracketKey] !== undefined) {
       if (!Array.isArray(updates[bracketKey])) {
         return `${bracketKey} must be an array of bracket objects`;
@@ -107,7 +110,8 @@ export async function PUT(req: NextRequest) {
     const updates: Record<string, any> = {};
     const allowedFields = [
       'standardDeduction', 'standardDeductionSingle', 'standardDeductionMfj', 'standardDeductionHoH', 'standardDeductionMfs',
-      'ordinaryTaxBrackets', 'headOfHouseholdBrackets', 'capitalGainsBrackets',
+      'ordinaryTaxBrackets', 'mfjOrdinaryBrackets', 'mfsOrdinaryBrackets', 'headOfHouseholdBrackets',
+      'capitalGainsBrackets', 'mfjCapitalGainsBrackets', 'mfsCapitalGainsBrackets', 'hohCapitalGainsBrackets',
       'ficaRules', 'socialSecurityRules', 'earlyPenaltyRules', 'niitRules', 'acaRules',
       'niitThreshold', 'irmaaThresholds', 'ssTaxationThresholds', 'contributionLimits',
       'giftEstateExemptions', 'acaSubsidyTable', 'fplAmount', 'secureActRules', 'rmdUniformLifetimeTable',

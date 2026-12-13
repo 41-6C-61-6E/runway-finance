@@ -1,5 +1,6 @@
 import type { TimeRange } from '@/components/charts/chart-filters';
 import { getCurrentMonth } from './keys';
+import { getDaysInYearMonth } from './accounting';
 
 export function snapToPeriod(ym: string, timeframe: TimeRange): string {
   if (timeframe === '7d' || timeframe === '30d' || timeframe === '90d' || timeframe === '365d' || timeframe === '1d') return ym;
@@ -74,7 +75,7 @@ export function getMonthRange(timeframe: TimeRange, windowEnd?: string): { start
   }
 
   const baseEnd = end.includes('-') && end.split('-').length === 3 ? end.slice(0, 7) : end;
-  const monthsBack = ({ '1m': 0, '3m': 2, '6m': 5, '1y': 11, '3y': 35, '5y': 59 } as Record<string, number>)[timeframe] ?? 0;
+  const monthsBack = ({ '1d': 0, '7d': 0, '30d': 0, '90d': 2, '365d': 11, '1m': 0, '3m': 2, '6m': 5, '1y': 11, '3y': 35, '5y': 59 } as Record<string, number>)[timeframe] ?? 0;
   const [ey, em] = baseEnd.split('-').map(Number);
   const start = new Date(ey, em - 1 - monthsBack, 1);
   return {
@@ -106,20 +107,25 @@ export function getPreciseDateRange(timeframe: TimeRange, windowEnd?: string): {
   }
 
   if (timeframe === '1d' || timeframe === '7d' || timeframe === '30d' || timeframe === '90d' || timeframe === '365d') {
-    const end = new Date();
-    const start = new Date();
-    if (timeframe === '1d') start.setDate(start.getDate() - 1);
-    if (timeframe === '7d') start.setDate(start.getDate() - 7);
-    if (timeframe === '30d') start.setDate(start.getDate() - 30);
-    if (timeframe === '90d') start.setDate(start.getDate() - 90);
-    if (timeframe === '365d') start.setDate(start.getDate() - 365);
-    return { start: formatDate(start), end: formatDate(end) };
+    const now = new Date();
+    const cleanEnd = windowEnd && /^\d{4}-\d{2}-\d{2}$/.test(windowEnd)
+      ? windowEnd
+      : windowEnd && /^\d{4}-\d{2}$/.test(windowEnd)
+        ? `${windowEnd}-${String(getDaysInYearMonth(windowEnd)).padStart(2, '0')}`
+        : formatDate(now);
+    const [ey, em, ed] = cleanEnd.split('-').map(Number);
+    const start = new Date(Date.UTC(ey, em - 1, ed));
+    if (timeframe === '1d') start.setUTCDate(start.getUTCDate() - 1);
+    if (timeframe === '7d') start.setUTCDate(start.getUTCDate() - 7);
+    if (timeframe === '30d') start.setUTCDate(start.getUTCDate() - 30);
+    if (timeframe === '90d') start.setUTCDate(start.getUTCDate() - 90);
+    if (timeframe === '365d') start.setUTCDate(start.getUTCDate() - 365);
+    return { start: start.toISOString().split('T')[0], end: cleanEnd };
   }
   
   const mr = getMonthRange(timeframe, windowEnd);
   const startStr = mr.start + '-01';
-  const [ey, em] = mr.end.split('-').map(Number);
-  const endStr = mr.end + '-' + String(new Date(ey, em, 0).getDate()).padStart(2, '0');
+  const endStr = mr.end + '-' + String(getDaysInYearMonth(mr.end)).padStart(2, '0');
   return { start: startStr, end: endStr };
 }
 
@@ -159,8 +165,8 @@ export function getPeriodLabel(ym: string, timeframe: TimeRange): string {
     case '90d': return 'Last 90 Days';
     case '365d': return 'Last 365 Days';
     case '1m': return formatMonth(base);
-    case '3m': return `Q${m / 3} ${y}`;
-    case '6m': return `H${m / 6} ${y}`;
+    case '3m': return `Q${Math.ceil(m / 3)} ${y}`;
+    case '6m': return `H${Math.ceil(m / 6)} ${y}`;
     case '1y': return `${y}`;
     case '3y': return `${y - 2} – ${y}`;
     case 'ytd': return `YTD ${y}`;

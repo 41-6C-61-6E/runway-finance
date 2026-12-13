@@ -10,6 +10,7 @@ import { ChartEmptyState } from '@/components/charts/chart-empty-state';
 import { AppTabs } from '@/components/ui/app-tabs';
 import { getDisplayTicker } from '@/lib/types/investments';
 import { TaxWrapper, getTaxWrapper } from '@/lib/utils/account-scope';
+import { isConstantPriceTicker } from '@/lib/utils/ticker-mappings';
 
 interface Holding {
   accountId: string;
@@ -45,11 +46,41 @@ interface HoldingsAllocationProps {
 type GroupByOption = 'security' | 'account' | 'taxCategory' | 'assetClass';
 
 // Classify tickers into broad asset classes by name/ticker heuristics
+const FIXED_INCOME_TICKERS = new Set([
+  'bnd', 'bndx', 'agg', 'shy', 'iei', 'ief', 'tlt', 'tips', 'vtip',
+  'lqd', 'hyg', 'mub', 'vgsh', 'vgit', 'vglt', 'vbmfx', 'schz',
+  'fxnax', 'fthrx', 'sgov', 'bil', 'shv', 'vcit', 'mbb', 'bsv', 'biv', 'blv',
+]);
+
+const EQUITY_KEYWORDS = [
+  'stock', 'equity', 'index', 's&p', 'growth', 'value', 'cap', 'etf', 'fund', 'trust', 'shares',
+];
+
 const getAssetClass = (ticker: string | null, name: string): string => {
-  const t = (ticker ?? '').toLowerCase();
+  const t = (ticker ?? '').trim().toLowerCase();
   const n = name.toLowerCase();
-  if (['bnd', 'agg', 'shy', 'iei', 'tlt', 'tips', 'lqd', 'hyg', 'mub'].includes(t) ||
-      n.includes('bond') || n.includes('treasury') || n.includes('fixed income') || n.includes('income fund')) {
+  if (
+    isConstantPriceTicker(ticker) ||
+    t === 'cash' ||
+    t === 'usd' ||
+    n.includes('cash') ||
+    n.includes('money market') ||
+    n.includes('settlement') ||
+    n.includes('sweep') ||
+    n.includes('stable value') ||
+    n.includes('usd')
+  ) {
+    return 'Cash';
+  }
+  if (
+    FIXED_INCOME_TICKERS.has(t) ||
+    n.includes('bond') ||
+    n.includes('treasury') ||
+    n.includes('fixed income') ||
+    n.includes('income fund') ||
+    n.includes('credit') ||
+    n.includes('municipal')
+  ) {
     return 'Fixed Income';
   }
   if (n.includes('real estate') || n.includes('reit') || t === 'vnq' || t === 'o') {
@@ -58,11 +89,10 @@ const getAssetClass = (ticker: string | null, name: string): string => {
   if (n.includes('commodity') || n.includes('gold') || n.includes('oil') || t === 'gld' || t === 'slv') {
     return 'Commodities';
   }
-  if (n.includes('cash') || n.includes('money market') || n.includes('settlement') || n.includes('sweep')) {
-    return 'Cash';
+  if (t || EQUITY_KEYWORDS.some((kw) => n.includes(kw))) {
+    return 'Equities';
   }
-  // Default: equities
-  return 'Equities';
+  return 'Unclassified / Other';
 };
 
 interface ChartItem {
@@ -101,17 +131,63 @@ export function HoldingsAllocation({ holdings, accounts }: HoldingsAllocationPro
     return m;
   }, [accounts]);
 
-  const totalValue = useMemo(() => holdings.reduce((sum, h) => sum + h.value, 0), [holdings]);
+  const positiveHoldings = useMemo(() => holdings.filter((h) => h.value > 0), [holdings]);
+  const marginTotal = useMemo(
+    () => holdings.filter((h) => h.value < 0).reduce((sum, h) => sum + Math.abs(h.value), 0),
+    [holdings]
+  );
 
-  const chartData = useMemo((): ChartItem[] => {
-    if (holdings.length === 0 || totalValue <= 0) return [];
+  const { chartData, effectiveTotalValue } = useMemo((): { chartData: ChartItem[]; effectiveTotalValue: number } => {
+    if (positiveHoldings.length === 0 && accounts.length === 0) {
+      return { chartData: [], effectiveTotalValue: 0 };
+    }
 
     const groupedValues: Record<string, number> = {};
+    const holdingsByAccount: Record<string, number> = {};
 
     // For "By Asset": remember the fund name + ticker for each security key.
     const securityMeta: Record<string, { name: string; ticker: string | null }> = {};
 
-    for (const h of holdings) {
+    const addAccountToTaxWrapper = (acc: Account | undefined, fallbackName: string, amount: number) => {
+      if (amount <= 0) return;
+      const type = acc?.type || 'investment';
+      const name = acc?.name || fallbackName || '';
+
+      let rothPct: number | null = null;
+      if (acc?.metadata) {
+        try {
+          const meta = typeof acc.metadata === 'string' ? JSON.parse(acc.metadata) : acc.metadata;
+          if (typeof meta?.rothPercentage === 'number' && Number.isFinite(meta.rothPercentage)) {
+            rothPct = Math.max(0, Math.min(100, meta.rothPercentage));
+          }
+        } catch {}
+      }
+
+      if (rothPct !== null) {
+        const rothVal = amount * (rothPct / 100);
+        const nonRothVal = amount * (1 - rothPct / 100);
+
+        if (rothVal > 0) groupedValues['Tax-Free'] = (groupedValues['Tax-Free'] ?? 0) + rothVal;
+
+        if (nonRothVal > 0) {
+          const nonRothWrapper = getTaxWrapper({
+            type,
+            name: name.replace(/roth/gi, ''),
+            metadata: null,
+          });
+          const finalNonRothWrapper = nonRothWrapper === 'Tax-Free' ? 'Tax-Deferred' : nonRothWrapper;
+          groupedValues[finalNonRothWrapper] = (groupedValues[finalNonRothWrapper] ?? 0) + nonRothVal;
+        }
+        return;
+      }
+
+      const wrapper = getTaxWrapper({ type, name, metadata: acc?.metadata });
+      groupedValues[wrapper] = (groupedValues[wrapper] ?? 0) + amount;
+    };
+
+    for (const h of positiveHoldings) {
+      holdingsByAccount[h.accountId] = (holdingsByAccount[h.accountId] ?? 0) + h.value;
+
       let key = 'Other';
 
       if (groupBy === 'security') {
@@ -126,38 +202,7 @@ export function HoldingsAllocation({ holdings, accounts }: HoldingsAllocationPro
       } else if (groupBy === 'account') {
         key = `${h.institutionName} - ${h.accountName}`;
       } else if (groupBy === 'taxCategory') {
-        const acc = accountMap.get(h.accountId);
-        const type = acc?.type || 'investment';
-        const name = acc?.name || h.accountName || '';
-
-        let rothPct: number | null = null;
-        if (acc?.metadata) {
-          try {
-            const meta = typeof acc.metadata === 'string' ? JSON.parse(acc.metadata) : acc.metadata;
-            if (typeof meta?.rothPercentage === 'number') {
-              rothPct = meta.rothPercentage;
-            }
-          } catch {}
-        }
-
-        if (rothPct !== null) {
-          const rothVal = h.value * (rothPct / 100);
-          const nonRothVal = h.value * (1 - rothPct / 100);
-
-          groupedValues['Tax-Free'] = (groupedValues['Tax-Free'] ?? 0) + rothVal;
-
-          const nonRothWrapper = getTaxWrapper({
-            type,
-            name: name.replace(/roth/gi, ''),
-            metadata: null,
-          });
-          const finalNonRothWrapper = nonRothWrapper === 'Tax-Free' ? 'Tax-Deferred' : nonRothWrapper;
-          groupedValues[finalNonRothWrapper] = (groupedValues[finalNonRothWrapper] ?? 0) + nonRothVal;
-          continue;
-        }
-
-        const wrapper = getTaxWrapper({ type, name, metadata: acc?.metadata });
-        groupedValues[wrapper] = (groupedValues[wrapper] ?? 0) + h.value;
+        addAccountToTaxWrapper(accountMap.get(h.accountId), h.accountName, h.value);
         continue;
       } else if (groupBy === 'assetClass') {
         key = getAssetClass(getDisplayTicker(h), h.name);
@@ -166,6 +211,25 @@ export function HoldingsAllocation({ holdings, accounts }: HoldingsAllocationPro
       groupedValues[key] = (groupedValues[key] || 0) + h.value;
     }
 
+    // Include unallocated account cash in Account & Tax Wrapper views when account balance exceeds positive holdings.
+    if (groupBy === 'account' || groupBy === 'taxCategory') {
+      for (const acc of accounts) {
+        const heldSum = holdingsByAccount[acc.id] ?? 0;
+        if (typeof acc.balance === 'number' && acc.balance > heldSum + 0.01) {
+          const unallocatedCash = acc.balance - heldSum;
+          if (groupBy === 'account') {
+            const label = acc.institution ? `${acc.institution} - ${acc.name}` : acc.name;
+            groupedValues[label] = (groupedValues[label] || 0) + unallocatedCash;
+          } else {
+            addAccountToTaxWrapper(acc, acc.name, unallocatedCash);
+          }
+        }
+      }
+    }
+
+    const totalSliceValue = Object.values(groupedValues).reduce((s, v) => s + v, 0);
+    if (totalSliceValue <= 0) return { chartData: [], effectiveTotalValue: 0 };
+
     const items: ChartItem[] = Object.entries(groupedValues).map(([name, value]) => {
       const meta = groupBy === 'security' ? securityMeta[name] : undefined;
       return {
@@ -173,7 +237,7 @@ export function HoldingsAllocation({ holdings, accounts }: HoldingsAllocationPro
         fundName: meta?.name,
         ticker: meta?.ticker ?? undefined,
         value,
-        percentage: (value / totalValue) * 100,
+        percentage: (value / totalSliceValue) * 100,
         color: '',
       };
     });
@@ -186,7 +250,7 @@ export function HoldingsAllocation({ holdings, accounts }: HoldingsAllocationPro
     if (items.length > INITIAL_LIMIT + 1 && groupBy !== 'taxCategory' && groupBy !== 'assetClass' && !showAll) {
       finalItems = items.slice(0, INITIAL_LIMIT);
       const otherValue = items.slice(INITIAL_LIMIT).reduce((sum, item) => sum + item.value, 0);
-      const otherPct = (otherValue / totalValue) * 100;
+      const otherPct = (otherValue / totalSliceValue) * 100;
       finalItems.push({
         name: `+${items.length - INITIAL_LIMIT} more`,
         value: otherValue,
@@ -199,15 +263,20 @@ export function HoldingsAllocation({ holdings, accounts }: HoldingsAllocationPro
       finalItems = items;
     }
 
-    return finalItems.map((item, idx) => ({
-      ...item,
-      color: groupBy === 'taxCategory' && WRAPPER_COLORS[item.name as TaxWrapper]
-        ? WRAPPER_COLORS[item.name as TaxWrapper]
-        : item.name === 'Other Assets' 
-        ? 'var(--color-muted-foreground)' 
-        : `var(--color-chart-${(idx % 5) + 1})`,
-    }));
-  }, [holdings, groupBy, accountMap, totalValue, showAll]);
+    return {
+      effectiveTotalValue: totalSliceValue,
+      chartData: finalItems.map((item, idx) => ({
+        ...item,
+        color: groupBy === 'taxCategory' && WRAPPER_COLORS[item.name as TaxWrapper]
+          ? WRAPPER_COLORS[item.name as TaxWrapper]
+          : item.name === 'Other Assets' || item.name === 'Unclassified / Other'
+          ? 'var(--color-muted-foreground)'
+          : `var(--color-chart-${(idx % 5) + 1})`,
+      })),
+    };
+  }, [positiveHoldings, accounts, groupBy, accountMap, showAll]);
+
+  const totalValue = effectiveTotalValue;
 
   if (holdings.length === 0) {
     return (
@@ -325,17 +394,22 @@ export function HoldingsAllocation({ holdings, accounts }: HoldingsAllocationPro
                 ))}
               </div>
               {groupBy === 'security' || groupBy === 'account' ? (
-                holdings.length > 7 && (
+                positiveHoldings.length > 7 && (
                   <div className="pt-2 mt-1 border-t border-border/30 shrink-0">
                     <button
                       type="button"
                       onClick={() => setShowAll(!showAll)}
                       className="text-xs font-semibold text-primary hover:text-primary/80 transition-colors w-full text-center py-1 rounded hover:bg-primary/5 cursor-pointer"
                     >
-                      {showAll ? 'Show less' : `Show all ${holdings.length} holdings`}
+                      {showAll ? 'Show less' : `Show all ${positiveHoldings.length} holdings`}
                     </button>
                   </div>
                 )
+              ) : null}
+              {marginTotal > 0 ? (
+                <p className="pt-1 text-[10px] text-muted-foreground text-right tabular-nums">
+                  Excludes {formatCurrency(marginTotal)} margin / short balance
+                </p>
               ) : null}
             </div>
           </div>

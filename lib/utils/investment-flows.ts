@@ -51,27 +51,6 @@ export type TransactionType =
 const KEYWORD_MAP: { keywords: string[]; type: TransactionType }[] = [
   // Reinvestments (DRIP purchases bought with the dividend cash)
   { keywords: ['reinvest', 'reinvestment', 'reinvested', 'reinvesting', 'drip', 'dripped'], type: 'reinvestment' },
-  // Trades (internal reallocations — no money crosses the boundary)
-  {
-    keywords: [
-      'buy',
-      'buys',
-      'bought',
-      'purchase',
-      'purchases',
-      'purchased',
-      'acquired',
-      'acquisition',
-      'market buy',
-      'limit buy',
-      'limit buy order',
-    ],
-    type: 'buy',
-  },
-  {
-    keywords: ['sell', 'sells', 'sold', 'sale', 'proceeds', 'redemption', 'redemptions', 'market sell', 'limit sell'],
-    type: 'sell',
-  },
   // Fee reversals are corrections of fee lines, not capital flows
   {
     keywords: [
@@ -86,10 +65,7 @@ const KEYWORD_MAP: { keywords: string[]; type: TransactionType }[] = [
     ],
     type: 'fee_reversal',
   },
-  // Reversals of external flows — corrections of earlier contribution or
-  // withdrawal lines. The signed amount decides the direction (see
-  // bucketCashFlow); they are surfaced in the UI but do not double-count
-  // as capital flows in the residual math (see isNeutralType).
+  // Reversals of external flows — corrections of earlier contribution or withdrawal lines.
   { keywords: ['reversals', 'reversal', 'reversed'], type: 'withdrawal_reversal' },
   // External withdrawals / distributions
   {
@@ -114,11 +90,12 @@ const KEYWORD_MAP: { keywords: string[]; type: TransactionType }[] = [
     ],
     type: 'withdrawal',
   },
-  // Capital contributions — after the trade, reversal & withdrawal rules above
+  // Capital contributions — checked before generic buy/purchase so "401k Contribution Purchase VTI" is deposit
   {
     keywords: [
       'contributions',
       'contribution',
+      'payroll',
       'deposits',
       'deposit',
       'deposit from',
@@ -135,6 +112,27 @@ const KEYWORD_MAP: { keywords: string[]; type: TransactionType }[] = [
       'transfer in from',
     ],
     type: 'deposit',
+  },
+  // Trades (internal reallocations — no money crosses the boundary)
+  {
+    keywords: [
+      'buy',
+      'buys',
+      'bought',
+      'purchase',
+      'purchases',
+      'purchased',
+      'acquired',
+      'acquisition',
+      'market buy',
+      'limit buy',
+      'limit buy order',
+    ],
+    type: 'buy',
+  },
+  {
+    keywords: ['sell', 'sells', 'sold', 'sale', 'proceeds', 'redemption', 'redemptions', 'market sell', 'limit sell'],
+    type: 'sell',
   },
   // Fees & taxes withheld — "fee" after reversal/withdrawal rules; before the
   // interest rule since "margin interest" contains the word "interest".
@@ -164,7 +162,9 @@ const KEYWORD_MAP: { keywords: string[]; type: TransactionType }[] = [
       'cap gain dst',
       'cap gain dist',
       'cap gains',
+      'cap gain',
       'capital gains',
+      'capital gain',
       'capital gain dst',
       'capital gain distribution',
     ],
@@ -203,8 +203,13 @@ function matchesAny(text: string, keywords: string[]): boolean {
   });
 }
 
-export function classifyTransaction(description: string, payee: string | null, amount: number): TransactionType {
-  const text = `${description ?? ''} ${payee ?? ''}`.toLowerCase();
+export function classifyTransaction(
+  description: string,
+  payee: string | null,
+  amount: number,
+  memo?: string | null
+): TransactionType {
+  const text = `${description ?? ''} ${payee ?? ''} ${memo ?? ''}`.toLowerCase();
   for (const { keywords, type } of KEYWORD_MAP) {
     if (matchesAny(text, keywords)) {
       if (type === 'reinvestment') {

@@ -100,10 +100,11 @@ export async function POST(req: NextRequest) {
         Name: a.name || '',
         Type: a.type || '',
         Subtype: a.subtype || '',
-        Balance: parseFloat(String(a.currentBalance || '0')),
+        Balance: parseFloat(String(a.balance ?? a.currentBalance ?? '0')),
         Currency: a.currency || 'USD',
-        Institution: a.institutionName || '',
-        IsActive: a.isClosed ? 'No' : 'Yes',
+        Institution: a.institution || a.institutionName || '',
+        IsActive: a.isHidden || a.isClosed ? 'No' : 'Yes',
+        ExcludedFromNetWorth: a.isExcludedFromNetWorth ? 'Yes' : 'No',
       }));
       archive.append(toCsv(mappedAccs), { name: 'accounts.csv' });
     }
@@ -121,19 +122,25 @@ export async function POST(req: NextRequest) {
 
     // 4. Net Worth & Account Snapshots
     if (datasets.includes('snapshots')) {
-      const nwRaw = await db.select().from(netWorthSnapshots).where(eq(netWorthSnapshots.userId, userId));
+      const nwConds = [eq(netWorthSnapshots.userId, userId)];
+      if (startDate) nwConds.push(gte(netWorthSnapshots.snapshotDate, startDate));
+      if (endDate) nwConds.push(lte(netWorthSnapshots.snapshotDate, endDate));
+      const nwRaw = await db.select().from(netWorthSnapshots).where(and(...nwConds));
       const decNw = await Promise.all(nwRaw.map((r) => decryptRow('net_worth_snapshots', r as Record<string, unknown>, dek)));
       decNw.sort((a, b) => (b.snapshotDate as string).localeCompare(a.snapshotDate as string));
 
       const mappedNw = decNw.map((s) => ({
         Date: s.snapshotDate || '',
-        TotalNetWorth: parseFloat(String(s.totalNetWorth || '0')),
+        TotalNetWorth: parseFloat(String(s.netWorth ?? s.totalNetWorth ?? '0')),
         TotalAssets: parseFloat(String(s.totalAssets || '0')),
         TotalLiabilities: parseFloat(String(s.totalLiabilities || '0')),
       }));
       archive.append(toCsv(mappedNw), { name: 'net_worth_snapshots.csv' });
 
-      const accSnapRaw = await db.select().from(accountSnapshots).where(eq(accountSnapshots.userId, userId));
+      const accSnapConds = [eq(accountSnapshots.userId, userId)];
+      if (startDate) accSnapConds.push(gte(accountSnapshots.snapshotDate, startDate));
+      if (endDate) accSnapConds.push(lte(accountSnapshots.snapshotDate, endDate));
+      const accSnapRaw = await db.select().from(accountSnapshots).where(and(...accSnapConds));
       const decAccSnap = await Promise.all(accSnapRaw.map((r) => decryptRow('account_snapshots', r as Record<string, unknown>, dek)));
       const mappedAccSnap = decAccSnap.map((s) => ({
         Date: s.snapshotDate || '',
@@ -150,8 +157,9 @@ export async function POST(req: NextRequest) {
       const mappedBudgets = decBudgets.map((b) => ({
         Category: categoryMap.get(b.categoryId as string) || b.categoryId || 'Global',
         Amount: parseFloat(String(b.amount || '0')),
-        Period: b.period || 'monthly',
-        StartDate: b.startDate || '',
+        Period: b.periodType || b.period || 'monthly',
+        EffectiveFrom: b.effectiveFrom || b.yearMonth || b.startDate || '',
+        EffectiveTo: b.effectiveTo || '',
       }));
       archive.append(toCsv(mappedBudgets), { name: 'budgets.csv' });
     }
@@ -188,13 +196,16 @@ export async function POST(req: NextRequest) {
 
     // 7. Paystubs
     if (datasets.includes('paystubs')) {
-      const paystubsRaw = await db.select().from(paystubs).where(eq(paystubs.userId, userId));
+      const payConds = [eq(paystubs.userId, userId)];
+      if (startDate) payConds.push(gte(paystubs.checkDate, startDate));
+      if (endDate) payConds.push(lte(paystubs.checkDate, endDate));
+      const paystubsRaw = await db.select().from(paystubs).where(and(...payConds));
       const decPaystubs = await Promise.all(paystubsRaw.map((r) => decryptRow('paystubs', r as Record<string, unknown>, dek)));
       const mappedPaystubs = decPaystubs.map((p) => ({
         Employer: p.employerName || '',
         CheckDate: p.checkDate || '',
-        GrossPay: parseFloat(String(p.grossPay || '0')),
-        NetPay: parseFloat(String(p.netPay || '0')),
+        GrossPay: parseFloat(String(p.grossCurrent ?? p.grossPay ?? '0')),
+        NetPay: parseFloat(String(p.netCurrent ?? p.netPay ?? '0')),
         PayPeriodStart: p.payPeriodStart || '',
         PayPeriodEnd: p.payPeriodEnd || '',
       }));

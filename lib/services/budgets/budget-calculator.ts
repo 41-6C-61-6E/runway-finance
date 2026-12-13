@@ -16,6 +16,7 @@ import { decryptField, decryptRows } from '@/lib/crypto';
 import { formatToCents } from '@/lib/services/account-history';
 import { ensureCategoryDiscretionaryColumn } from '@/lib/db/seed-categories';
 import { getEffectiveYearMonth, isValidYearMonth } from '@/lib/utils/date';
+import { isExcludedFromReports } from '@/lib/finance/cash-flow-classify';
 
 function buildBudgetDateCondition(startDate: string, endDate: string) {
   const startYm = startDate.slice(0, 7);
@@ -123,7 +124,7 @@ function getPeriodBounds(periodType: string, periodKey: string | null, now: Date
   };
 }
 
-function parsePeriodRange(keyOrDate: string | null | undefined): { start: string; end: string } {
+export function parsePeriodRange(keyOrDate: string | null | undefined): { start: string; end: string } {
   if (!keyOrDate || typeof keyOrDate !== 'string') {
     return { start: '1970-01-01', end: '9999-12-31' };
   }
@@ -198,6 +199,55 @@ export function getPreviousPeriodKey(periodType: string, periodKey: string): str
   const [y, m] = safePeriod.split('-').map(Number);
   const d = new Date(Date.UTC(y, m - 2, 1));
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function getConstituentSubPeriods(
+  viewPeriodType: string,
+  targetPeriodKey: string,
+  nativePeriodType: 'monthly' | 'quarterly' | 'yearly',
+): string[] {
+  if (viewPeriodType === 'quarterly' && nativePeriodType === 'monthly') {
+    const m = targetPeriodKey.match(/^(\d{4})-Q([1-4])$/);
+    if (!m) return [];
+    const y = Number(m[1]);
+    const q = Number(m[2]);
+    const startM = (q - 1) * 3 + 1;
+    return [0, 1, 2].map((i) => `${y}-${String(startM + i).padStart(2, '0')}`);
+  }
+  if (viewPeriodType === 'yearly' && nativePeriodType === 'monthly') {
+    const m = targetPeriodKey.match(/^(\d{4})$/);
+    if (!m) return [];
+    const y = Number(m[1]);
+    return Array.from({ length: 12 }, (_, i) => `${y}-${String(i + 1).padStart(2, '0')}`);
+  }
+  if (viewPeriodType === 'yearly' && nativePeriodType === 'quarterly') {
+    const m = targetPeriodKey.match(/^(\d{4})$/);
+    if (!m) return [];
+    const y = Number(m[1]);
+    return [1, 2, 3, 4].map((q) => `${y}-Q${q}`);
+  }
+  return [];
+}
+
+function isBudgetActiveInRange(
+  b: {
+    isRecurring: boolean;
+    effectiveFrom?: string | null;
+    effectiveTo?: string | null;
+    yearMonth?: string | null;
+    periodKey?: string | null;
+  },
+  range: { start: string; end: string },
+): boolean {
+  if (b.isRecurring) {
+    const fromDate = b.effectiveFrom ? parsePeriodRange(b.effectiveFrom).start : '1970-01-01';
+    const toDate = b.effectiveTo ? parsePeriodRange(b.effectiveTo).end : '9999-12-31';
+    return fromDate <= range.end && toDate >= range.start;
+  }
+  const oneOffKey = b.yearMonth || b.periodKey || b.effectiveFrom;
+  if (!oneOffKey) return false;
+  const oneOffRange = parsePeriodRange(oneOffKey);
+  return oneOffRange.start <= range.end && oneOffRange.end >= range.start;
 }
 
 export async function handleGetBudgets(request: Request, userId: string, dek: Uint8Array | null) {
@@ -400,7 +450,26 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
       }
 
       if (chosen) {
+        const subPeriods = budgetedMultiplier > 1
+          ? getConstituentSubPeriods(periodType, targetPeriodKey, nativePeriodType)
+          : [];
+        let rolledUpBudgeted: number | null = null;
+        if (subPeriods.length > 0) {
+          const sameTypeCandidates = sortedCandidates.filter(
+            (c) => (c.periodType || 'monthly') === nativePeriodType
+          );
+          let sum = 0;
+          for (const subKey of subPeriods) {
+            const subRange = parsePeriodRange(subKey);
+            const activeSub = sameTypeCandidates.find((c) => isBudgetActiveInRange(c, subRange));
+            if (activeSub) {
+              sum += parseFloat(activeSub.amount) || 0;
+            }
+          }
+          rolledUpBudgeted = sum;
+        }
         const nativeAmount = parseFloat(chosen.amount) || 0;
+        const computedBudgeted = rolledUpBudgeted !== null ? rolledUpBudgeted : nativeAmount * budgetedMultiplier;
           // Native period key this budget is defined over. One-off budgets carry
           // it explicitly; recurring budgets are derived from the viewed period.
           const nativePeriodKey = chosen.periodKey || chosen.yearMonth || (() => {
@@ -419,7 +488,7 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
             periodType: periodType,
             nativePeriodType,
             nativeAmount,
-            budgeted: nativeAmount * budgetedMultiplier,
+            budgeted: computedBudgeted,
             periodKey: chosen.periodKey || chosen.yearMonth || null,
             yearMonth: chosen.yearMonth || null,
             effectiveFrom: chosen.effectiveFrom || null,
@@ -452,6 +521,7 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
         parentId: categories.parentId, 
         isIncome: categories.isIncome,
         categoryType: categories.categoryType,
+        excludeFromReports: categories.excludeFromReports,
         isDiscretionary: categories.isDiscretionary,
       })
       .from(categories)
@@ -467,6 +537,17 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
       decryptedAllCategories.map(c => [c.id, c.parentId || null])
     );
 
+    // Filter out active budgets belonging to transfer or ancestor-excluded categories
+    const filteredActiveBudgetRows = activeBudgetRows.filter((b) => {
+      const cat = categoryByIdMap.get(b.categoryId);
+      if (cat && (cat.categoryType === 'transfer' || isExcludedFromReports(cat, categoryByIdMap))) {
+        return false;
+      }
+      return true;
+    });
+    activeBudgetRows.length = 0;
+    activeBudgetRows.push(...filteredActiveBudgetRows);
+
     // Set of categories that have an active direct budget item
     const budgetedCategoryIds = new Set(activeBudgetRows.map((b) => b.categoryId));
 
@@ -480,12 +561,13 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
       return null;
     };
 
-    // Build coveredCategoryIds mapping: maps each budgeted category to itself + any unbudgeted descendants that roll into it
+    // Build coveredCategoryIds mapping: maps each budgeted category to itself + any non-excluded unbudgeted descendants that roll into it
     const coveredCategoriesMap = new Map<string, string[]>();
     for (const catId of budgetedCategoryIds) {
       coveredCategoriesMap.set(catId, [catId]);
     }
     for (const cat of decryptedAllCategories) {
+      if (cat.categoryType === 'transfer' || isExcludedFromReports(cat, categoryByIdMap)) continue;
       const targetId = getClosestBudgetedCategory(cat.id);
       if (targetId && targetId !== cat.id) {
         const list = coveredCategoriesMap.get(targetId) || [targetId];
@@ -503,6 +585,7 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
     const everythingElseCategoryIds = decryptedAllCategories
       .filter((cat) => {
         if (cat.isIncome || cat.categoryType === 'compound' || cat.categoryType === 'transfer') return false;
+        if (isExcludedFromReports(cat, categoryByIdMap)) return false;
         if (cat.name.toLowerCase() === 'everything else') return false;
         return getClosestBudgetedCategory(cat.id) === null;
       })
@@ -547,14 +630,21 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
     const userAccounts = await db
       .select({
         id: accounts.id,
+        type: accounts.type,
         isHidden: accounts.isHidden,
         isExcludedFromNetWorth: accounts.isExcludedFromNetWorth,
       })
       .from(accounts)
       .where(eq(accounts.userId, userId));
 
+    const isPaystubEnabled = userSetting?.paystubEnabled ?? false;
     const excludedAccountIds = new Set(
-      userAccounts.filter((a) => a.isHidden || a.isExcludedFromNetWorth).map((a) => a.id)
+      userAccounts
+        .filter((a) => {
+          if (a.type === 'paystub') return !isPaystubEnabled;
+          return a.isHidden || a.isExcludedFromNetWorth;
+        })
+        .map((a) => a.id)
     );
 
     // Fetch all active period transactions
@@ -563,6 +653,7 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
       buildBudgetDateCondition(bounds.startDate, bounds.endDate),
       eq(transactions.deleted, false),
       eq(transactions.ignored, false),
+      eq(transactions.pending, false),
     ];
     if (!isImportTransactionsEnabled) {
       txConditions.push(eq(transactions.isImported, false));
@@ -577,6 +668,7 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
         amount: transactions.amount,
         accountId: transactions.accountId,
         ignored: transactions.ignored,
+        pending: transactions.pending,
       })
       .from(transactions)
       .where(and(...txConditions));
@@ -588,7 +680,7 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
 
     for (const row of txRows) {
       if (!row.categoryId) continue;
-      if (row.ignored) continue;
+      if (row.ignored || row.pending) continue;
       if (isValidYearMonth(row.accountingMonth)) {
         if (row.accountingMonth < boundsStartYm || row.accountingMonth >= boundsEndYm) continue;
       } else if (row.date) {
@@ -599,11 +691,15 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
       if (excludedTransactionIds.has(row.id)) continue;
       if (excludedCategoryIds.has(row.categoryId)) continue;
 
+      const catInfo = categoryByIdMap.get(row.categoryId);
+      if (catInfo && (catInfo.categoryType === 'transfer' || isExcludedFromReports(catInfo, categoryByIdMap))) {
+        continue;
+      }
+
       const decrypted = await decryptField(String(row.amount), dek);
       const amount = parseFloat(decrypted);
       if (isNaN(amount)) continue;
 
-      const catInfo = categoryByIdMap.get(row.categoryId);
       const isIncomeCat = catInfo?.isIncome ?? false;
 
       // Net spending/income calculation:
@@ -679,7 +775,16 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
           // Stop at the end of the viewed period: for current/future views this
           // is today's period-end (later actuals in the envelope period haven't
           // happened yet); for past views it freezes the number as of that period.
-          const stopDate = bounds.endDate;
+          const addOneDay = (ymd: string) => {
+            const d = new Date(ymd + 'T00:00:00Z');
+            d.setUTCDate(d.getUTCDate() + 1);
+            return d.toISOString().split('T')[0];
+          };
+          const effToExclusive = row.effectiveTo ? addOneDay(parsePeriodRange(row.effectiveTo).end) : '9999-12-31';
+          const envEndExclusive = envInfo.envelopeEnd ? addOneDay(envInfo.envelopeEnd) : '9999-12-31';
+          let stopDate = bounds.endDate;
+          if (effToExclusive < stopDate) stopDate = effToExclusive;
+          if (envEndExclusive < stopDate) stopDate = envEndExclusive;
 
           row.envelopeStart = envStart;
           row.envelopeEnd = envInfo.envelopeEnd;
@@ -708,6 +813,7 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
             buildBudgetDateCondition(envStart, stopDate),
             eq(transactions.deleted, false),
             eq(transactions.ignored, false),
+            eq(transactions.pending, false),
             inArray(transactions.categoryId, envelopeCategoryIds),
           ];
           if (!isImportTransactionsEnabled) {
@@ -722,6 +828,8 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
               amount: transactions.amount,
               accountId: transactions.accountId,
               categoryId: transactions.categoryId,
+              ignored: transactions.ignored,
+              pending: transactions.pending,
             })
             .from(transactions)
             .where(and(...envTxConditions));
@@ -730,9 +838,14 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
           const stopEndYm = stopDate.slice(0, 7);
           let spent = 0;
           for (const tx of envTxRows) {
+            if (tx.ignored || tx.pending) continue;
             if (tx.accountId && excludedAccountIds.has(tx.accountId)) continue;
             if (excludedTransactionIds.has(tx.id)) continue;
             if (tx.categoryId && excludedCategoryIds.has(tx.categoryId)) continue;
+            const envCatInfo = tx.categoryId ? categoryByIdMap.get(tx.categoryId) : undefined;
+            if (envCatInfo && (envCatInfo.categoryType === 'transfer' || isExcludedFromReports(envCatInfo, categoryByIdMap))) {
+              continue;
+            }
             if (isValidYearMonth(tx.accountingMonth)) {
               if (tx.accountingMonth < envStartYm || tx.accountingMonth >= stopEndYm) continue;
             } else {
@@ -753,11 +866,14 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
           row.envelopeSpent = Math.round(spent * 100) / 100;
           row.envelopeRemaining = Math.round(remaining * 100) / 100;
           row.envelopePercentUsed = Math.round(percentUsed * 10) / 10;
-          row.envelopeStatus = remaining <= 0
-            ? 'exceeded'
-            : remaining <= envInfo.envelopeAmount * 0.10
-              ? 'nearlyUsed'
-              : 'within';
+          const isEnvIncome = (row.isIncome ?? false) && row.categoryType !== 'compound';
+          row.envelopeStatus = isEnvIncome
+            ? 'within'
+            : (remaining < -0.01
+                ? 'exceeded'
+                : remaining <= envInfo.envelopeAmount * 0.10
+                  ? 'nearlyUsed'
+                  : 'within');
         }
       }
     }
@@ -775,33 +891,52 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
         const [targetYear, targetMonth] = targetPeriodKey.split('-').map(Number);
 
         for (const row of rolloverRows) {
-          const fromKey = row.effectiveFrom || '1970-01';
-          const fromRange = parsePeriodRange(fromKey);
-          const fromDate = new Date(fromRange.start);
-          const fromYear = fromDate.getUTCFullYear();
-          const fromMonth = fromDate.getUTCMonth() + 1;
+          // Find all historical monthly budget records for this category across split versions
+          const catHistoricalBudgets = decryptedBudgetRows.filter(
+            (b) => b.categoryId === row.categoryId && (b.periodType || 'monthly') === 'monthly'
+          );
 
-          // Compute list of prior consecutive month keys (up to 12 months back)
-          const priorMonthKeys: string[] = [];
-          for (let offset = 12; offset >= 1; offset--) {
+          // Trace continuous rollover-enabled history backwards up to 12 months
+          const priorMonthEntries: Array<{ ym: string; budgeted: number }> = [];
+          for (let offset = 1; offset <= 12; offset++) {
             const d = new Date(Date.UTC(targetYear, targetMonth - 1 - offset, 1));
             const y = d.getUTCFullYear();
             const m = d.getUTCMonth() + 1;
             const ymKey = `${y}-${String(m).padStart(2, '0')}`;
-            if (y > fromYear || (y === fromYear && m >= fromMonth)) {
-              priorMonthKeys.push(ymKey);
+            const ymRange = parsePeriodRange(ymKey);
+
+            const matchingBudget = [...catHistoricalBudgets]
+              .filter((b) => isBudgetActiveInRange(b, ymRange))
+              .sort((a, b) => {
+                const dA = a.effectiveFrom ? parsePeriodRange(a.effectiveFrom).start : '1970-01-01';
+                const dB = b.effectiveFrom ? parsePeriodRange(b.effectiveFrom).start : '1970-01-01';
+                return dB.localeCompare(dA);
+              })[0];
+
+            if (!matchingBudget || !matchingBudget.rollover) {
+              break;
             }
+            priorMonthEntries.unshift({
+              ym: ymKey,
+              budgeted: parseFloat(matchingBudget.amount) || 0,
+            });
           }
 
-          if (priorMonthKeys.length > 0) {
-            const earliestMonthStart = `${priorMonthKeys[0]}-01`;
-            const priorCoveredCatIds = coveredCategoriesMap.get(row.categoryId) || [row.categoryId];
+          if (priorMonthEntries.length > 0) {
+            const earliestMonthStart = `${priorMonthEntries[0].ym}-01`;
+            const isRowEverythingElse = (row.categoryName || '').toLowerCase().includes('everything else') ||
+                                        (row.categoryName || '').toLowerCase().includes('all other') ||
+                                        (row.categoryName || '').toLowerCase().includes('misc');
+            const priorCoveredCatIds = isRowEverythingElse
+              ? Array.from(new Set([...(coveredCategoriesMap.get(row.categoryId) || [row.categoryId]), ...everythingElseCategoryIds]))
+              : (coveredCategoriesMap.get(row.categoryId) || [row.categoryId]);
 
             const priorTxConditions = [
               eq(transactions.userId, userId),
               buildBudgetDateCondition(earliestMonthStart, bounds.startDate),
               eq(transactions.deleted, false),
               eq(transactions.ignored, false),
+              eq(transactions.pending, false),
               inArray(transactions.categoryId, priorCoveredCatIds),
             ];
             if (!isImportTransactionsEnabled) {
@@ -816,6 +951,8 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
                 amount: transactions.amount,
                 accountId: transactions.accountId,
                 categoryId: transactions.categoryId,
+                ignored: transactions.ignored,
+                pending: transactions.pending,
               })
               .from(transactions)
               .where(and(...priorTxConditions));
@@ -823,9 +960,14 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
             // Group prior actual spending by month (YYYY-MM)
             const priorMonthlyActuals = new Map<string, number>();
             for (const tx of priorTxRows) {
+              if (tx.ignored || tx.pending) continue;
               if (tx.accountId && excludedAccountIds.has(tx.accountId)) continue;
               if (excludedTransactionIds.has(tx.id)) continue;
               if (tx.categoryId && excludedCategoryIds.has(tx.categoryId)) continue;
+              const priorCatInfo = tx.categoryId ? categoryByIdMap.get(tx.categoryId) : undefined;
+              if (priorCatInfo && (priorCatInfo.categoryType === 'transfer' || isExcludedFromReports(priorCatInfo, categoryByIdMap))) {
+                continue;
+              }
 
               const decrypted = await decryptField(String(tx.amount), dek);
               const amt = parseFloat(decrypted);
@@ -837,34 +979,17 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
               priorMonthlyActuals.set(txYm, (priorMonthlyActuals.get(txYm) || 0) + netSpend);
             }
 
-            // Find historical budget records for this category
-            const catHistoricalBudgets = categoryBudgetsMap.get(row.categoryId) || [];
-
             let accumulatedCarryover = 0;
-            for (const ym of priorMonthKeys) {
-              const ymRange = parsePeriodRange(ym);
-              const matchingBudget = catHistoricalBudgets.find((b) => {
-                if (b.isRecurring) {
-                  const bFrom = b.effectiveFrom ? parsePeriodRange(b.effectiveFrom).start : '1970-01-01';
-                  const bTo = b.effectiveTo ? parsePeriodRange(b.effectiveTo).end : '9999-12-31';
-                  return bFrom <= ymRange.end && bTo >= ymRange.start;
-                } else {
-                  const oneOff = b.yearMonth || b.periodKey;
-                  return oneOff === ym;
-                }
-              });
-
-              const priorBudgeted = matchingBudget ? (parseFloat(matchingBudget.amount) || 0) : row.budgeted;
-              const priorActual = priorMonthlyActuals.get(ym) || 0;
+            for (const entry of priorMonthEntries) {
+              const priorBudgeted = entry.budgeted;
+              const priorActual = priorMonthlyActuals.get(entry.ym) || 0;
               const priorRemaining = priorBudgeted - priorActual;
+              const monthCap = (priorBudgeted > 0 ? priorBudgeted : (row.budgeted || row.nativeAmount)) * 3;
 
-              // Envelope carryforward: surplus adds to carryover pool, deficit reduces it (floored at 0)
-              accumulatedCarryover = Math.max(0, accumulatedCarryover + priorRemaining);
+              // Envelope carryforward: surplus adds to carryover pool, deficit reduces it (floored at 0, capped per month at 3x)
+              accumulatedCarryover = Math.min(Math.max(0, accumulatedCarryover + priorRemaining), monthCap);
             }
 
-            // Cap accumulated carryover at 3x monthly budget to prevent unbounded runaway accumulation
-            const maxCap = (row.budgeted || row.nativeAmount) * 3;
-            accumulatedCarryover = Math.min(accumulatedCarryover, maxCap);
             rolloverCarryoverMap.set(row.categoryId, Math.round(accumulatedCarryover * 100) / 100);
           }
         }
@@ -891,12 +1016,12 @@ export async function handleGetBudgets(request: Request, userId: string, dek: Ui
         hasExplicitEverythingElse = true;
         groupedBreakout = everythingElseBreakout;
         const totalUnbudgetedActual = everythingElseBreakout.reduce((s, c) => s + c.actual, 0);
-        actual = Math.max(actual, totalUnbudgetedActual);
+        actual = actual + totalUnbudgetedActual;
       }
 
       const rolloverCarryover = rolloverCarryoverMap.get(row.categoryId) || 0;
       const availableBudget = (row.rollover && !effectiveIsIncome) ? budgeted + rolloverCarryover : budgeted;
-      const normalizedActual = effectiveIsIncome ? actual : Math.abs(actual);
+      const normalizedActual = actual;
       const remaining = effectiveIsIncome ? actual - budgeted : availableBudget - normalizedActual;
       const percentUsed = availableBudget > 0 ? (normalizedActual / availableBudget) * 100 : 0;
       const coveredCategoryIds = coveredCategoriesMap.get(row.categoryId) || [row.categoryId];

@@ -54,7 +54,7 @@ export const paystubLineItems = pgTable('paystub_line_items', {
   id: uuid('id').primaryKey().defaultRandom(),
   paystubId: uuid('paystub_id').notNull().references(() => paystubs.id, { onDelete: 'cascade' }),
   userId: text('user_id').notNull(),
-  section: text('section').notNull(), // 'earnings' | 'taxes' | 'before_tax_deductions' | 'after_tax_deductions'
+  section: text('section').notNull(), // 'earnings' | 'taxes' | 'before_tax_deductions' | 'after_tax_deductions' | 'employer_contributions'
   description: text('description').notNull(),
   amount: text('amount').notNull().default('0'),
   ytdAmount: text('ytd_amount'),

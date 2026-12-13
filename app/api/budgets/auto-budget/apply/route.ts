@@ -7,6 +7,7 @@ import { logger } from '@/lib/logger';
 import { getSessionDEK } from '@/lib/crypto-context';
 import { encryptRow, decryptField } from '@/lib/crypto';
 import { formatToCents } from '@/lib/services/account-history';
+import { getPreviousPeriodKey } from '@/lib/services/budgets/budget-calculator';
 
 export async function POST(request: Request) {
   try {
@@ -36,7 +37,13 @@ export async function POST(request: Request) {
     const targetPeriodType = (body.periodType as string) || 'monthly';
     const targetPeriodKey = (body.periodKey as string) || null;
     const isRecurring = body.isRecurring !== false;
-    const effectiveFrom = targetPeriodKey || `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+    const now = new Date();
+    const defaultEffectiveFrom = targetPeriodType === 'yearly'
+      ? String(now.getFullYear())
+      : targetPeriodType === 'quarterly'
+        ? `${now.getFullYear()}-Q${Math.floor(now.getMonth() / 3) + 1}`
+        : `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const effectiveFrom = targetPeriodKey || defaultEffectiveFrom;
 
     if (items.length === 0) {
       return NextResponse.json({ error: 'no_items', message: 'No items selected to publish' }, { status: 400 });
@@ -114,16 +121,25 @@ export async function POST(request: Request) {
       }
 
       if (overwriteExisting) {
-        // Remove or deactivate any conflicting budgets with different periodType for this category
-        await db
-          .delete(budgets)
+        // End-date conflicting budgets of other periodTypes rather than hard-deleting history
+        const conflicting = await db
+          .select({ id: budgets.id, periodType: budgets.periodType })
+          .from(budgets)
           .where(
             and(
               eq(budgets.userId, userId),
               eq(budgets.categoryId, catId),
-              ne(budgets.periodType, targetPeriodType)
+              ne(budgets.periodType, targetPeriodType),
+              isNull(budgets.effectiveTo)
             )
           );
+        for (const c of conflicting) {
+          const prevKey = getPreviousPeriodKey(c.periodType || 'monthly', effectiveFrom);
+          await db
+            .update(budgets)
+            .set({ effectiveTo: prevKey, updatedAt: new Date() })
+            .where(eq(budgets.id, c.id));
+        }
       }
 
       const encryptedData = await encryptRow(

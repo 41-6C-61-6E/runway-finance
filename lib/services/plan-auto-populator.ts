@@ -58,6 +58,9 @@ export function buildDefaultPlanSettingsValues(planId: string, userId: string) {
     charitableGiving: '0.0',
     charitableAllocationStrategy: 'tax_inefficient_first',
     allowPenaltyWithdrawals: true,
+    enableRothConversions: false,
+    rothConversionTargetCeiling: 'top_of_12',
+    avoidIrmaaCliffs: true,
   };
 }
 

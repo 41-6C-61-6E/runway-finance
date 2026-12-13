@@ -282,11 +282,11 @@ export async function detectRecurringTransactions(
   options?: { lookbackMonths?: number; referenceDate?: string }
 ): Promise<{ created: number; updated: number; totalDetected: number }> {
   const db = getDb();
-  const lookbackMonths = options?.lookbackMonths || 12;
+  const lookbackMonths = options?.lookbackMonths ?? 26;
   const referenceDate = options?.referenceDate || new Date().toISOString().split('T')[0];
 
-  const lookbackDate = new Date();
-  lookbackDate.setMonth(lookbackDate.getMonth() - lookbackMonths);
+  const lookbackDate = new Date(referenceDate + 'T00:00:00Z');
+  lookbackDate.setUTCMonth(lookbackDate.getUTCMonth() - lookbackMonths);
   const lookbackDateStr = lookbackDate.toISOString().split('T')[0];
 
   // 1. Fetch user accounts, categories, and settings for exclusion filters
@@ -295,10 +295,11 @@ export async function detectRecurringTransactions(
     .from(accounts)
     .where(eq(accounts.userId, userId));
 
-  const userCategories = await db
+  const rawUserCategories = await db
     .select()
     .from(categories)
     .where(eq(categories.userId, userId));
+  const userCategories = await decryptRows('categories', rawUserCategories, dek);
 
   const settingsRows = await db
     .select()
@@ -310,7 +311,7 @@ export async function detectRecurringTransactions(
   // Build exclusion sets
   const excludedAccountIds = new Set<string>();
   for (const acc of userAccounts) {
-    if (acc.type === 'paystub' || acc.externalId?.startsWith('virtual-')) {
+    if (acc.isHidden || acc.isExcludedFromNetWorth || acc.type === 'paystub' || acc.externalId?.startsWith('virtual-')) {
       excludedAccountIds.add(acc.id.toString());
     }
   }
@@ -338,7 +339,8 @@ export async function detectRecurringTransactions(
 
   const excludedCategoryIds = new Set<string>();
   for (const cat of userCategories) {
-    if (cat.excludeFromReports || cat.name.toLowerCase().includes('transfer')) {
+    const catName = String(cat.name || '').toLowerCase();
+    if (cat.excludeFromReports || cat.categoryType === 'transfer' || catName.includes('transfer')) {
       excludedCategoryIds.add(cat.id.toString());
     }
   }
@@ -377,6 +379,7 @@ export async function detectRecurringTransactions(
         eq(transactions.userId, userId),
         eq(transactions.deleted, false),
         eq(transactions.ignored, false),
+        eq(transactions.pending, false),
         gte(transactions.date, lookbackDateStr)
       )
     );
@@ -426,7 +429,7 @@ export async function detectRecurringTransactions(
     // Filter virtual/paystub accounts, transfers, and user exclusions
     if (tx.id && excludedTaggedTxIds.has(tx.id.toString())) continue;
     if (tx.accountId && excludedAccountIds.has(tx.accountId.toString())) continue;
-    if (tx.paystubId || (tx as any).source === 'paystub' || (tx as any).isTransfer) continue;
+    if (tx.paystubId || tx.source === 'paystub') continue;
     if (tx.categoryId && isCategoryExcluded(tx.categoryId.toString())) continue;
 
     const rawDesc = tx.payee || tx.description || '';
@@ -583,7 +586,7 @@ export async function detectRecurringTransactions(
 
     const mName = group.merchantName.toLowerCase();
     const isRetailMerchant = RETAIL_MERCHANTS.some((m) => mName.includes(m));
-    const topCatName = topCategoryId ? (userCategories.find((c) => c.id.toString() === topCategoryId)?.name.toLowerCase() || '') : '';
+    const topCatName = topCategoryId ? String(userCategories.find((c) => c.id.toString() === topCategoryId)?.name || '').toLowerCase() : '';
     const isRetailCategory = RETAIL_KEYWORDS.some((kw) => topCatName.includes(kw));
     const isExplicitSub =
       /prime|membership|subscription|sub |club|pass|plus|circle 360/i.test(group.merchantName) ||
@@ -620,13 +623,17 @@ export async function detectRecurringTransactions(
 
   const existingDecrypted = await decryptRows('recurring_transactions', existingRows, dek);
 
-  // Index existing rows by each pattern alternative (first row wins per alternative)
+  // Index existing rows by each pattern alternative + account + flowType
   const existingByPattern = new Map<string, typeof existingDecrypted[0]>();
   for (const item of existingDecrypted) {
+    const acctKey = item.accountId ?? '';
+    const flowKey = item.flowType || 'expense';
     for (const alt of (item.matchPattern || item.merchantName || '').toLowerCase().split('|')) {
       const p = alt.trim();
-      if (p && !existingByPattern.has(p)) {
-        existingByPattern.set(p, item);
+      if (!p) continue;
+      const key = `${p}::${acctKey}::${flowKey}`;
+      if (!existingByPattern.has(key)) {
+        existingByPattern.set(key, item);
       }
     }
   }
@@ -639,7 +646,8 @@ export async function detectRecurringTransactions(
     for (const alt of candidate.matchPattern.toLowerCase().split('|')) {
       const p = alt.trim();
       if (p) {
-        const match = existingByPattern.get(p);
+        const key = `${p}::${candidate.accountId ?? ''}::${candidate.flowType}`;
+        const match = existingByPattern.get(key);
         if (match) {
           existing = match;
           break;
@@ -1271,15 +1279,17 @@ export async function getUpcomingBills(
         ? 7
         : item.frequency === 'biweekly'
           ? 14
-          : item.frequency === 'monthly'
-            ? 30
-            : item.frequency === 'quarterly'
-              ? 91
-              : item.frequency === 'semi_annual'
-                ? 182
-                : item.frequency === 'annual'
-                  ? 365
-                  : 30;
+          : item.frequency === 'semi_monthly'
+            ? 15
+            : item.frequency === 'monthly'
+              ? 30
+              : item.frequency === 'quarterly'
+                ? 91
+                : item.frequency === 'semi_annual'
+                  ? 182
+                  : item.frequency === 'annual'
+                    ? 365
+                    : 30;
     const maxIterations = Math.min(104, Math.ceil(daysAhead / periodDays) + 1);
 
     const origAnchorDate = new Date((item.lastDate || item.nextExpectedDate) + 'T00:00:00Z');

@@ -18,6 +18,7 @@ import type { AccountData, CalculationTrace } from '@/lib/types/financial';
 import { PageHeader } from '@/components/page-header';
 import { TableScroll } from '@/components/ui/table-scroll';
 import { formatAmount, formatCompactCurrency } from '@/lib/utils/format';
+import { getCurrentMonth } from '@/lib/utils/date';
 
 interface FetchedData {
   accounts: AccountData[];
@@ -274,7 +275,7 @@ export default function FinancialLogicPage() {
           fetch('/api/cash-flow/summary'),
           fetch('/api/real-estate'),
           fetch('/api/investments'),
-          fetch('/api/cash-flow/budgets?month=' + new Date().toISOString().slice(0, 7)),
+          fetch('/api/cash-flow/budgets?month=' + getCurrentMonth()),
           fetch('/api/financial-goals'),
           fetch('/api/retirement/plans'),
         ]);
@@ -298,8 +299,24 @@ export default function FinancialLogicPage() {
         const expenseActual = expenseItems.reduce((s: number, b: any) => s + (parseFloat(b.actual ?? 0) || 0), 0);
 
         // Sum goals with dynamic allocated amounts for linked accounts
-        const totalTarget = Array.isArray(goals) ? goals.reduce((s: number, g: any) => s + (parseFloat(g.targetAmount) || 0), 0) : 0;
-        const totalCurrent = Array.isArray(goals) ? goals.reduce((s: number, g: any) => s + (parseFloat(g.allocatedAmount ?? g.currentAmount) || 0), 0) : 0;
+        let totalTarget = 0;
+        let totalCurrent = 0;
+        if (Array.isArray(goals)) {
+          for (const g of goals as any[]) {
+            const target = parseFloat(g.targetAmount) || 0;
+            const initial = parseFloat(g.initialAmount) || 0;
+            const liveAmount = parseFloat(g.allocatedAmount ?? g.currentAmount) || 0;
+            if (g.type === 'payoff') {
+              const toPayOff = Math.max(0, initial - target);
+              const paidOff = Math.max(0, Math.min(toPayOff, initial - liveAmount));
+              totalTarget += toPayOff;
+              totalCurrent += paidOff;
+            } else {
+              totalTarget += Math.max(0, target);
+              totalCurrent += Math.max(0, Math.min(target, liveAmount));
+            }
+          }
+        }
 
         // Compute FIRE metrics
         const reportableFireAccounts = accounts.filter(
@@ -312,7 +329,8 @@ export default function FinancialLogicPage() {
 
         const primaryPlan = Array.isArray(plans) && plans.length > 0 ? plans[0] : null;
         const targetAnnualExpenses = primaryPlan?.annualRetirementExpenses ?? (expenseActual > 0 ? expenseActual * 12 : 40000);
-        const safeWithdrawalRate = primaryPlan?.safeWithdrawalRate ?? 0.04;
+        const rawSwr = primaryPlan?.safeWithdrawalRate ?? (primaryPlan?.fiTargetMultiplier ? 1 / primaryPlan.fiTargetMultiplier : 0.04);
+        const safeWithdrawalRate = rawSwr > 1 ? rawSwr / 100 : rawSwr;
         const fireNumber = safeWithdrawalRate > 0 ? targetAnnualExpenses / safeWithdrawalRate : 1000000;
         const percentToFire = fireNumber > 0 ? (currentInvestableAssets / fireNumber) * 100 : 0;
         const annualSavings = Math.max(0, (cashFlow.totalIncome ?? 0) - (cashFlow.totalExpenses ?? 0)) * 12;
@@ -321,11 +339,11 @@ export default function FinancialLogicPage() {
         if (currentInvestableAssets >= fireNumber) {
           yearsToFI = 0;
         } else {
+          const denomVal = expectedGrowthRate * currentInvestableAssets + annualSavings;
+          const numerVal = expectedGrowthRate * fireNumber + annualSavings;
           const denom = Math.log(1 + expectedGrowthRate);
-          const num = Math.log(
-            (expectedGrowthRate * fireNumber + annualSavings) /
-            (expectedGrowthRate * currentInvestableAssets + annualSavings)
-          );
+          const ratio = denomVal > 0 ? numerVal / denomVal : 0;
+          const num = ratio > 1 ? Math.log(ratio) : 0;
           yearsToFI = denom > 0 && num > 0
             ? num / denom
             : (annualSavings > 0 ? (fireNumber - currentInvestableAssets) / annualSavings : 99);

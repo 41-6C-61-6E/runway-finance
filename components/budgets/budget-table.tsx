@@ -601,12 +601,15 @@ export function BudgetTable({ targetCategoryId }: { targetCategoryId?: string | 
                       const isTargetMet = b.remaining >= 0;
                       const envSub = envelopeSubText(b);
                       const envRange = getBudgetRangeOverride(b);
+                      const isIncomeAchieved = isEnvelope(b) && (b.envelopeSpent ?? 0) >= (b.nativeAmount ?? b.budgeted);
                       const envMeta = isEnvelope(b) && b.envelopeStatus ? ENVELOPE_STATUS_META[b.envelopeStatus] : null;
-                      const incomeProgressColor = envMeta
-                        ? envMeta.barClass
-                        : isTargetMet
-                          ? 'budget-progress-fill'
-                          : 'bg-amber-500';
+                      const incomeProgressColor = isIncomeAchieved
+                        ? 'budget-progress-fill'
+                        : envMeta
+                          ? envMeta.barClass
+                          : isTargetMet
+                            ? 'budget-progress-fill'
+                            : 'bg-amber-500';
                       return (
                         <tr key={b.id} data-budget-category-id={b.categoryId} className="border-b border-border hover:bg-accent/20 transition-colors group/row">
                           <td className={`px-3 sm:px-4 py-2 sm:py-2.5 min-w-0 ${flashCategoryId === b.categoryId ? 'bg-primary/10' : ''}`}>
@@ -643,7 +646,7 @@ export function BudgetTable({ targetCategoryId }: { targetCategoryId?: string | 
                               </div>
                             )}
                           </td>
-                          <td className="px-1.5 sm:px-2 py-2 sm:py-2.5 text-right font-mono text-foreground blur-number whitespace-nowrap text-xs sm:text-sm">{renderBudgetCell(b)}</td>
+                          <td className="px-1.5 sm:px-2 py-2 sm:py-2.5 text-right font-mono text-foreground blur-number whitespace-nowrap text-xs sm:text-sm">{renderBudgetCell(b, periodType)}</td>
                           <td className="px-1.5 sm:px-2 py-2 sm:py-2.5 text-right font-mono blur-number whitespace-nowrap text-xs sm:text-sm">
                             {isEnvelope(b) && envSub ? (
                               <span className="text-[10px] font-sans text-muted-foreground block truncate" title={envSub ?? undefined}>{envSub}</span>
@@ -780,12 +783,12 @@ export function BudgetTable({ targetCategoryId }: { targetCategoryId?: string | 
                               )}
                               {b.notes && <div className="text-[10px] text-muted-foreground mt-0.5 ml-4 sm:ml-4.5 truncate">{b.notes}</div>}
                             </td>
-                            <td className="px-1.5 sm:px-2 py-2 sm:py-2.5 text-right font-mono text-foreground blur-number whitespace-nowrap text-xs sm:text-sm">{renderBudgetCell(b)}</td>
+                            <td className="px-1.5 sm:px-2 py-2 sm:py-2.5 text-right font-mono text-foreground blur-number whitespace-nowrap text-xs sm:text-sm">{renderBudgetCell(b, periodType)}</td>
                             <td className="px-1.5 sm:px-2 py-2 sm:py-2.5 text-right font-mono blur-number whitespace-nowrap text-xs sm:text-sm">
                               {isEnvelope(b) && envSub ? (
                                 <span className="text-[10px] font-sans text-muted-foreground block truncate" title={envSub ?? undefined}>{envSub}</span>
                               ) : (
-                                <span className="text-foreground blur-number block truncate">{formatCurrency(b.type === 'income' ? b.actual : Math.abs(b.actual))}</span>
+                                <span className="text-foreground blur-number block truncate">{formatCurrency(b.actual)}</span>
                               )}
                             </td>
                             {showVarianceCol && (

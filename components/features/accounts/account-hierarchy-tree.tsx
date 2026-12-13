@@ -297,8 +297,8 @@ const getTrendStats = useCallback((accs: Account[]) => {
     return sum;
   });
 
-  const starting = points.length > 0 ? Math.abs(points[0]) : 0;
-  const current = points.length > 0 ? Math.abs(points[points.length - 1]) : 0;
+  const starting = points.length > 0 ? (isLiab ? Math.abs(points[0]) : points[0]) : 0;
+  const current = points.length > 0 ? (isLiab ? Math.abs(points[points.length - 1]) : points[points.length - 1]) : 0;
 
   let change = 0;
   let percentChange = 0;
@@ -306,11 +306,11 @@ const getTrendStats = useCallback((accs: Account[]) => {
 
   if (isLiab) {
     change = current - starting;
-    percentChange = starting !== 0 ? (change / starting) * 100 : 0;
+    percentChange = starting !== 0 ? (change / Math.abs(starting)) * 100 : 0;
     isPositive = change <= 0;
   } else {
     change = current - starting;
-    percentChange = starting !== 0 ? (change / starting) * 100 : 0;
+    percentChange = starting !== 0 ? (change / Math.abs(starting)) * 100 : 0;
     isPositive = change >= 0;
   }
 

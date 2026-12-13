@@ -392,11 +392,16 @@ const TIMESTAMP_KEYS = new Set([
   'createdAt',
   'updatedAt',
   'lastSyncAt',
+  'lastSyncedAt',
   'balanceDate',
   'startedAt',
   'completedAt',
   'expiresAt',
   'emailVerified',
+  'sentAt',
+  'readAt',
+  'windowStart',
+  'aiAdviceConsentAt',
 ]);
 
 function restoreTimestamps<T extends Record<string, any>>(row: T): T {

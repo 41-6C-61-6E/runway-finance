@@ -82,7 +82,7 @@ export const periodComparisonPack: AskPack<PeriodComparisonParams> = {
       const income = inRange.reduce((sum, f) => sum + f.income, 0);
       const expenses = inRange.reduce((sum, f) => sum + f.expenses, 0);
       const net = inRange.reduce((sum, f) => sum + f.netCashFlow, 0);
-      const savingsRate = income > 0 ? (Math.max(0, net) / income) * 100 : 0;
+      const savingsRate = income > 0 ? (net / income) * 100 : 0;
       return { income, expenses, net, savingsRate };
     };
 

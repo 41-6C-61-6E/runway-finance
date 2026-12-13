@@ -8,7 +8,7 @@ exports[`Format Utilities Characterization Matrix > characterizes formatAmount e
   },
   {
     "input": "0",
-    "output": "-$0.00",
+    "output": "$0.00",
   },
   {
     "input": "1",
@@ -60,11 +60,11 @@ exports[`Format Utilities Characterization Matrix > characterizes formatAmount e
   },
   {
     "input": "Infinity",
-    "output": "$∞",
+    "output": "$0.00",
   },
   {
     "input": "-Infinity",
-    "output": "-$∞",
+    "output": "$0.00",
   },
   {
     "input": "null",
@@ -85,7 +85,7 @@ exports[`Format Utilities Characterization Matrix > characterizes formatBalance 
   },
   {
     "input": "0",
-    "output": "-$0",
+    "output": "$0",
   },
   {
     "input": "1",
@@ -101,7 +101,7 @@ exports[`Format Utilities Characterization Matrix > characterizes formatBalance 
   },
   {
     "input": "-0.05",
-    "output": "-$0",
+    "output": "$0",
   },
   {
     "input": "1234.56",
@@ -137,11 +137,11 @@ exports[`Format Utilities Characterization Matrix > characterizes formatBalance 
   },
   {
     "input": "Infinity",
-    "output": "$∞",
+    "output": "$0",
   },
   {
     "input": "-Infinity",
-    "output": "-$∞",
+    "output": "$0",
   },
   {
     "input": "null",
@@ -178,7 +178,7 @@ exports[`Format Utilities Characterization Matrix > characterizes formatCompactC
   },
   {
     "input": "-0.05",
-    "output": "-$0",
+    "output": "$0",
   },
   {
     "input": "1234.56",
@@ -190,7 +190,7 @@ exports[`Format Utilities Characterization Matrix > characterizes formatCompactC
   },
   {
     "input": "999999.99",
-    "output": "$1000k",
+    "output": "$1M",
   },
   {
     "input": "1000000",
@@ -214,11 +214,11 @@ exports[`Format Utilities Characterization Matrix > characterizes formatCompactC
   },
   {
     "input": "Infinity",
-    "output": "$InfinityB",
+    "output": "$0",
   },
   {
     "input": "-Infinity",
-    "output": "-$InfinityB",
+    "output": "$0",
   },
   {
     "input": "null",
@@ -239,7 +239,7 @@ exports[`Format Utilities Characterization Matrix > characterizes formatCurrency
   },
   {
     "input": "0",
-    "output": "-$0",
+    "output": "$0",
   },
   {
     "input": "1",
@@ -255,7 +255,7 @@ exports[`Format Utilities Characterization Matrix > characterizes formatCurrency
   },
   {
     "input": "-0.05",
-    "output": "-$0",
+    "output": "$0",
   },
   {
     "input": "1234.56",
@@ -291,11 +291,11 @@ exports[`Format Utilities Characterization Matrix > characterizes formatCurrency
   },
   {
     "input": "Infinity",
-    "output": "$∞",
+    "output": "$0",
   },
   {
     "input": "-Infinity",
-    "output": "-$∞",
+    "output": "$0",
   },
   {
     "input": "null",
@@ -403,11 +403,11 @@ exports[`Format Utilities Characterization Matrix > characterizes formatPercent 
   },
   {
     "input": "Infinity",
-    "output": "+Infinity%",
+    "output": "+0.00%",
   },
   {
     "input": "-Infinity",
-    "output": "-Infinity%",
+    "output": "+0.00%",
   },
   {
     "input": "null",
@@ -480,11 +480,11 @@ exports[`Format Utilities Characterization Matrix > characterizes formatPlainPer
   },
   {
     "input": "Infinity",
-    "output": "Infinity%",
+    "output": "0%",
   },
   {
     "input": "-Infinity",
-    "output": "-Infinity%",
+    "output": "0%",
   },
   {
     "input": "null",
@@ -504,7 +504,7 @@ exports[`Format Utilities Characterization Matrix > characterizes roundToCents e
     "input": "0",
   },
   {
-    "cents": -0,
+    "cents": 0,
     "input": "0",
   },
   {
@@ -556,11 +556,11 @@ exports[`Format Utilities Characterization Matrix > characterizes roundToCents e
     "input": "NaN",
   },
   {
-    "cents": Infinity,
+    "cents": 0,
     "input": "Infinity",
   },
   {
-    "cents": -Infinity,
+    "cents": 0,
     "input": "-Infinity",
   },
   {

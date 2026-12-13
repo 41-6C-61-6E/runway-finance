@@ -100,7 +100,7 @@ export async function getEarliestTransactionDate(
 export async function getAccountEarliestCalculationDate(
   accountId: string,
   userId: string,
-  metadata?: string | null,
+  metadata?: string | Record<string, unknown> | null,
   dek?: Uint8Array
 ): Promise<string> {
   const db = getDb();
@@ -123,17 +123,24 @@ export async function getAccountEarliestCalculationDate(
     .limit(1);
   const earliestRealDate = earliestReal ? String(earliestReal.date) : null;
 
-  // 3. Get purchase/origination date from metadata
+  // 3. Get purchase/origination date from metadata (supports already-parsed object or encrypted string)
   let originationDate: string | null = null;
   if (metadata) {
     try {
-      const decryptedMeta = dek ? await decryptField(metadata, dek) : metadata;
-      if (decryptedMeta) {
-        const meta = JSON.parse(decryptedMeta);
+      let meta: Record<string, unknown> | null = null;
+      if (typeof metadata === 'object') {
+        meta = metadata;
+      } else {
+        const decryptedMeta = dek ? await decryptField(metadata, dek) : metadata;
+        if (decryptedMeta) {
+          meta = JSON.parse(decryptedMeta) as Record<string, unknown>;
+        }
+      }
+      if (meta) {
         const pDate = meta.purchaseDate || meta.loanOriginationDate || meta.originalLoanDate;
         if (pDate) originationDate = String(pDate);
       }
-    } catch (e) {}
+    } catch {}
   }
 
   const earliest = [earliestTx, earliestRealDate, originationDate]
@@ -197,11 +204,19 @@ async function getPostedTransactions(
  * Deletes real snapshots that have balance of 0 if they represent a brief dropout
  * (i.e. surrounded by non-zero balances within 5 days).
  */
+const ZERO_CLEANUP_SKIP_TYPES = new Set([
+  'credit', 'checking', 'savings', 'cash', 'hsachecking', 'loan', 'heloc', 'personal_loan', 'autoloan', 'studentloan', 'otherloan',
+]);
+
 export async function cleanupTransientZeroSnapshots(
   accountId: string,
   userId: string,
-  dek?: Uint8Array
+  dek?: Uint8Array,
+  accountType?: string
 ) {
+  if (accountType && ZERO_CLEANUP_SKIP_TYPES.has(accountType.toLowerCase())) {
+    return;
+  }
   const db = getDb();
   
   const realSnapshots = await db
@@ -272,8 +287,8 @@ export async function cleanupTransientZeroSnapshots(
         const nextDate = new Date(next.date + 'T00:00:00Z');
         const diffDays = (nextDate.getTime() - prevDate.getTime()) / (1000 * 60 * 60 * 24);
 
-        // Synced accounts (isImported = false) can be safely deleted over a wider range (up to 45 days)
-        if (diffDays <= 45) {
+        // Only remove brief <= 5 day dropouts surrounded by non-zero balances
+        if (diffDays <= 5) {
           idsToDelete.push(current.id);
         }
       }
@@ -307,9 +322,6 @@ export async function generateHistoricalAccountSnapshots(
 ): Promise<{ syntheticCount: number; skippedRealCount: number }> {
   const startedAt = Date.now();
 
-  // Retroactively clean up transient zero-balance snapshots before recalculation
-  await cleanupTransientZeroSnapshots(accountId, userId, dek);
-
   // Fetch account to see if it is a mortgage or investment
   const [account] = await getDb()
     .select({
@@ -325,6 +337,9 @@ export async function generateHistoricalAccountSnapshots(
       )
     )
     .limit(1);
+
+  // Retroactively clean up transient zero-balance snapshots before recalculation
+  await cleanupTransientZeroSnapshots(accountId, userId, dek, account?.type);
 
   const [settings] = await getDb()
     .select({ 
@@ -371,7 +386,9 @@ export async function generateHistoricalAccountSnapshots(
         const decryptedMeta = dek ? await decryptField(account.metadata, dek) : account.metadata;
         if (decryptedMeta) {
           const meta = JSON.parse(decryptedMeta);
-          ignoreSettlementTransactions = !!meta.ignoreSettlementTransactions;
+          if (typeof meta.ignoreSettlementTransactions === 'boolean') {
+            ignoreSettlementTransactions = meta.ignoreSettlementTransactions;
+          }
         }
       } catch (err) {
         logger.warn(`${LOG_TAG} Failed to decrypt metadata for investment account`, { accountId, err });
@@ -601,6 +618,7 @@ export async function generateHistoricalAccountSnapshots(
       }
     }
     const amount = parseFloat(amountStr);
+    if (!Number.isFinite(amount)) continue;
 
     let descriptionStr = '';
     if (tx.description) {
@@ -694,9 +712,10 @@ export async function generateHistoricalAccountSnapshots(
     for (const tx of dayTxs) {
       if (isMortgage) {
         const descLower = tx.description.toLowerCase();
+        const absTxAmt = Math.abs(tx.amount);
         let isPymt = descLower.includes('monthly payment') || descLower.includes('mortgage payment') || descLower.includes('mortgage pymt');
         if (!isPymt && expectedPayment > 0) {
-          const ratio = tx.amount / expectedPayment;
+          const ratio = absTxAmt / expectedPayment;
           if (ratio > 0.85 && ratio < 1.15 && !descLower.includes('additional') && !descLower.includes('extra') && !descLower.includes('payoff')) {
             isPymt = true;
           }
@@ -705,7 +724,7 @@ export async function generateHistoricalAccountSnapshots(
         if (isPymt) {
           const monthlyRate = interestRate / 100 / 12;
           const interest = Math.abs(currentBal) * monthlyRate;
-          const principalReduction = tx.amount - interest - escrowAmount;
+          const principalReduction = absTxAmt - interest - escrowAmount;
           netChange += principalReduction;
         } else {
           netChange += tx.amount;
@@ -760,11 +779,38 @@ export async function generateHistoricalAccountSnapshots(
 
       while (current > startLimit) {
         const dateStr = current.toISOString().split('T')[0];
-        const dailyChange = getDailyChange(dateStr, runningBalance);
-        if (liabilityIsPositive) {
-          runningBalance += dailyChange;
+        if (isMortgage) {
+          const dayTxs = txsByDate.get(dateStr) || [];
+          const monthlyRate = interestRate / 100 / 12;
+          for (const tx of dayTxs) {
+            const descLower = tx.description.toLowerCase();
+            const absTxAmt = Math.abs(tx.amount);
+            let isPymt = descLower.includes('monthly payment') || descLower.includes('mortgage payment') || descLower.includes('mortgage pymt');
+            if (!isPymt && expectedPayment > 0) {
+              const ratio = absTxAmt / expectedPayment;
+              if (ratio > 0.85 && ratio < 1.15 && !descLower.includes('additional') && !descLower.includes('extra') && !descLower.includes('payoff')) {
+                isPymt = true;
+              }
+            }
+            if (isPymt && monthlyRate < 1) {
+              // Exact inverse of B_t = B_{t-1} * (1 + r) - (P - E) => B_{t-1} = (B_t + P - E) / (1 + r)
+              const absBefore = (Math.abs(runningBalance) + absTxAmt - escrowAmount) / (1 + monthlyRate);
+              runningBalance = liabilityIsPositive ? absBefore : -absBefore;
+            } else {
+              if (liabilityIsPositive) {
+                runningBalance += tx.amount;
+              } else {
+                runningBalance -= tx.amount;
+              }
+            }
+          }
         } else {
-          runningBalance -= dailyChange;
+          const dailyChange = getDailyChange(dateStr, runningBalance);
+          if (liabilityIsPositive) {
+            runningBalance += dailyChange;
+          } else {
+            runningBalance -= dailyChange;
+          }
         }
         runningBalance = roundToCents(runningBalance);
 

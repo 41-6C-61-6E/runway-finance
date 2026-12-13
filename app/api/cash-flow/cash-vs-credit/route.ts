@@ -9,7 +9,7 @@ import { decryptField, decryptRows } from '@/lib/crypto';
 import { filterReportableAccounts } from '@/lib/utils/account-scope';
 import { getDateRange, type TimeFrame, formatInTimezone } from '@/lib/utils/timeframe';
 
-const CASH_TYPES = ['checking', 'savings', 'other'];
+const CASH_TYPES = ['checking', 'savings', 'cash', 'hsachecking'];
 const CREDIT_TYPES = ['credit'];
 
 
@@ -87,11 +87,11 @@ export async function GET(request: Request) {
 
     const cashAccounts = reportableAccounts.filter(
       (a: any) => {
-        const type = a.type.toLowerCase();
+        const type = (a.type || '').toLowerCase();
         if (type === 'savings') {
           return includeSavings;
         }
-        return type === 'checking' || type === 'other';
+        return CASH_TYPES.includes(type) && type !== 'savings';
       }
     );
     const creditAccounts = reportableAccounts.filter(
@@ -103,7 +103,7 @@ export async function GET(request: Request) {
 
     if (accountIds.length === 0) {
       return NextResponse.json({
-        current: { cashOnHand: 0, creditCardDebt: 0, netPosition: 0, coverageRatio: 0 },
+        current: { cashOnHand: 0, creditCardDebt: 0, netPosition: 0, coverageRatio: 0, infiniteCoverage: false },
         history: [],
         accounts: { cash: [], credit: [] },
       });
@@ -113,11 +113,9 @@ export async function GET(request: Request) {
     const accountTypeMap = new Map<string, boolean>();
     for (const a of cashAccounts) {
       accountTypeMap.set(a.id, true);
-      latestByAccount.set(a.id, parseFloat(a.balance) || 0);
     }
     for (const a of creditAccounts) {
       accountTypeMap.set(a.id, false);
-      latestByAccount.set(a.id, Math.abs(parseFloat(a.balance) || 0));
     }
 
     const snapshotsConditionsBefore = [
@@ -239,9 +237,10 @@ export async function GET(request: Request) {
       ? history[history.length - 1]
       : { cashOnHand: 0, creditCardDebt: 0, netPosition: 0 };
 
+    const infiniteCoverage = latest.creditCardDebt === 0 && latest.cashOnHand > 0;
     const coverageRatio = latest.creditCardDebt > 0
       ? latest.cashOnHand / latest.creditCardDebt
-      : (latest.cashOnHand > 0 ? Infinity : 0);
+      : (infiniteCoverage ? null : 0);
 
     return NextResponse.json({
       current: {
@@ -249,6 +248,7 @@ export async function GET(request: Request) {
         creditCardDebt: latest.creditCardDebt,
         netPosition: latest.netPosition,
         coverageRatio,
+        infiniteCoverage,
       },
       history,
       accounts: {

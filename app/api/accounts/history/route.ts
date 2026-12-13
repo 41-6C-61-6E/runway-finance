@@ -7,8 +7,9 @@ import { logger } from '@/lib/logger';
 import { aggregateChartData, AggregatablePoint } from '@/lib/utils/chart-aggregation';
 import { getSessionDEK } from '@/lib/crypto-context';
 import { decryptField, decryptRows } from '@/lib/crypto';
-import { filterReportableAccounts, isAssetAccount, isLiabilityAccount, isInvestmentAccount } from '@/lib/utils/account-scope';
+import { filterReportableAccounts, isAssetAccount, isLiabilityAccount, isInvestmentAccount, isRealEstateType } from '@/lib/utils/account-scope';
 import { getDateRange, type TimeFrame, formatInTimezone } from '@/lib/utils/timeframe';
+import { convertCurrency } from '@/lib/constants/currency-rates';
 
 
 export async function GET(request: Request) {
@@ -26,12 +27,13 @@ export async function GET(request: Request) {
   const timeframe = (searchParams.get('timeframe') as TimeFrame) || '1y';
 
   const userSettingsList = await getDb()
-    .select({ timezone: userSettings.timezone })
+    .select({ timezone: userSettings.timezone, currency: userSettings.currency })
     .from(userSettings)
     .where(eq(userSettings.userId, userId))
     .limit(1);
 
   const userTz = userSettingsList[0]?.timezone || 'America/New_York';
+  const baseCurrency = userSettingsList[0]?.currency || 'USD';
 
   let [startDate, endDate] = getDateRange(timeframe);
   let earliestSnap: any[] | undefined = undefined;
@@ -110,19 +112,9 @@ export async function GET(request: Request) {
     if (!isImportInvestmentsEnabled) {
       filteredAccounts = filteredAccounts.filter(acc => !(acc.externalId?.startsWith('imported-') && isInvestmentAccount(acc.type)));
     }
-    const realEstateTypes = [
-      'realestate',
-      'primaryhome',
-      'secondaryhome',
-      'rentalproperty',
-      'commercial',
-      'land',
-      'otherrealestate'
-    ];
     if (!isRealEstateEnabled) {
       filteredAccounts = filteredAccounts.filter(acc => {
-        const isRealEstate = realEstateTypes.includes(acc.type.toLowerCase());
-        if (isRealEstate && acc.connectionId === null) {
+        if (isRealEstateType(acc.type) && acc.connectionId === null) {
           return false;
         }
         return true;
@@ -166,11 +158,39 @@ export async function GET(request: Request) {
       });
     }
 
-    // 2. Fetch baseline snapshots before the range using DISTINCT ON to only load the latest snapshot per account
+    // 2. Fetch baseline snapshots before the range using DISTINCT ON with SQL-level
+    // synthetic/imported filters so disallowed synthetic rows don't mask valid earlier real snapshots.
+    const investIds = filteredAccounts.filter(a => isInvestmentAccount(a.type)).map(a => a.id);
+    const reIds = filteredAccounts.filter(a => !isInvestmentAccount(a.type) && isRealEstateType(a.type)).map(a => a.id);
+    const stdIds = filteredAccounts.filter(a => !isInvestmentAccount(a.type) && !isRealEstateType(a.type)).map(a => a.id);
+
+    const groupVisibilityClauses = [];
+    if (investIds.length > 0) {
+      const conds = [inArray(accountSnapshots.accountId, investIds)];
+      if (!isInvestmentsEnabled) conds.push(eq(accountSnapshots.isSynthetic, false));
+      if (!isImportInvestmentsEnabled) conds.push(eq(accountSnapshots.isImported, false));
+      groupVisibilityClauses.push(and(...conds));
+    }
+    if (reIds.length > 0) {
+      const conds = [inArray(accountSnapshots.accountId, reIds)];
+      if (!isRealEstateEnabled) conds.push(eq(accountSnapshots.isSynthetic, false));
+      if (!isImportRealEstateEnabled) conds.push(eq(accountSnapshots.isImported, false));
+      groupVisibilityClauses.push(and(...conds));
+    }
+    if (stdIds.length > 0) {
+      const conds = [inArray(accountSnapshots.accountId, stdIds)];
+      if (!isNetWorthEnabled) conds.push(eq(accountSnapshots.isSynthetic, false));
+      if (!isImportNetWorthEnabled) conds.push(eq(accountSnapshots.isImported, false));
+      groupVisibilityClauses.push(and(...conds));
+    }
+
+    const visibilityFilter = groupVisibilityClauses.length > 0 ? or(...groupVisibilityClauses) : undefined;
+
     const snapshotsConditionsBefore = [
       eq(accountSnapshots.userId, userId),
       inArray(accountSnapshots.accountId, accountIds),
       lt(accountSnapshots.snapshotDate, startStr),
+      ...(visibilityFilter ? [visibilityFilter] : []),
     ];
 
     const snapshotsBefore = await getDb()
@@ -191,6 +211,7 @@ export async function GET(request: Request) {
       inArray(accountSnapshots.accountId, accountIds),
       gte(accountSnapshots.snapshotDate, startStr),
       lte(accountSnapshots.snapshotDate, endStr),
+      ...(visibilityFilter ? [visibilityFilter] : []),
     ];
 
     const snapshotsInRange = await getDb()
@@ -238,6 +259,9 @@ export async function GET(request: Request) {
         if (isInvestmentAccount(acc.type)) {
           return isImportInvestmentsEnabled;
         }
+        if (isRealEstateType(acc.type)) {
+          return isImportRealEstateEnabled;
+        }
         return isImportNetWorthEnabled;
       }
 
@@ -245,7 +269,7 @@ export async function GET(request: Request) {
         if (isInvestmentAccount(acc.type)) {
           return isInvestmentsEnabled;
         }
-        if (realEstateTypes.includes(acc.type.toLowerCase())) {
+        if (isRealEstateType(acc.type)) {
           return isRealEstateEnabled;
         }
         return isNetWorthEnabled;
@@ -338,27 +362,22 @@ export async function GET(request: Request) {
           }
         }
 
-        if (endEventDateStr && dateStr >= endEventDateStr) {
+        if (endEventDateStr && dateStr > endEventDateStr) {
           continue;
         }
 
-        const bal = latestByAccount.get(account.id)!;
+        const rawBal = latestByAccount.get(account.id)!;
+        const bal = convertCurrency(rawBal, account.currency || 'USD', baseCurrency);
 
         if (isAssetAccount(accountType)) {
-          // Assets: store as-is (positive balance = positive value)
+          // Assets: store currency-converted value
           point[account.id] = bal;
           netWorth += bal;
         } else if (isLiabilityAccount(accountType)) {
-          // Liabilities: always store as a positive absolute value.
-          // Some financial data providers (e.g. SimpleFIN) return liabilities
-          // as negative numbers. Normalising to Math.abs here ensures the
-          // client-side negation (-val) always produces the correct downward
-          // direction in charts, matching the net-worth chart API convention.
           const absBal = Math.abs(bal);
           point[account.id] = absBal;
           netWorth -= absBal;
         } else {
-          // Unknown account type — store raw balance
           point[account.id] = bal;
         }
       }

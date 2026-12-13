@@ -9,7 +9,7 @@ import { decryptField, decryptRows, encryptRow } from '@/lib/crypto';
 import { formatToCents } from '@/lib/services/account-history';
 import { ensureCategoryDiscretionaryColumn } from '@/lib/db/seed-categories';
 
-import { handleGetBudgets, getPreviousPeriodKey } from '@/lib/services/budgets/budget-calculator';
+import { handleGetBudgets, getPreviousPeriodKey, parsePeriodRange } from '@/lib/services/budgets/budget-calculator';
 
 export async function GET(request: Request) {
   const session = await auth();
@@ -82,17 +82,25 @@ export async function POST(request: Request) {
       }
     }
 
+    const isRecurringRequest = body.isRecurring !== false;
+    const duplicateConditions = [
+      eq(budgets.userId, userId),
+      eq(budgets.categoryId, targetCategoryId),
+      eq(budgets.periodType, targetPeriodType),
+      eq(budgets.isRecurring, isRecurringRequest),
+    ];
+    if (isRecurringRequest) {
+      duplicateConditions.push(isNull(budgets.effectiveTo));
+    } else if (targetPeriodKey) {
+      duplicateConditions.push(eq(budgets.yearMonth, targetPeriodKey));
+    } else {
+      duplicateConditions.push(isNull(budgets.yearMonth));
+    }
+
     const [existing] = await db
       .select()
       .from(budgets)
-      .where(
-        and(
-          eq(budgets.userId, userId),
-          eq(budgets.categoryId, targetCategoryId),
-          eq(budgets.periodType, targetPeriodType),
-          targetPeriodKey ? eq(budgets.yearMonth, targetPeriodKey) : isNull(budgets.yearMonth)
-        )
-      )
+      .where(and(...duplicateConditions))
       .limit(1);
 
     if (existing) {
@@ -180,13 +188,23 @@ export async function PATCH(request: Request) {
   const periodType = (body.periodType as string) || existing.periodType;
 
   if (existing.isRecurring && applyMode === 'future' && body.amount !== undefined) {
-    const existingFrom = existing.effectiveFrom || '1970-01';
-    if (existingFrom < currentPeriodKey) {
+    const existingDecryptedAmt = parseFloat(await decryptField(existing.amount, dek)) || 0;
+    const newAmountNum = parseFloat(String(body.amount)) || 0;
+    const existingStart = existing.effectiveFrom ? parsePeriodRange(existing.effectiveFrom).start : '1970-01-01';
+    const currentStart = parsePeriodRange(currentPeriodKey).start;
+    if (formatToCents(newAmountNum) !== formatToCents(existingDecryptedAmt) && existingStart < currentStart) {
       const prevPeriod = getPreviousPeriodKey(periodType, currentPeriodKey);
+      const existingDecryptedNotes = existing.notes
+        ? await decryptField(existing.notes, dek).catch(() => null)
+        : null;
       await db
         .update(budgets)
         .set({ effectiveTo: prevPeriod, updatedAt: new Date() })
         .where(eq(budgets.id, id));
+
+      const resolvedNotes = body.notes !== undefined
+        ? (body.notes ? String(body.notes) : null)
+        : existingDecryptedNotes;
 
       const newEncryptedData = await encryptRow('budgets', {
         userId,
@@ -195,12 +213,12 @@ export async function PATCH(request: Request) {
         yearMonth: null,
         periodKey: null,
         effectiveFrom: currentPeriodKey,
-        effectiveTo: null,
-        amount: formatToCents(parseFloat(String(body.amount)) || 0),
+        effectiveTo: existing.effectiveTo ?? null,
+        amount: formatToCents(newAmountNum),
         isRecurring: true,
         fundingAccountId: (body.fundingAccountId as string) ?? existing.fundingAccountId,
         rollover: body.rollover !== undefined ? body.rollover === true : existing.rollover,
-        notes: (body.notes as string) ?? existing.notes,
+        notes: resolvedNotes,
       }, dek);
 
       const [newBudget] = await db.insert(budgets).values(newEncryptedData).returning();
@@ -257,30 +275,41 @@ export async function DELETE(request: Request) {
     }
 
     if (action === 'purge_history') {
-      await db
-        .delete(budgets)
-        .where(
-          and(
-            eq(budgets.userId, userId),
-            or(
-              lt(budgets.effectiveTo, periodKey),
-              lt(budgets.yearMonth, periodKey)
-            )
-          )
-        );
+      const targetRange = parsePeriodRange(periodKey);
+      const userBudgets = await db
+        .select()
+        .from(budgets)
+        .where(eq(budgets.userId, userId));
 
-      await db
-        .update(budgets)
-        .set({ effectiveFrom: periodKey })
-        .where(
-          and(
-            eq(budgets.userId, userId),
-            or(
-              lt(budgets.effectiveFrom, periodKey),
-              isNull(budgets.effectiveFrom)
-            )
-          )
-        );
+      const toDeleteIds: string[] = [];
+      const toTrimIds: string[] = [];
+      for (const b of userBudgets) {
+        const endedBefore = b.effectiveTo ? parsePeriodRange(b.effectiveTo).end < targetRange.start : false;
+        const oneOffBefore = !b.isRecurring && (b.yearMonth || b.periodKey)
+          ? parsePeriodRange(b.yearMonth || b.periodKey).end < targetRange.start
+          : false;
+        if (endedBefore || oneOffBefore) {
+          toDeleteIds.push(b.id);
+        } else {
+          const startedBefore = !b.effectiveFrom || parsePeriodRange(b.effectiveFrom).start < targetRange.start;
+          if (startedBefore) {
+            toTrimIds.push(b.id);
+          }
+        }
+      }
+
+      if (toDeleteIds.length > 0) {
+        await db
+          .delete(budgets)
+          .where(and(eq(budgets.userId, userId), inArray(budgets.id, toDeleteIds)));
+      }
+
+      if (toTrimIds.length > 0) {
+        await db
+          .update(budgets)
+          .set({ effectiveFrom: periodKey })
+          .where(and(eq(budgets.userId, userId), inArray(budgets.id, toTrimIds)));
+      }
 
       return NextResponse.json({ success: true, message: 'Budget history removed' });
     }

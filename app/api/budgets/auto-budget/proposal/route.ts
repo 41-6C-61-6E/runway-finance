@@ -2,11 +2,13 @@ import { NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { accounts, budgets, categories, transactions, transactionTags, userSettings } from '@/lib/db/schema';
-import { eq, and, gte, lt, min, count, inArray } from 'drizzle-orm';
+import { eq, and, or, gte, lt, isNull, isNotNull, min, count, inArray } from 'drizzle-orm';
 import { logger } from '@/lib/logger';
 import { getSessionDEK } from '@/lib/crypto-context';
 import { decryptField } from '@/lib/crypto';
 import { ensureCategoryDiscretionaryColumn } from '@/lib/db/seed-categories';
+import { isValidYearMonth } from '@/lib/utils/date';
+import { isExcludedFromReports } from '@/lib/finance/cash-flow-classify';
 
 export async function POST(request: Request) {
   try {
@@ -39,7 +41,8 @@ export async function POST(request: Request) {
     const excludeOutliers = body.excludeOutliers === true;
     const excludeVirtualAccounts = body.excludeVirtualAccounts !== false; // checked by default
     const groupSmallCategories = body.groupSmallCategories !== false;
-    const smallCategoryThreshold = Math.max(0, parseFloat(String(body.smallCategoryThreshold ?? 50)) || 50);
+    const parsedSmallThreshold = parseFloat(String(body.smallCategoryThreshold ?? 50));
+    const smallCategoryThreshold = Number.isFinite(parsedSmallThreshold) ? Math.max(0, parsedSmallThreshold) : 50;
     const includeIncome = body.includeIncome === true;
     const onlyUnbudgeted = body.onlyUnbudgeted === true;
     const periodType = (body.periodType as string) || 'monthly';
@@ -200,8 +203,9 @@ export async function POST(request: Request) {
       }
     }
 
+    const allCatMap = new Map(decryptedCategories.map((c) => [c.id, c]));
     const validCategories = decryptedCategories.filter(
-      (c) => !c.excludeFromReports && c.categoryType !== 'transfer' && c.categoryType !== 'compound' && !excludedCategoryIds.has(c.id)
+      (c) => !isExcludedFromReports(c, allCatMap) && c.categoryType !== 'transfer' && c.categoryType !== 'compound' && !excludedCategoryIds.has(c.id)
     );
     const categoryMap = new Map(validCategories.map((c) => [c.id, c]));
 
@@ -234,11 +238,23 @@ export async function POST(request: Request) {
       }
     }
 
-    // 5. Fetch transactions within lookback period
+    // 5. Fetch transactions within lookback period (respecting accountingMonth when set)
+    const requestedStartYm = requestedStartIso.slice(0, 7);
+    const endYm = endIso.slice(0, 7);
     const txConditions = [
       eq(transactions.userId, userId),
-      gte(transactions.date, requestedStartIso),
-      lt(transactions.date, endIso),
+      or(
+        and(
+          isNotNull(transactions.accountingMonth),
+          gte(transactions.accountingMonth, requestedStartYm),
+          lt(transactions.accountingMonth, endYm),
+        ),
+        and(
+          isNull(transactions.accountingMonth),
+          gte(transactions.date, requestedStartIso),
+          lt(transactions.date, endIso),
+        ),
+      )!,
       eq(transactions.deleted, false),
       eq(transactions.pending, false),
       eq(transactions.ignored, false),
@@ -251,6 +267,7 @@ export async function POST(request: Request) {
       .select({
         id: transactions.id,
         date: transactions.date,
+        accountingMonth: transactions.accountingMonth,
         amount: transactions.amount,
         categoryId: transactions.categoryId,
         description: transactions.description,
@@ -286,7 +303,7 @@ export async function POST(request: Request) {
       const dateStr = typeof rawDate === 'string' ? rawDate : rawDate instanceof Date ? rawDate.toISOString().split('T')[0] : String(rawDate || '');
       if (!dateStr || dateStr.length < 7) continue;
 
-      const ym = dateStr.substring(0, 7);
+      const ym = isValidYearMonth(row.accountingMonth) ? row.accountingMonth : dateStr.substring(0, 7);
       const cat = categoryMap.get(row.categoryId)!;
       
       const isCompound = cat.categoryType === 'compound';
@@ -358,7 +375,7 @@ export async function POST(request: Request) {
     let totalSmallGroupMedian = 0;
     let totalSmallGroupMax = 0;
 
-    const scaledSmallThreshold = smallCategoryThreshold * periodScale;
+    const scaledSmallThreshold = smallCategoryThreshold;
 
     for (const cat of validCategories) {
       if (cat.isIncome && !includeIncome) continue;
@@ -384,20 +401,41 @@ export async function POST(request: Request) {
       const zeroMonthsCount = Math.max(0, lookbackMonthCount - monthlySumList.length);
       const paddedMonthlySums = [...monthlySumList, ...Array(zeroMonthsCount).fill(0)];
 
-      // Outlier exclusion at monthly totals level
+      // Outlier exclusion at monthly totals level (robust for small n >= 3)
       let activeMonthlySums = paddedMonthlySums;
       if (excludeOutliers && activeMonthlySums.length >= 3) {
-        const mean = activeMonthlySums.reduce((s, m) => s + m, 0) / activeMonthlySums.length;
-        const variance = activeMonthlySums.reduce((s, m) => s + Math.pow(m - mean, 2), 0) / activeMonthlySums.length;
-        const stdDev = Math.sqrt(variance);
-        const filtered = activeMonthlySums.filter((m) => Math.abs(m - mean) <= 2.0 * stdDev);
+        const calcMedian = (vals: number[]) => {
+          if (vals.length === 0) return 0;
+          const s = [...vals].sort((a, b) => a - b);
+          const m = Math.floor(s.length / 2);
+          return s.length % 2 !== 0 ? s[m] : (s[m - 1] + s[m]) / 2;
+        };
+        let filtered: number[];
+        if (activeMonthlySums.length < 5) {
+          filtered = activeMonthlySums.filter((val, idx) => {
+            const others = activeMonthlySums.filter((_, j) => j !== idx);
+            const med = calcMedian(others);
+            return med > 0 ? val <= 2.5 * med : val <= 0;
+          });
+        } else {
+          const sortedVals = [...activeMonthlySums].sort((a, b) => a - b);
+          const q1 = sortedVals[Math.floor((sortedVals.length - 1) * 0.25)];
+          const q3 = sortedVals[Math.floor((sortedVals.length - 1) * 0.75)];
+          const iqr = q3 - q1;
+          if (iqr > 0) {
+            filtered = activeMonthlySums.filter((val) => val <= q3 + 1.5 * iqr && val >= q1 - 1.5 * iqr);
+          } else {
+            const med = calcMedian(activeMonthlySums);
+            filtered = activeMonthlySums.filter((val) => (med > 0 ? val <= 2.5 * med : val <= 0));
+          }
+        }
         if (filtered.length > 0) {
           activeMonthlySums = filtered;
         }
       }
 
-      const totalSpent = monthlySumList.reduce((s, a) => s + a, 0);
-      const monthlyAverage = totalSpent / divisorMonths;
+      const filteredTotal = activeMonthlySums.reduce((s, a) => s + a, 0);
+      const monthlyAverage = activeMonthlySums.length > 0 ? filteredTotal / activeMonthlySums.length : 0;
 
       const sortedMonthly = [...activeMonthlySums].sort((a, b) => a - b);
       let monthlyMedian = 0;

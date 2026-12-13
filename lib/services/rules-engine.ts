@@ -238,35 +238,40 @@ function evaluateSingleCondition(
       const numField = parseFloat(fieldStr.replace(/[^\d.-]/g, ''));
       const numSearch = parseFloat(searchValue.replace(/[^\d.-]/g, ''));
       if (isNaN(numField) || isNaN(numSearch)) return false;
-      return (condition.field === 'amount' ? Math.abs(numField) : numField) > (condition.field === 'amount' ? Math.abs(numSearch) : numSearch);
+      const useAbs = condition.field === 'amount' && numSearch >= 0;
+      return (useAbs ? Math.abs(numField) : numField) > (useAbs ? Math.abs(numSearch) : numSearch);
     }
     case 'lt':
     case 'less_than': {
       const numField = parseFloat(fieldStr.replace(/[^\d.-]/g, ''));
       const numSearch = parseFloat(searchValue.replace(/[^\d.-]/g, ''));
       if (isNaN(numField) || isNaN(numSearch)) return false;
-      return (condition.field === 'amount' ? Math.abs(numField) : numField) < (condition.field === 'amount' ? Math.abs(numSearch) : numSearch);
+      const useAbs = condition.field === 'amount' && numSearch >= 0;
+      return (useAbs ? Math.abs(numField) : numField) < (useAbs ? Math.abs(numSearch) : numSearch);
     }
     case 'gte':
     case 'greater_than_or_equal': {
       const numField = parseFloat(fieldStr.replace(/[^\d.-]/g, ''));
       const numSearch = parseFloat(searchValue.replace(/[^\d.-]/g, ''));
       if (isNaN(numField) || isNaN(numSearch)) return false;
-      return (condition.field === 'amount' ? Math.abs(numField) : numField) >= (condition.field === 'amount' ? Math.abs(numSearch) : numSearch);
+      const useAbs = condition.field === 'amount' && numSearch >= 0;
+      return (useAbs ? Math.abs(numField) : numField) >= (useAbs ? Math.abs(numSearch) : numSearch);
     }
     case 'lte':
     case 'less_than_or_equal': {
       const numField = parseFloat(fieldStr.replace(/[^\d.-]/g, ''));
       const numSearch = parseFloat(searchValue.replace(/[^\d.-]/g, ''));
       if (isNaN(numField) || isNaN(numSearch)) return false;
-      return (condition.field === 'amount' ? Math.abs(numField) : numField) <= (condition.field === 'amount' ? Math.abs(numSearch) : numSearch);
+      const useAbs = condition.field === 'amount' && numSearch >= 0;
+      return (useAbs ? Math.abs(numField) : numField) <= (useAbs ? Math.abs(numSearch) : numSearch);
     }
     case 'eq_numeric':
     case 'equals_numeric': {
       const numField = parseFloat(fieldStr.replace(/[^\d.-]/g, ''));
       const numSearch = parseFloat(searchValue.replace(/[^\d.-]/g, ''));
       if (isNaN(numField) || isNaN(numSearch)) return false;
-      return Math.abs((condition.field === 'amount' ? Math.abs(numField) : numField) - (condition.field === 'amount' ? Math.abs(numSearch) : numSearch)) < 0.001;
+      const useAbs = condition.field === 'amount' && numSearch >= 0;
+      return Math.abs((useAbs ? Math.abs(numField) : numField) - (useAbs ? Math.abs(numSearch) : numSearch)) < 0.001;
     }
     default:
       return false;

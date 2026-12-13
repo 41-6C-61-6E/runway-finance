@@ -74,22 +74,23 @@ export function aggregateChartData<T extends AggregatablePoint>(
   if (effectiveLevel === 'daily') return data;
 
   const buckets = new Map<string, Map<string, number>>();
-  const countMap = new Map<string, number>();
+  const fieldCounts = new Map<string, Map<string, number>>();
   const sampleMap = new Map<string, T>();
 
   for (const point of data) {
     const key = getBucketKey(point.date, effectiveLevel);
     if (!buckets.has(key)) {
       buckets.set(key, new Map());
-      countMap.set(key, 0);
+      fieldCounts.set(key, new Map());
       sampleMap.set(key, point);
     }
     const bucket = buckets.get(key)!;
-    countMap.set(key, countMap.get(key)! + 1);
+    const counts = fieldCounts.get(key)!;
     for (const field of numericFields) {
       const val = point[field];
-      if (typeof val === 'number') {
+      if (typeof val === 'number' && Number.isFinite(val)) {
         bucket.set(field, (bucket.get(field) || 0) + val);
+        counts.set(field, (counts.get(field) || 0) + 1);
       }
     }
   }
@@ -97,12 +98,13 @@ export function aggregateChartData<T extends AggregatablePoint>(
   return Array.from(buckets.entries())
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([bucketKey, sums]) => {
-      const count = countMap.get(bucketKey)!;
+      const counts = fieldCounts.get(bucketKey)!;
       const sample = sampleMap.get(bucketKey)!;
       const result = { ...sample, date: getBucketDate(bucketKey, effectiveLevel) };
       for (const field of numericFields) {
         const sum = sums.get(field);
-        if (sum !== undefined) {
+        const count = counts.get(field) || 0;
+        if (sum !== undefined && count > 0) {
           const val = mode === 'sum' ? sum : sum / count;
           (result as Record<string, unknown>)[field] = Math.round(val * 100) / 100;
         }
@@ -144,17 +146,21 @@ export function calculateChartBounds(
   defaultMax = 1000,
   paddingFactor = 0.15,
 ): { maxValue: number; minValue: number } {
-  let rawMax = defaultMax;
+  let rawMax = -Infinity;
   let rawMin = 0;
+  let hasPositive = false;
   for (let i = 0; i < values.length; i++) {
     const v = values[i];
-    if (typeof v === 'number' && !isNaN(v)) {
+    if (typeof v === 'number' && Number.isFinite(v)) {
       if (v > rawMax) rawMax = v;
       if (v < rawMin) rawMin = v;
+      if (v > 0) hasPositive = true;
     }
   }
+  if (rawMax === -Infinity) rawMax = defaultMax;
+  else if (!hasPositive && rawMax <= 0) rawMax = 0;
   return {
-    maxValue: rawMax * (1 + paddingFactor),
+    maxValue: rawMax > 0 ? rawMax * (1 + paddingFactor) : 0,
     minValue: rawMin < 0 ? rawMin * (1 + paddingFactor) : 0,
   };
 }
@@ -171,12 +177,22 @@ export function computeMovingAverage<T extends Record<string, any>>(
   return data.map((point, index) => {
     const start = Math.max(0, index - windowSize + 1);
     const subset = data.slice(start, index + 1);
-    const count = subset.length;
 
     const smoothedPoint = { ...point };
     for (const field of numericFields) {
-      const sum = subset.reduce((acc, p) => acc + (parseFloat(p[field]) || 0), 0);
-      (smoothedPoint as Record<string, any>)[field] = Math.round((sum / count) * 100) / 100;
+      let sum = 0;
+      let count = 0;
+      for (const p of subset) {
+        const raw = p[field];
+        const v = typeof raw === 'number' ? raw : parseFloat(String(raw ?? ''));
+        if (Number.isFinite(v)) {
+          sum += v;
+          count++;
+        }
+      }
+      if (count > 0) {
+        (smoothedPoint as Record<string, unknown>)[field] = Math.round((sum / count) * 100) / 100;
+      }
     }
     return smoothedPoint;
   });
@@ -200,12 +216,20 @@ export function computeMedianFilter<T extends Record<string, any>>(
 
     const smoothedPoint = { ...point };
     for (const field of numericFields) {
-      const values = subset.map((p) => parseFloat(p[field]) || 0).sort((a, b) => a - b);
-      const mid = Math.floor(values.length / 2);
-      const median = values.length % 2 !== 0
-        ? values[mid]
-        : (values[mid - 1] + values[mid]) / 2;
-      (smoothedPoint as Record<string, any>)[field] = Math.round(median * 100) / 100;
+      const values = subset
+        .map((p) => {
+          const raw = p[field];
+          return typeof raw === 'number' ? raw : parseFloat(String(raw ?? ''));
+        })
+        .filter((v) => Number.isFinite(v))
+        .sort((a, b) => a - b);
+      if (values.length > 0) {
+        const mid = Math.floor(values.length / 2);
+        const median = values.length % 2 !== 0
+          ? values[mid]
+          : (values[mid - 1] + values[mid]) / 2;
+        (smoothedPoint as Record<string, unknown>)[field] = Math.round(median * 100) / 100;
+      }
     }
     return smoothedPoint;
   });

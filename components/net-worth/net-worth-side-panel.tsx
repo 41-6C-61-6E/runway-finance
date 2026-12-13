@@ -59,8 +59,8 @@ interface InvestmentHistoryResponse {
 
 
 const LIQUID_TYPES = new Set([
-  'checking', 'savings', 'hsachecking', 'investment', 'brokerage',
-  'otherinvestment', 'otherInvestment', 'crypto', 'metals',
+  'checking', 'savings', 'cash', 'hsachecking', 'investment', 'brokerage',
+  'otherinvestment', 'crypto', 'metals',
 ]);
 
 const MILESTONE_TIERS = [
@@ -190,9 +190,9 @@ export function NetWorthSidePanel() {
   }, [chartData]);
 
   const deltas = useMemo(() => {
-    if (processedData.length < 2) return { assets: 0, liabilities: 0, netWorth: 0, pctAssets: 0, pctLiabilities: 0, pctNetWorth: 0 };
-    const cur = processedData[processedData.length - 1];
-    const prev = processedData[0];
+    if (chartData.length < 2) return { assets: 0, liabilities: 0, netWorth: 0, pctAssets: 0, pctLiabilities: 0, pctNetWorth: 0 };
+    const cur = chartData[chartData.length - 1];
+    const prev = chartData[0];
     const dAssets = cur.totalAssets - prev.totalAssets;
     const dLiabilities = cur.totalLiabilities - prev.totalLiabilities;
     const dNetWorth = cur.netWorth - prev.netWorth;
@@ -200,28 +200,33 @@ export function NetWorthSidePanel() {
       assets: dAssets,
       liabilities: dLiabilities,
       netWorth: dNetWorth,
-      pctAssets: prev.totalAssets !== 0 ? (dAssets / prev.totalAssets) * 100 : 0,
-      pctLiabilities: prev.totalLiabilities !== 0 ? (dLiabilities / prev.totalLiabilities) * 100 : 0,
-      pctNetWorth: prev.netWorth !== 0 ? (dNetWorth / prev.netWorth) * 100 : 0,
+      pctAssets: prev.totalAssets !== 0 ? (dAssets / Math.abs(prev.totalAssets)) * 100 : 0,
+      pctLiabilities: prev.totalLiabilities !== 0 ? (dLiabilities / Math.abs(prev.totalLiabilities)) * 100 : 0,
+      pctNetWorth: prev.netWorth !== 0 ? (dNetWorth / Math.abs(prev.netWorth)) * 100 : 0,
     };
-  }, [processedData]);
+  }, [chartData]);
 
   // Debt-to-Asset Ratio & Rating calculation matching old DebtToAssetRatio card
   const { rawRatio, debtPct, rating } = useMemo(() => {
-    const raw = totals.totalAssets > 0 ? totals.totalLiabilities / totals.totalAssets : 0;
+    const raw = totals.totalAssets > 0
+      ? totals.totalLiabilities / totals.totalAssets
+      : totals.totalLiabilities > 0
+        ? Infinity
+        : 0;
     return {
       rawRatio: raw,
-      debtPct: raw * 100,
+      debtPct: raw === Infinity ? Infinity : raw * 100,
       rating: getDebtRatioRating(raw),
     };
   }, [totals.totalAssets, totals.totalLiabilities]);
 
   // Asset proportion calculation
   const assetRatio = useMemo(() => {
-    const sum = totals.totalAssets + totals.totalLiabilities;
-    if (sum === 0) return { assetPct: 100, liabilityPct: 0 };
+    const posAssets = Math.max(0, totals.totalAssets);
+    const sum = posAssets + totals.totalLiabilities;
+    if (sum === 0) return { assetPct: totals.totalLiabilities > 0 ? 0 : 100, liabilityPct: totals.totalLiabilities > 0 ? 100 : 0 };
     return {
-      assetPct: (totals.totalAssets / sum) * 100,
+      assetPct: (posAssets / sum) * 100,
       liabilityPct: (totals.totalLiabilities / sum) * 100,
     };
   }, [totals.totalAssets, totals.totalLiabilities]);
@@ -238,7 +243,7 @@ export function NetWorthSidePanel() {
       if (!isAssetAccount(acc.type)) continue;
       const balance = typeof acc.balance === 'string' ? parseFloat(acc.balance) : acc.balance;
       const converted = convertCurrency(balance, acc.currency || 'USD', baseCurrency);
-      if (LIQUID_TYPES.has(acc.type)) {
+      if (LIQUID_TYPES.has(acc.type.toLowerCase())) {
         liquid += converted;
       } else {
         illiquid += converted;
@@ -303,12 +308,12 @@ export function NetWorthSidePanel() {
               content={
                 <>
                   <TooltipHeader>Total Net Worth Calculation</TooltipHeader>
-                  <TooltipRow label="Total Assets" value={formatCurrency(totals.totalAssets)} color="var(--color-chart-1)" />
-                  <TooltipRow label="Total Liabilities" value={formatCurrency(totals.totalLiabilities)} color="var(--color-destructive)" />
+                  <TooltipRow label="Total Assets" value={formatCurrency(totals.totalAssets, baseCurrency)} color="var(--color-chart-1)" />
+                  <TooltipRow label="Total Liabilities" value={formatCurrency(totals.totalLiabilities, baseCurrency)} color="var(--color-destructive)" />
                   <div className="mt-2 border-t border-border/40 pt-1.5">
                     <TooltipRow
                       label="1-Year Growth"
-                      value={`${deltas.netWorth >= 0 ? '+' : ''}${formatCurrency(deltas.netWorth)} (${formatPlainPercent(deltas.pctNetWorth)})`}
+                      value={`${deltas.netWorth >= 0 ? '+' : ''}${formatCurrency(deltas.netWorth, baseCurrency)} (${formatPlainPercent(deltas.pctNetWorth)})`}
                       color={deltas.netWorth >= 0 ? 'var(--color-chart-1)' : 'var(--color-status-negative)'}
                     />
                   </div>
@@ -325,7 +330,7 @@ export function NetWorthSidePanel() {
                 </div>
               <div className="flex flex-col">
                 <span className="text-2xl sm:text-3xl font-extrabold text-foreground font-mono blur-number">
-                  {formatCurrency(totals.netWorth)}
+                  {formatCurrency(totals.netWorth, baseCurrency)}
                 </span>
                 <Link
                   href={buildWealthFlowLink({ timeframe: '365d' })}
@@ -341,7 +346,7 @@ export function NetWorthSidePanel() {
                       )}
                     >
                       {deltas.netWorth >= 0 ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
-                      <span className="blur-number">{formatCurrency(Math.abs(deltas.netWorth))}</span>
+                      <span className="blur-number">{formatCurrency(Math.abs(deltas.netWorth), baseCurrency)}</span>
                       <span className="opacity-80">({deltas.pctNetWorth >= 0 ? '+' : ''}{formatPlainPercent(deltas.pctNetWorth)})</span>
                     </div>
                     <span className="text-[11px] text-muted-foreground group-hover:text-primary transition-colors">past 1 year</span>
@@ -357,10 +362,10 @@ export function NetWorthSidePanel() {
               content={
                 <>
                   <TooltipHeader>Assets vs. Liabilities</TooltipHeader>
-                  <TooltipRow label="Total Assets" value={`${formatCurrency(totals.totalAssets)} (${formatPlainPercent(assetRatio.assetPct)})`} color="var(--color-chart-1)" />
-                  <TooltipRow label="Total Liabilities" value={`${formatCurrency(totals.totalLiabilities)} (${formatPlainPercent(assetRatio.liabilityPct)})`} color="var(--color-destructive)" />
+                  <TooltipRow label="Total Assets" value={`${formatCurrency(totals.totalAssets, baseCurrency)} (${formatPlainPercent(assetRatio.assetPct)})`} color="var(--color-chart-1)" />
+                  <TooltipRow label="Total Liabilities" value={`${formatCurrency(totals.totalLiabilities, baseCurrency)} (${formatPlainPercent(assetRatio.liabilityPct)})`} color="var(--color-destructive)" />
                   <div className="mt-2 border-t border-border/40 pt-1.5">
-                    <TooltipRow label="Net Worth" value={formatCurrency(totals.netWorth)} color="var(--color-chart-1)" />
+                    <TooltipRow label="Net Worth" value={formatCurrency(totals.netWorth, baseCurrency)} color="var(--color-chart-1)" />
                   </div>
                 </>
               }
@@ -396,9 +401,9 @@ export function NetWorthSidePanel() {
               content={
                 <>
                   <TooltipHeader>Debt-to-Asset Ratio</TooltipHeader>
-                  <TooltipRow label="Liabilities" value={formatCurrency(totals.totalLiabilities)} color="var(--color-destructive)" />
-                  <TooltipRow label="Assets" value={formatCurrency(totals.totalAssets)} color="var(--color-chart-1)" />
-                  <TooltipRow label="Ratio" value={formatPlainPercent(debtPct)} color="var(--color-primary)" />
+                  <TooltipRow label="Liabilities" value={formatCurrency(totals.totalLiabilities, baseCurrency)} color="var(--color-destructive)" />
+                  <TooltipRow label="Assets" value={formatCurrency(totals.totalAssets, baseCurrency)} color="var(--color-chart-1)" />
+                  <TooltipRow label="Ratio" value={debtPct === Infinity ? '>100%' : formatPlainPercent(debtPct)} color="var(--color-primary)" />
                   <div className="mt-2 border-t border-border/40 pt-1.5 space-y-1">
                     <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Benchmark</div>
                     <div className="flex justify-between gap-4 text-[11px] font-mono"><span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-status-positive" />Excellent: &lt;35%</span><span>Healthy</span></div>
@@ -419,7 +424,7 @@ export function NetWorthSidePanel() {
                   </span>
                   <div className="flex items-center gap-2">
                     <span className="text-base font-extrabold text-foreground font-mono blur-number">
-                      {debtPct.toFixed(0)}%
+                      {debtPct === Infinity ? '>100%' : `${debtPct.toFixed(0)}%`}
                     </span>
                     <span className={cn('text-[11px] font-bold px-2 py-0.5 rounded-full border font-mono', rating.badgeClass)}>
                       {rating.label}
@@ -429,7 +434,7 @@ export function NetWorthSidePanel() {
                 <div className="h-2.5 w-full bg-muted/50 rounded-full overflow-hidden">
                   <div
                     className={cn('h-full transition-all duration-500 rounded-full', rating.barClass)}
-                    style={{ width: `${Math.min(debtPct, 100)}%` }}
+                    style={{ width: `${debtPct === Infinity ? 100 : Math.min(debtPct, 100)}%` }}
                   />
                 </div>
               </div>
@@ -443,8 +448,8 @@ export function NetWorthSidePanel() {
                 content={
                   <>
                     <TooltipHeader>Liquid vs. Illiquid Assets</TooltipHeader>
-                    <TooltipRow label="Liquid" value={`${formatCurrency(liquidity.liquid)} (${formatPlainPercent(liquidity.liquidPct)})`} color="var(--color-chart-2)" />
-                    <TooltipRow label="Illiquid" value={`${formatCurrency(liquidity.illiquid)} (${formatPlainPercent(liquidity.illiquidPct)})`} color="var(--color-chart-4)" />
+                    <TooltipRow label="Liquid" value={`${formatCurrency(liquidity.liquid, baseCurrency)} (${formatPlainPercent(liquidity.liquidPct)})`} color="var(--color-chart-2)" />
+                    <TooltipRow label="Illiquid" value={`${formatCurrency(liquidity.illiquid, baseCurrency)} (${formatPlainPercent(liquidity.illiquidPct)})`} color="var(--color-chart-4)" />
                     <div className="mt-2 border-t border-border/40 pt-1.5 space-y-1">
                       <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Classification</div>
                       <div className="text-[11px] text-muted-foreground">Liquid: Checking, savings, brokerage, crypto, metals</div>
@@ -486,11 +491,11 @@ export function NetWorthSidePanel() {
               content={
                 <>
                   <TooltipHeader>Net Worth Milestone</TooltipHeader>
-                  <TooltipRow label="Current Net Worth" value={formatCurrency(milestone.netWorth)} color="var(--color-chart-1)" />
+                  <TooltipRow label="Current Net Worth" value={formatCurrency(milestone.netWorth, baseCurrency)} color="var(--color-chart-1)" />
                   <TooltipRow label="Previous Milestone" value={milestone.previousLabel} color="var(--color-muted-foreground)" />
                   <TooltipRow label="Next Milestone" value={milestone.label} color="var(--color-primary)" />
                   <div className="mt-2 border-t border-border/40 pt-1.5">
-                    <TooltipRow label="Remaining" value={formatCurrency(milestone.remaining)} color="var(--color-chart-5)" />
+                    <TooltipRow label="Remaining" value={formatCurrency(milestone.remaining, baseCurrency)} color="var(--color-chart-5)" />
                     <TooltipRow label="Progress" value={formatPlainPercent(milestone.progress)} color="var(--color-primary)" />
                   </div>
                 </>
@@ -504,7 +509,7 @@ export function NetWorthSidePanel() {
                     <Info className="w-3 h-3 text-muted-foreground/50 hover:text-muted-foreground transition-colors shrink-0" />
                   </span>
                   <span className="text-muted-foreground font-mono text-[11px] blur-number">
-                    {formatCurrency(milestone.remaining)} to go
+                    {formatCurrency(milestone.remaining, baseCurrency)} to go
                   </span>
                 </div>
                 <div className="flex items-baseline justify-between">

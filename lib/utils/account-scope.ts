@@ -1,6 +1,7 @@
 export const ASSET_ACCOUNT_TYPES = [
   'checking',
   'savings',
+  'cash',
   'investment',
   'other',
   'brokerage',
@@ -56,12 +57,27 @@ import { roundToCents } from '@/lib/utils/format';
 export const REAL_ESTATE_TYPES = REAL_ESTATE_SUBTYPES;
 
 export const SYNCABLE_TYPES = [
-  'realestate', 'primaryhome', 'secondaryhome', 'rentalproperty', 'commercial', 'land', 'otherrealestate', 'crypto', 'metals'
+  'realestate', 'primaryhome', 'secondaryhome', 'rentalproperty', 'commercial', 'land', 'otherrealestate',
+  'single-family', 'condo', 'townhouse', 'multi-family',
+  'crypto', 'metals',
 ] as const;
+
+export const MODEL_SNAPSHOT_TYPES = [
+  ...REAL_ESTATE_SUBTYPES,
+  'vehicle',
+  'metals',
+  'mortgage',
+] as const;
+
+export function isRealEstateType(type?: string | null): boolean {
+  if (!type) return false;
+  return (REAL_ESTATE_SUBTYPES as readonly string[]).includes(type.toLowerCase());
+}
 
 export const ASSET_CATEGORY_MAP: Record<string, string> = {
   checking: 'Cash & Checking',
   savings: 'Savings',
+  cash: 'Cash',
   hsachecking: 'HSA (Checking)',
   investment: 'Taxable Brokerage',
   brokerage: 'Taxable Brokerage',
@@ -82,6 +98,10 @@ export const ASSET_CATEGORY_MAP: Record<string, string> = {
   commercial: 'Real Estate',
   land: 'Real Estate',
   otherrealestate: 'Real Estate',
+  'single-family': 'Real Estate',
+  condo: 'Real Estate',
+  townhouse: 'Real Estate',
+  'multi-family': 'Real Estate',
   vehicle: 'Vehicle',
   crypto: 'Other Investments',
   metals: 'Other Investments',
@@ -104,10 +124,15 @@ export const LIABILITY_CATEGORY_MAP: Record<string, string> = {
   otherliability: 'Other Debt',
 };
 
-export const isInvestmentAccount = (type: string) => ['investment', 'brokerage', 'retirement', 'otherinvestment', 'otherInvestment',
-  'rothira', 'traditionalira', '401k', '403b', 'sepira', 'simpleira', '529',
-  'hsa', 'health', 'stock_option',
-].includes(type.toLowerCase());
+export const INVESTMENT_ACCOUNT_TYPES = [
+  'investment', 'brokerage', 'retirement', 'otherinvestment',
+  'rothira', 'roth_ira', 'roth', 'traditionalira', 'traditional_ira', 'ira',
+  '401k', '403b', '457b', 'pension', 'sepira', 'sep_ira', 'simpleira', 'simple_ira',
+  '529', 'hsa', 'health', 'stock_option',
+] as const;
+
+export const isInvestmentAccount = (type: string) =>
+  (INVESTMENT_ACCOUNT_TYPES as readonly string[]).includes(type.toLowerCase());
 
 export const LIABILITY_ACCOUNT_TYPES = [
   'credit',
@@ -331,7 +356,8 @@ export interface NetWorthTotals {
  * - accounts inactive for the given date (e.g. paid-off/refinanced
  *   mortgages) are NOT included
  * - balances are converted from the account currency to `baseCurrency`
- * - liabilities reduce net worth algebraically (overpayment/credit balances increase net worth)
+ * - liabilities reduce net worth via Math.abs() for cross-provider parity
+ *   (Plaid stores debt positive; SimpleFIN stores debt negative)
  *
  * Used by the live net worth calculation, the dashboard Overview, and the
  * debt breakdown so every surface reports the same figures.
@@ -413,12 +439,13 @@ export function computeCategoryBreakdown(
       acc.currency || 'USD',
       baseCurrency
     );
+    const normalizedBal = isLiabilityAccount(accountType) ? Math.abs(convertedBal) : convertedBal;
 
     if (!breakdown[accountType]) {
       breakdown[accountType] = { count: 0, value: 0 };
     }
     breakdown[accountType].count++;
-    breakdown[accountType].value += convertedBal;
+    breakdown[accountType].value += normalizedBal;
   }
 
   for (const key of Object.keys(breakdown)) {

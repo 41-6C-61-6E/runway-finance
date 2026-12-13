@@ -4,6 +4,7 @@ import { userSettings, netWorthSnapshots, sentNotifications } from '@/lib/db/sch
 import { eq, and, desc } from 'drizzle-orm';
 import { decryptField } from '@/lib/crypto';
 import { calculateWealthFlow } from '@/lib/services/wealth-flow';
+import { formatCurrency } from '@/lib/utils/format';
 import { buildWealthFlowLink } from '@/lib/utils/deep-links';
 import { logger } from '@/lib/logger';
 import { sendPushNotification } from '../transport';
@@ -48,11 +49,12 @@ export async function checkNetWorthMilestonesAndNotify(userId: string, dek: Uint
       const key = `net_worth_milestone:${milestoneValue}`;
 
       // format the milestone amount nicely
-      const formattedAmount = new Intl.NumberFormat(settings.locale || 'en-US', {
-        style: 'currency',
-        currency: settings.currency || 'USD',
-        maximumFractionDigits: 0,
-      }).format(milestoneValue);
+      const formattedAmount = formatCurrency(
+        milestoneValue,
+        settings.currency || 'USD',
+        settings.locale || 'en-US',
+        { maximumFractionDigits: 0 }
+      );
 
       await sendPushNotification(
         userId,
@@ -144,10 +146,12 @@ export async function checkWeeklyNetWorthChangeAndNotify(userId: string, dek: Ui
 
     if (isNaN(diff) || Math.abs(diff) < 0.01) return;
 
-    const formattedDiff = new Intl.NumberFormat(settings.locale || 'en-US', {
-      style: 'currency',
-      currency: settings.currency || 'USD',
-    }).format(Math.abs(diff));
+    const formattedDiff = formatCurrency(
+      Math.abs(diff),
+      settings.currency || 'USD',
+      settings.locale || 'en-US',
+      { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+    );
 
     const direction = diff > 0 ? 'increased' : 'decreased';
     const arrow = diff > 0 ? '📈' : '📉';

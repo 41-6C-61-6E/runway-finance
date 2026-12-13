@@ -4,6 +4,9 @@ import { budgets, categories, transactions, transactionTags, userSettings, accou
 import { eq, and, or, isNull, gte, lt, inArray } from 'drizzle-orm';
 import { decryptField } from '@/lib/crypto';
 import { logger } from '@/lib/logger';
+import { filterReportableAccounts, isReportableAccount, toCashFlowAmount } from '@/lib/utils/account-scope';
+import { isExcludedFromReports, classifyCashFlowAmount } from '@/lib/finance/cash-flow-classify';
+import { convertCurrency } from '@/lib/constants/currency-rates';
 import { sendPushNotification } from '../transport';
 import { buildBudgetLink } from '@/lib/utils/deep-links';
 
@@ -118,16 +121,19 @@ export async function checkBudgetsAndNotify(userId: string, dek: Uint8Array) {
       }))
     );
 
-    // Fetch all categories for hierarchy mapping
+    // Fetch all categories for hierarchy and exclusion mapping
     const allCategories = await db
       .select({
         id: categories.id,
         name: categories.name,
         parentId: categories.parentId,
         isIncome: categories.isIncome,
+        categoryType: categories.categoryType,
+        excludeFromReports: categories.excludeFromReports,
       })
       .from(categories)
       .where(eq(categories.userId, userId));
+    const catById = new Map(allCategories.map((c) => [c.id, c]));
 
     // Exclusions
     const budgetExclusions = (settings.budgetExclusions as { categoryIds?: string[]; tagIds?: string[] }) || {};
@@ -148,6 +154,8 @@ export async function checkBudgetsAndNotify(userId: string, dek: Uint8Array) {
     const userAccounts = await db
       .select({
         id: accounts.id,
+        type: accounts.type,
+        currency: accounts.currency,
         isHidden: accounts.isHidden,
         isExcludedFromNetWorth: accounts.isExcludedFromNetWorth,
       })
@@ -155,8 +163,12 @@ export async function checkBudgetsAndNotify(userId: string, dek: Uint8Array) {
       .where(eq(accounts.userId, userId));
 
     const excludedAccountIds = new Set(
-      userAccounts.filter((a) => a.isHidden || a.isExcludedFromNetWorth).map((a) => a.id)
+      userAccounts.filter((a) => !isReportableAccount(a)).map((a) => a.id)
     );
+    const reportableAccounts = filterReportableAccounts(userAccounts);
+    const accountTypeMap = new Map(reportableAccounts.map((a) => [a.id, a.type]));
+    const accountCurrencyMap = new Map(reportableAccounts.map((a) => [a.id, a.currency || 'USD']));
+    const baseCurrency = settings.currency || 'USD';
 
     // Group budgets by periodType (monthly, quarterly, yearly)
     const periodTypes = ['monthly', 'quarterly', 'yearly'] as const;
@@ -198,12 +210,23 @@ export async function checkBudgetsAndNotify(userId: string, dek: Uint8Array) {
 
       for (const budget of activeForPeriod) {
         const budgetCatId = budget.categoryId!;
-        if (excludedCategoryIds.has(budgetCatId)) continue;
+        const budgetCat = catById.get(budgetCatId);
+        if (
+          excludedCategoryIds.has(budgetCatId) ||
+          budgetCat?.categoryType === 'transfer' ||
+          isExcludedFromReports(budgetCat, catById)
+        ) {
+          continue;
+        }
 
-        const coveredCatIds = getCoveredDescendantIds(budgetCatId).filter((id) => !excludedCategoryIds.has(id));
+        const coveredCatIds = getCoveredDescendantIds(budgetCatId).filter((id) => {
+          const cat = catById.get(id);
+          return !excludedCategoryIds.has(id) && cat?.categoryType !== 'transfer' && !isExcludedFromReports(cat, catById);
+        });
+        if (coveredCatIds.length === 0) continue;
         const coveredSet = new Set(coveredCatIds);
 
-        // Fetch non-deleted, non-ignored transactions
+        // Fetch posted, non-deleted, non-ignored, non-split-parent transactions
         const txRows = await db
           .select({
             id: transactions.id,
@@ -218,7 +241,10 @@ export async function checkBudgetsAndNotify(userId: string, dek: Uint8Array) {
               inArray(transactions.categoryId, coveredCatIds),
               gte(transactions.date, bounds.startDate),
               lt(transactions.date, bounds.endDate),
-              eq(transactions.deleted, false)
+              eq(transactions.deleted, false),
+              eq(transactions.ignored, false),
+              eq(transactions.pending, false),
+              isNull(transactions.parentId)
             )
           );
 
@@ -231,10 +257,18 @@ export async function checkBudgetsAndNotify(userId: string, dek: Uint8Array) {
 
           const decAmount = parseFloat(await decryptField(String(tx.amount), dek));
           if (!isNaN(decAmount)) {
-            actualSpent += decAmount;
+            const accType = tx.accountId ? accountTypeMap.get(tx.accountId) : undefined;
+            const accCurrency = tx.accountId ? accountCurrencyMap.get(tx.accountId) || 'USD' : 'USD';
+            const convertedCf = convertCurrency(
+              toCashFlowAmount(decAmount, accType),
+              accCurrency,
+              baseCurrency
+            );
+            const txCat = tx.categoryId ? catById.get(tx.categoryId) : undefined;
+            actualSpent += classifyCashFlowAmount(convertedCf, txCat).expenses;
           }
         }
-        actualSpent = Math.abs(actualSpent);
+        actualSpent = Math.max(0, actualSpent);
 
         const timeframeWord = pType === 'yearly'
           ? ' annual'

@@ -23,6 +23,7 @@ import {
   notInArray,
   isNull,
   isNotNull,
+  ne,
 } from "drizzle-orm";
 import {
   TransactionFilterSchema,
@@ -35,6 +36,7 @@ import { getSessionDEK } from "@/lib/crypto-context";
 import { getAccountGroupTypes } from "@/lib/constants/account-types";
 import { decryptField, encryptField, encryptRow, decryptRow, decryptRows } from "@/lib/crypto";
 import { sanitizeText } from "@/lib/utils/sanitize";
+import { roundToCents } from "@/lib/utils/format";
 import {
   triggerUserSummariesRebuild,
   updateCategorySpendingSummaries,
@@ -43,6 +45,43 @@ import {
 } from "@/lib/services/sync";
 import { getSearchMatchingTransactionIds, invalidateUserSearchCache } from "@/lib/services/search-cache";
 import { invalidateUserServerCache } from "@/lib/server-cache";
+
+function buildAccountVisibilityCondition(paystubEnabled: boolean) {
+  if (paystubEnabled) {
+    return or(
+      and(
+        eq(accounts.isHidden, false),
+        eq(accounts.isExcludedFromNetWorth, false),
+      ),
+      eq(accounts.type, "paystub"),
+    );
+  }
+  return and(
+    eq(accounts.isHidden, false),
+    eq(accounts.isExcludedFromNetWorth, false),
+    ne(accounts.type, "paystub"),
+  );
+}
+
+function matchesTransactionTypeFilter(
+  typeFilter: string | undefined,
+  decryptedAmt: number,
+  categoryIsIncome?: boolean | null,
+  categoryType?: string | null,
+): boolean {
+  if (!typeFilter) return true;
+  if (typeFilter === "income") {
+    if (categoryType === "transfer") return false;
+    if (categoryType === "compound") return decryptedAmt > 0;
+    return categoryIsIncome === true || (categoryIsIncome == null && decryptedAmt > 0);
+  }
+  if (typeFilter === "expense") {
+    if (categoryType === "transfer") return false;
+    if (categoryType === "compound") return decryptedAmt < 0;
+    return categoryIsIncome === false || (categoryIsIncome == null && decryptedAmt < 0);
+  }
+  return true;
+}
 
 const UNCATEGORIZED_CATEGORY_IDS = new Set([
   "uncategorized",
@@ -377,6 +416,7 @@ export async function GET(request: Request) {
   const isImportTransactionsEnabled =
     importSettings.global !== false &&
     importSettings.cashFlowProjections !== false;
+  const isPaystubEnabled = userSetting?.paystubEnabled ?? false;
 
   logger.info("Fetching transactions", {
     accountId: filters.accountId,
@@ -393,15 +433,13 @@ export async function GET(request: Request) {
   // Hidden and excluded accounts are global exclusions for user-facing data.
   const whereConditions = [
     eq(transactions.userId, userId),
-    or(
-      and(
-        eq(accounts.isHidden, false),
-        eq(accounts.isExcludedFromNetWorth, false)
-      ),
-      eq(accounts.type, 'paystub')
-    ),
+    buildAccountVisibilityCondition(isPaystubEnabled),
     eq(transactions.deleted, false),
   ];
+
+  if (!isPaystubEnabled) {
+    whereConditions.push(ne(transactions.source, "paystub"));
+  }
 
   if (filters.totalAmountOnly) {
     if (filters.ignored !== undefined) {
@@ -631,12 +669,12 @@ export async function GET(request: Request) {
             amountDec.includes(q) ||
             absAmountDec.includes(q);
         }
-        let matchesType = true;
-        if (filters.type === "income") {
-          matchesType = (row.categoryIsIncome === true || row.categoryType === 'compound') && row.categoryType !== 'transfer';
-        } else if (filters.type === "expense") {
-          matchesType = (row.categoryIsIncome === false || decryptedAmt < 0) && row.categoryIsIncome !== true && row.categoryType !== 'transfer';
-        }
+        const matchesType = matchesTransactionTypeFilter(
+          filters.type,
+          decryptedAmt,
+          row.categoryIsIncome,
+          row.categoryType,
+        );
         return { id: row.id, amount, matchesSearch, matchesType, categoryType: row.categoryType };
       }),
     );
@@ -718,13 +756,13 @@ export async function GET(request: Request) {
             amountDec.includes(q) ||
             absAmountDec.includes(q);
         }
-        let matchesType = true;
-        if (filters.type === "income") {
-          matchesType = (row.categoryIsIncome === true || row.categoryType === 'compound') && row.categoryType !== 'transfer';
-        } else if (filters.type === "expense") {
-          matchesType = (row.categoryIsIncome === false || decryptedAmt < 0) && row.categoryIsIncome !== true && row.categoryType !== 'transfer';
-        }
-        return { amount, matchesSearch, matchesType };
+        const matchesType = matchesTransactionTypeFilter(
+          filters.type,
+          decryptedAmt,
+          row.categoryIsIncome,
+          row.categoryType,
+        );
+        return { amount, signedAmount: decryptedAmt, matchesSearch, matchesType };
       }),
     );
 
@@ -741,7 +779,7 @@ export async function GET(request: Request) {
       filtered = filtered.filter((f) => f.amount <= filters.maxAmount!);
     }
 
-    const totalAmount = filtered.reduce((sum, f) => sum + f.amount, 0);
+    const totalAmount = roundToCents(filtered.reduce((sum, f) => sum + f.signedAmount, 0));
     return NextResponse.json({ totalAmount });
   }
 
@@ -974,17 +1012,15 @@ export async function GET(request: Request) {
     });
   }
 
-  // Apply type filter in memory
-  if (filters.type === "income") {
+  // Apply type filter in memory using canonical helper
+  if (filters.type) {
     filtered = filtered.filter((t: any) =>
-      (t.category?.isIncome === true || t.category?.categoryType === 'compound') &&
-      t.category?.categoryType !== 'transfer'
-    );
-  } else if (filters.type === "expense") {
-    filtered = filtered.filter((t: any) =>
-      (t.category?.isIncome === false || parseFloat(t.amount) < 0) &&
-      t.category?.isIncome !== true &&
-      t.category?.categoryType !== 'transfer'
+      matchesTransactionTypeFilter(
+        filters.type,
+        parseFloat(t.amount) || 0,
+        t.category?.isIncome,
+        t.category?.categoryType,
+      )
     );
   }
 
@@ -1053,9 +1089,11 @@ export async function GET(request: Request) {
   });
 
   const total = filtered.length;
-  const totalAmount = filtered.reduce(
-    (sum: number, t: any) => sum + Math.abs(parseFloat(t.amount) || 0),
-    0,
+  const totalAmount = roundToCents(
+    filtered.reduce(
+      (sum: number, t: any) => sum + (parseFloat(t.amount) || 0),
+      0,
+    )
   );
 
   // Paginate
@@ -1295,18 +1333,18 @@ export async function PATCH(request: Request) {
     const isImportTransactionsEnabled =
       importSettings.global !== false &&
       importSettings.cashFlowProjections !== false;
+    const isPaystubEnabled = userSetting?.paystubEnabled ?? false;
 
     const whereConditions = [
       eq(transactions.userId, userId),
-      or(
-        and(
-          eq(accounts.isHidden, false),
-          eq(accounts.isExcludedFromNetWorth, false)
-        ),
-        eq(accounts.type, 'paystub')
-      ),
+      buildAccountVisibilityCondition(isPaystubEnabled),
       eq(transactions.deleted, false),
+      isNull(transactions.parentId),
     ];
+
+    if (!isPaystubEnabled) {
+      whereConditions.push(ne(transactions.source, "paystub"));
+    }
 
     if (!isImportTransactionsEnabled) {
       whereConditions.push(eq(transactions.isImported, false));
@@ -1385,6 +1423,8 @@ export async function PATCH(request: Request) {
           payee: transactions.payee,
           notes: transactions.notes,
           categoryName: categories.name,
+          categoryIsIncome: categories.isIncome,
+          categoryType: categories.categoryType,
         })
         .from(transactions)
         .leftJoin(accounts, eq(transactions.accountId, accounts.id))
@@ -1421,12 +1461,12 @@ export async function PATCH(request: Request) {
               amountDec.includes(q) ||
               absAmountDec.includes(q);
           }
-          let matchesType = true;
-          if (filterFields.type === "income") {
-            matchesType = decryptedAmt > 0;
-          } else if (filterFields.type === "expense") {
-            matchesType = decryptedAmt < 0;
-          }
+          const matchesType = matchesTransactionTypeFilter(
+            filterFields.type,
+            decryptedAmt,
+            row.categoryIsIncome,
+            row.categoryType,
+          );
           return { id: row.id, amount, matchesSearch, matchesType };
         }),
       );
@@ -1663,18 +1703,18 @@ export async function DELETE(request: Request) {
     const isImportTransactionsEnabled =
       importSettings.global !== false &&
       importSettings.cashFlowProjections !== false;
+    const isPaystubEnabled = userSetting?.paystubEnabled ?? false;
 
     const whereConditions = [
       eq(transactions.userId, userId),
-      or(
-        and(
-          eq(accounts.isHidden, false),
-          eq(accounts.isExcludedFromNetWorth, false)
-        ),
-        eq(accounts.type, 'paystub')
-      ),
+      buildAccountVisibilityCondition(isPaystubEnabled),
       eq(transactions.deleted, false),
+      isNull(transactions.parentId),
     ];
+
+    if (!isPaystubEnabled) {
+      whereConditions.push(ne(transactions.source, "paystub"));
+    }
 
     if (!isImportTransactionsEnabled) {
       whereConditions.push(eq(transactions.isImported, false));
@@ -1753,6 +1793,8 @@ export async function DELETE(request: Request) {
           payee: transactions.payee,
           notes: transactions.notes,
           categoryName: categories.name,
+          categoryIsIncome: categories.isIncome,
+          categoryType: categories.categoryType,
         })
         .from(transactions)
         .leftJoin(accounts, eq(transactions.accountId, accounts.id))
@@ -1789,12 +1831,12 @@ export async function DELETE(request: Request) {
               amountDec.includes(q) ||
               absAmountDec.includes(q);
           }
-          let matchesType = true;
-          if (filterFields.type === "income") {
-            matchesType = decryptedAmt > 0;
-          } else if (filterFields.type === "expense") {
-            matchesType = decryptedAmt < 0;
-          }
+          const matchesType = matchesTransactionTypeFilter(
+            filterFields.type,
+            decryptedAmt,
+            row.categoryIsIncome,
+            row.categoryType,
+          );
           return { id: row.id, amount, matchesSearch, matchesType };
         }),
       );

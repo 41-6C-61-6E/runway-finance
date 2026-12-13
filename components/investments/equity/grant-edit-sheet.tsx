@@ -184,7 +184,7 @@ export function GrantEditSheet({
       setVestingFrequency('monthly');
       setTotalMonths('36');
       setCliffMonths('12');
-      setCliffPercent('33.33');
+      setCliffPercent(String(100 / 3));
     } else if (preset === 'immediate') {
       setVestingFrequency('immediate');
       setTotalMonths('0');

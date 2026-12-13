@@ -55,7 +55,7 @@ interface BenchmarkPoint {
 
 type DisplayMode = 'dollar' | 'percent' | 'twr';
 
-async function fetchBenchmark(timeframe: TimeRange): Promise<BenchmarkPoint[]> {
+async function fetchBenchmark(timeframe: TimeRange, period1?: string, period2?: string): Promise<BenchmarkPoint[]> {
   try {
     const rangeMap: Record<string, string> = {
       '1d': '1d', '7d': '5d', '30d': '1mo', '365d': '1y',
@@ -65,7 +65,10 @@ async function fetchBenchmark(timeframe: TimeRange): Promise<BenchmarkPoint[]> {
       '7d_discrete': '5d',
     };
     const range = rangeMap[timeframe] || '1y';
-    const url = `/api/investments/quotes/benchmark?ticker=SPY&range=${range}`;
+    const windowQuery = period1 && period2
+      ? `&period1=${encodeURIComponent(period1)}&period2=${encodeURIComponent(period2)}`
+      : '';
+    const url = `/api/investments/quotes/benchmark?ticker=SPY&range=${range}${windowQuery}`;
     const res = await fetch(url, { credentials: 'include' });
     if (!res.ok) return [];
     const json = await res.json();
@@ -129,11 +132,14 @@ export function PerformanceChart({ totalBalance: propTotalBalance }: Performance
     fetchData();
   }, [timeframe]);
 
+  const chartStartDate = chartData[0]?.date;
+  const chartEndDate = chartData[chartData.length - 1]?.date;
+
   useEffect(() => {
     if (showBenchmark) {
-      fetchBenchmark(timeframe).then(setBenchmarkData);
+      fetchBenchmark(timeframe, chartStartDate, chartEndDate).then(setBenchmarkData);
     }
-  }, [showBenchmark, timeframe]);
+  }, [showBenchmark, timeframe, chartStartDate, chartEndDate]);
 
   const smoothedChartData = useMemo(() => {
     if (chartData.length === 0) return [];
@@ -186,9 +192,7 @@ export function PerformanceChart({ totalBalance: propTotalBalance }: Performance
     const smaWindow = Math.max(1, finalSmaWindow);
 
     const fields: ('value' | 'twr')[] = ['value'];
-    if (chartData.some(d => d.twr !== undefined)) {
-      fields.push('twr');
-    }
+    // Keep cumulative TWR unsmoothed so period return and benchmark comparison stay exact.
     const medianFiltered = computeMedianFilter(chartData as any, fields, medianWindow);
 
     if (smaWindow > 1) {
@@ -205,10 +209,25 @@ export function PerformanceChart({ totalBalance: propTotalBalance }: Performance
 
     // Build a date-indexed map for benchmark
     const benchMap = new Map<string, number>();
-    if (benchmarkData.length > 0) {
-      const benchBase = benchmarkData[0]?.close ?? 0;
-      for (const b of benchmarkData) {
-        benchMap.set(b.date, benchBase > 0 ? ((b.close - benchBase) / benchBase) * 100 : 0);
+    if (benchmarkData.length > 0 && smoothedChartData.length > 0) {
+      const sortedBench = [...benchmarkData].sort((a, b) => a.date.localeCompare(b.date));
+      const firstPortfolioDate = String((smoothedChartData[0] as { date?: string })?.date ?? '');
+      let baseIdx = 0;
+      for (let i = 0; i < sortedBench.length; i++) {
+        if (sortedBench[i]!.date <= firstPortfolioDate) {
+          baseIdx = i;
+        } else {
+          break;
+        }
+      }
+      const benchBase = sortedBench[baseIdx]?.close ?? 0;
+      let ptr = 0;
+      for (const d of smoothedChartData as any[]) {
+        while (ptr + 1 < sortedBench.length && sortedBench[ptr + 1]!.date <= d.date) {
+          ptr++;
+        }
+        const close = sortedBench[ptr]?.date <= d.date ? sortedBench[ptr]!.close : benchBase;
+        benchMap.set(d.date, benchBase > 0 ? ((close - benchBase) / benchBase) * 100 : 0);
       }
     }
 

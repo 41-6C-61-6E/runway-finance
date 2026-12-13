@@ -229,8 +229,16 @@ export function EquityOptionsPanel() {
       isoAmtBargainElement += m.isoAmtBargainElement;
       estimatedTaxOnVestedExercise += m.estimatedTaxOnVestedExercise;
 
-      const taxRate = g.grantType === 'nso' || g.grantType === 'rsu' ? 0.32 : 0.238;
-      estimatedExitTax += m.totalPotentialValue * taxRate;
+      if (g.grantType === 'iso') {
+        const unexercisedSpreadVal = Math.max(0, (m.unexercisedVestedShares + m.unvestedShares) * m.spreadPerShare);
+        const heldVal = Math.max(0, m.totalPotentialValue - unexercisedSpreadVal);
+        const heldGain = Math.max(0, heldVal - m.exercisedCostBasis);
+        estimatedExitTax += unexercisedSpreadVal * 0.32 + heldGain * 0.238;
+      } else if (g.grantType === 'nso' || g.grantType === 'rsu') {
+        estimatedExitTax += Math.max(0, m.totalPotentialValue - m.exercisedCostBasis) * 0.32;
+      } else {
+        estimatedExitTax += Math.max(0, m.totalPotentialValue - m.exercisedCostBasis) * 0.238;
+      }
     }
 
     return {
@@ -561,12 +569,14 @@ export function EquityOptionsPanel() {
 
               <div className="bg-muted/30 border border-border/60 rounded-xl p-3.5 space-y-2.5 text-xs flex-1 flex flex-col justify-between">
                 <div className="space-y-2.5">
-                  <div className="flex items-center justify-between border-b border-border/50 pb-2">
-                    <span className="text-muted-foreground font-medium">Active Share Price</span>
-                    <span className="font-mono font-bold text-foreground">
-                      {formatAmount(baseSharePrice)} / sh
-                    </span>
-                  </div>
+                  {new Set(grants.map((g) => g.companyName.trim().toLowerCase())).size === 1 && (
+                    <div className="flex items-center justify-between border-b border-border/50 pb-2">
+                      <span className="text-muted-foreground font-medium">Active Share Price</span>
+                      <span className="font-mono font-bold text-foreground">
+                        {formatAmount(baseSharePrice)} / sh
+                      </span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between">
                     <span className="text-muted-foreground">Cash to Exercise (Vested)</span>
                     <span className="font-mono font-semibold text-foreground blur-number">

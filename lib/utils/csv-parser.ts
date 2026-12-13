@@ -273,11 +273,59 @@ export function parseDateField(value: string, dayOfMonth?: number | 'end'): stri
   return '';
 }
 
-export function determineTransactionSign(amount: number, typeIndicator: string): number {
+import { isLiabilityAccount } from '@/lib/utils/account-scope';
+
+export function determineTransactionSign(amount: number, typeIndicator: string, accountType?: string): number {
   if (!typeIndicator) return amount;
   const clean = typeIndicator.trim().toLowerCase();
-  
-  // Debits (Expenses/Withdrawals) -> negative
+  const isLiability = accountType ? isLiabilityAccount(accountType) : false;
+
+  if (isLiability) {
+    // Credit cards / loans: payments, credits, returns reduce debt -> positive (+);
+    // sales, purchases, charges, fees, interest increase debt -> negative (-).
+    if (
+      clean === 'payment' ||
+      clean === 'credit' ||
+      clean === 'c' ||
+      clean === 'cr' ||
+      clean === 'return' ||
+      clean === 'refund' ||
+      clean === 'deposit' ||
+      clean === 'income' ||
+      clean === 'in' ||
+      clean === 'positive' ||
+      clean === '+' ||
+      clean.startsWith('cred') ||
+      clean.startsWith('dep') ||
+      clean.startsWith('pay')
+    ) {
+      return Math.abs(amount);
+    }
+    if (
+      clean === 'sale' ||
+      clean === 'purchase' ||
+      clean === 'debit' ||
+      clean === 'd' ||
+      clean === 'dr' ||
+      clean === 'expense' ||
+      clean === 'withdrawal' ||
+      clean === 'out' ||
+      clean === 'charge' ||
+      clean === 'fee' ||
+      clean === 'interest' ||
+      clean === 'negative' ||
+      clean === 'wd' ||
+      clean === '-' ||
+      clean.startsWith('deb') ||
+      clean.startsWith('withd')
+    ) {
+      return -Math.abs(amount);
+    }
+    return amount;
+  }
+
+  // Asset / default accounts:
+  // Debits (Expenses/Withdrawals/Sales/Purchases) -> negative
   if (
     clean === 'debit' ||
     clean === 'd' ||
@@ -286,6 +334,10 @@ export function determineTransactionSign(amount: number, typeIndicator: string):
     clean === 'withdrawal' ||
     clean === 'out' ||
     clean === 'charge' ||
+    clean === 'fee' ||
+    clean === 'interest' ||
+    clean === 'sale' ||
+    clean === 'purchase' ||
     clean === 'negative' ||
     clean === 'wd' ||
     clean === '-' ||
@@ -295,8 +347,8 @@ export function determineTransactionSign(amount: number, typeIndicator: string):
   ) {
     return -Math.abs(amount);
   }
-  
-  // Credits (Income/Deposits) -> positive
+
+  // Credits (Income/Deposits/Returns/Refunds) -> positive
   if (
     clean === 'credit' ||
     clean === 'c' ||
@@ -305,6 +357,7 @@ export function determineTransactionSign(amount: number, typeIndicator: string):
     clean === 'deposit' ||
     clean === 'in' ||
     clean === 'refund' ||
+    clean === 'return' ||
     clean === 'positive' ||
     clean === '+' ||
     clean.startsWith('cred') ||
@@ -312,7 +365,7 @@ export function determineTransactionSign(amount: number, typeIndicator: string):
   ) {
     return Math.abs(amount);
   }
-  
+
   return amount; // Fallback to original sign if no clear indicator
 }
 
@@ -374,10 +427,11 @@ export function parseAmount(raw: string): number {
       value = value.replace(/,/g, '');
     }
   } else if (hasComma) {
-    // Only commas present. A single comma is a decimal separator ("1234,56");
-    // multiple commas are thousands separators ("1,234,567").
+    // Only commas present. A single comma ending with 1 or 2 digits ("1234,56")
+    // is treated as an EU decimal separator; otherwise (e.g. "$1,500" or "1,234,567")
+    // commas are thousands separators.
     const commaCount = (value.match(/,/g) || []).length;
-    if (commaCount === 1) {
+    if (commaCount === 1 && /,\d{1,2}$/.test(value)) {
       value = value.replace(',', '.');
     } else {
       value = value.replace(/,/g, '');

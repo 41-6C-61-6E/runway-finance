@@ -195,11 +195,14 @@ export function runMonteCarloSimulation(
   const failureCount = trialsCount - successCount;
   const successRate = (successCount / trialsCount) * 100;
 
+  const pctAt = (sorted: number[], p: number) =>
+    sorted.length > 0 ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] ?? 0 : 0;
+
   const endingNetWorths = trials.map((t) => t.endingNetWorth).sort((a, b) => a - b);
-  const medianLegacy = endingNetWorths[Math.floor(trialsCount * 0.5)] ?? 0;
-  const averageLegacy = endingNetWorths.reduce((a, b) => a + b, 0) / trialsCount;
-  const worstCaseLegacy = endingNetWorths[Math.floor(trialsCount * 0.1)] ?? 0;
-  const bestCaseLegacy = endingNetWorths[Math.floor(trialsCount * 0.9)] ?? 0;
+  const medianLegacy = pctAt(endingNetWorths, 0.5);
+  const averageLegacy = trialsCount > 0 ? endingNetWorths.reduce((a, b) => a + b, 0) / trialsCount : 0;
+  const worstCaseLegacy = pctAt(endingNetWorths, 0.1);
+  const bestCaseLegacy = pctAt(endingNetWorths, 0.9);
 
   const depletionAges = trials.map((t) => t.depletionAge).filter((a): a is number => a !== undefined).sort((a, b) => a - b);
   const medianDepletionAge = depletionAges.length > 0 ? depletionAges[Math.floor(depletionAges.length / 2)] : undefined;
@@ -216,11 +219,11 @@ export function runMonteCarloSimulation(
 
   for (let y = 0; y < numYears; y++) {
     const yearValues = trials.map((t) => t.yearlyNetWorth[y] ?? 0).sort((a, b) => a - b);
-    p10.push(yearValues[Math.floor(trialsCount * 0.10)] ?? 0);
-    p25.push(yearValues[Math.floor(trialsCount * 0.25)] ?? 0);
-    p50.push(yearValues[Math.floor(trialsCount * 0.50)] ?? 0);
-    p75.push(yearValues[Math.floor(trialsCount * 0.75)] ?? 0);
-    p90.push(yearValues[Math.floor(trialsCount * 0.90)] ?? 0);
+    p10.push(pctAt(yearValues, 0.10));
+    p25.push(pctAt(yearValues, 0.25));
+    p50.push(pctAt(yearValues, 0.50));
+    p75.push(pctAt(yearValues, 0.75));
+    p90.push(pctAt(yearValues, 0.90));
   }
 
   return {
