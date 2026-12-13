@@ -84,8 +84,8 @@ export function runRetirementSimulation(
 
   // Track IRMAA surcharges queue (2-year lookback)
   const irmaaSurchargeQueue: Record<number, number> = {};
-  // WS-02-F04: Track 5-year Roth conversion vintages for IRC § 408A seasoning rules
-  const rothConversionVintages: Array<{ year: number; amount: number; remaining: number }> = [];
+  // WS-02-F04: Track 5-year Roth conversion vintages per account for IRC § 408A seasoning rules
+  const rothConversionVintages: Array<{ year: number; amount: number; remaining: number; accountId?: string }> = [];
 
   for (let yearOffset = 0; yearOffset < maxYears; yearOffset++) {
     const simYear = currentYear + yearOffset;
@@ -659,22 +659,59 @@ export function runRetirementSimulation(
     const ira401kPenRate = penaltyRules.ira401kPenaltyRate ?? 0.10;
     const hsaPenRate = penaltyRules.hsaPenaltyRate ?? 0.20;
 
-    // Helper: check if an account would incur an early withdrawal penalty
-    const wouldIncurPenalty = (acc: EngineAccount): boolean => {
+    // Helper: penalty-free withdrawable capacity for an account in the current simulation year
+    const getPenaltyFreeCapacity = (acc: EngineAccount): number => {
+      if (acc.balance <= 0) return 0;
       const accOwnerAge = acc.owner === 'spouse' && spouseAge !== undefined ? spouseAge : primaryAge;
       const accOwnerRetirementAge = acc.owner === 'spouse' && plan.spouseRetirementAge ? plan.spouseRetirementAge : plan.retirementAge;
       const cat = getAccountCategory(acc.type);
       const is401k = acc.type.includes('401k') || acc.type.includes('403b');
 
+      if (cat === 'cash' || cat === 'taxable') {
+        return acc.balance;
+      }
       if (cat === 'taxDeferred') {
         const isRuleOf55 = is401k && accOwnerAge >= ruleOf55PenAge && accOwnerRetirementAge >= ruleOf55PenAge;
-        return accOwnerAge < ira401kPenAge && !isRuleOf55;
+        return (accOwnerAge >= ira401kPenAge || isRuleOf55) ? acc.balance : 0;
       }
       if (cat === 'taxFree') {
-        return accOwnerAge < ira401kPenAge && acc.balance > (acc.costBasis || 0);
+        if (accOwnerAge >= ira401kPenAge) return acc.balance;
+        const accVintages = rothConversionVintages.filter((v) => (!v.accountId || v.accountId === acc.id) && v.remaining > 0);
+        const totalConvRemaining = accVintages.reduce((s, v) => s + v.remaining, 0);
+        const regularBasis = Math.max(0, Math.max(0, acc.costBasis || 0) - totalConvRemaining);
+        const seasonedConvBasis = accVintages
+          .filter((v) => (simYear - v.year) >= 5)
+          .reduce((s, v) => s + v.remaining, 0);
+        return Math.min(acc.balance, regularBasis + seasonedConvBasis);
       }
-      if (cat === 'hsa') return accOwnerAge < hsaPenAge;
-      return false;
+      if (cat === 'hsa') {
+        return accOwnerAge >= hsaPenAge ? acc.balance : Math.min(acc.balance, remainingQualifiedHealthcare);
+      }
+      return acc.balance;
+    };
+
+    // Helper: rank accounts in Pass-2 penalized fallback from lowest total tax+penalty cost to highest
+    const getPenalizedFallbackRank = (acc: EngineAccount): number => {
+      const cat = getAccountCategory(acc.type);
+      if (cat === 'cash' || cat === 'taxable') return 0;
+      if (cat === 'taxFree') {
+        const hasUnseasoned = rothConversionVintages.some(
+          (v) => (!v.accountId || v.accountId === acc.id) && v.remaining > 0 && (simYear - v.year) < 5
+        );
+        // Unseasoned Roth conversion basis incurs 10% penalty + 0% income tax; earnings incur 10% penalty + ordinary tax
+        return hasUnseasoned ? 1 : 3;
+      }
+      if (cat === 'taxDeferred') return 2;
+      if (cat === 'hsa') {
+        const accOwnerAge = acc.owner === 'spouse' && spouseAge !== undefined ? spouseAge : primaryAge;
+        return accOwnerAge < hsaPenAge ? 4 : 2;
+      }
+      return 5;
+    };
+
+    // Helper: check if an account has zero penalty-free capacity remaining
+    const wouldIncurPenalty = (acc: EngineAccount): boolean => {
+      return acc.balance > 0 && getPenaltyFreeCapacity(acc) <= 0;
     };
 
     // Helper for withdrawing from an account with penalty tracking
@@ -686,16 +723,7 @@ export function runRetirementSimulation(
       const is401k = acc.type.includes('401k') || acc.type.includes('403b');
 
       if (!allowPenalty) {
-        if (cat === 'taxDeferred') {
-          const isRuleOf55 = is401k && accOwnerAge >= ruleOf55PenAge && accOwnerRetirementAge >= ruleOf55PenAge;
-          if (accOwnerAge < ira401kPenAge && !isRuleOf55) {
-            maxAvail = 0;
-          }
-        } else if (cat === 'taxFree' && accOwnerAge < ira401kPenAge) {
-          maxAvail = Math.min(acc.balance, Math.max(0, acc.costBasis || 0));
-        } else if (cat === 'hsa' && accOwnerAge < hsaPenAge) {
-          maxAvail = Math.min(acc.balance, remainingQualifiedHealthcare);
-        }
+        maxAvail = getPenaltyFreeCapacity(acc);
       }
 
       const actual = Math.min(maxAvail, amt);
@@ -717,7 +745,8 @@ export function runRetirementSimulation(
       // Roth IRA / Roth 401(k) Ordering Rules (IRC § 408A) — WS-02-F04
       if (cat === 'taxFree' && accOwnerAge < ira401kPenAge) {
         const currentBasis = Math.max(0, acc.costBasis || 0);
-        const totalConvRemaining = rothConversionVintages.reduce((s, v) => s + v.remaining, 0);
+        const accVintages = rothConversionVintages.filter((v) => !v.accountId || v.accountId === acc.id);
+        const totalConvRemaining = accVintages.reduce((s, v) => s + v.remaining, 0);
         const regularBasis = Math.max(0, currentBasis - totalConvRemaining);
 
         let remDraw = actual;
@@ -727,7 +756,7 @@ export function runRetirementSimulation(
 
         // 2. Conversion basis drawn second (FIFO order)
         if (remDraw > 0 && totalConvRemaining > 0) {
-          for (const vintage of rothConversionVintages) {
+          for (const vintage of accVintages) {
             if (remDraw <= 0 || vintage.remaining <= 0) continue;
             const take = Math.min(remDraw, vintage.remaining);
             vintage.remaining -= take;
@@ -1051,42 +1080,43 @@ export function runRetirementSimulation(
         const method = plan.withdrawalMethod || plan.settings?.withdrawalMethod || 'textbook';
 
         if (method === 'proportional') {
-          // Prefer non-penalized accounts first; fall back to penalized only if deficit remains and allowed
-          const safeAccs = Object.values(accountsState).filter((a) => a.balance > 0 && !wouldIncurPenalty(a));
-          const penaltyAccs = allowPenalty ? Object.values(accountsState).filter((a) => a.balance > 0 && wouldIncurPenalty(a)) : [];
-          const totalSafeBal = safeAccs.reduce((s, a) => s + a.balance, 0);
+          // Pass 1: Draw proportionally using exact penalty-free capacity (includes Roth principal, seasoned conversions, qualified HSA, Rule of 55)
+          const safeEntries = Object.values(accountsState)
+            .map((acc) => ({ acc, cap: getPenaltyFreeCapacity(acc) }))
+            .filter((entry) => entry.cap > 0);
+          const totalSafeCap = safeEntries.reduce((s, e) => s + e.cap, 0);
 
           let remDeficit = deficit;
 
-          // First pass: proportional draw from non-penalized accounts
-          if (totalSafeBal > 0) {
-            for (const acc of safeAccs) {
+          if (totalSafeCap > 0) {
+            for (const { acc, cap } of safeEntries) {
               if (remDeficit <= 0) break;
-              const propShare = (acc.balance / totalSafeBal) * deficit;
-              const w = withdrawFromAcc(acc, propShare, allowPenalty);
+              const propShare = (cap / totalSafeCap) * deficit;
+              const w = withdrawFromAcc(acc, propShare, false);
               remDeficit -= w;
             }
-            // Catch-up pass for rounding gaps
-            for (const acc of safeAccs) {
+            for (const { acc } of safeEntries) {
               if (remDeficit <= 0) break;
-              const w = withdrawFromAcc(acc, remDeficit, allowPenalty);
+              const w = withdrawFromAcc(acc, remDeficit, false);
               remDeficit -= w;
             }
           }
 
-          // Second pass: proportional from penalized accounts only if safe accounts couldn't cover deficit
-          if (remDeficit > 0 && penaltyAccs.length > 0) {
+          // Pass 2: Proportional fallback across remaining penalized accounts only if allowed and needed
+          if (remDeficit > 0 && allowPenalty) {
+            const penaltyAccs = Object.values(accountsState).filter((a) => a.balance > 0);
             const totalPenaltyBal = penaltyAccs.reduce((s, a) => s + a.balance, 0);
             if (totalPenaltyBal > 0) {
+              const remBeforePass2 = remDeficit;
               for (const acc of penaltyAccs) {
                 if (remDeficit <= 0) break;
-                const propShare = (acc.balance / totalPenaltyBal) * remDeficit;
-                const w = withdrawFromAcc(acc, propShare, allowPenalty);
+                const propShare = (acc.balance / totalPenaltyBal) * remBeforePass2;
+                const w = withdrawFromAcc(acc, propShare, true);
                 remDeficit -= w;
               }
               for (const acc of penaltyAccs) {
                 if (remDeficit <= 0) break;
-                const w = withdrawFromAcc(acc, remDeficit, allowPenalty);
+                const w = withdrawFromAcc(acc, remDeficit, true);
                 remDeficit -= w;
               }
             }
@@ -1109,78 +1139,84 @@ export function runRetirementSimulation(
           const nextBracketObj = targetBracketIdx >= 0 ? ordBrackets[targetBracketIdx + 1] : undefined;
           const targetLimit = (nextBracketObj ? nextBracketObj.threshold : (targetCeilingRate === 0.10 ? 12400 : 48475)) * bracketMult * ruleScale;
           const currentTaxable = taxableOrdinaryIncome + drawdownsByType.traditional;
-          const bracketRoom = Math.max(0, targetLimit - currentTaxable);
+          let bracketRoom = Math.max(0, targetLimit - currentTaxable);
 
-          // Only fill 12% bracket with traditional accounts if allowed or non-penalized
-          const tradAccs = Object.values(accountsState).filter(
-            (a) => getAccountCategory(a.type) === 'taxDeferred' && a.balance > 0
+          if (plan.settings?.avoidIrmaaCliffs && primaryAge >= 63) {
+            const preDrawProvInc = taxableSalary + pensionIncome + otherIncome + drawdownsByType.traditional + totalTaxableGains + totalSsIncome * 0.5;
+            let preDrawTaxableSs = 0;
+            if (isMfs) {
+              preDrawTaxableSs = Math.min(0.85 * totalSsIncome, 0.85 * preDrawProvInc);
+            } else if (preDrawProvInc > ssTier2) {
+              preDrawTaxableSs = Math.min(0.85 * totalSsIncome, 0.50 * (ssTier2 - ssTier1) + 0.85 * (preDrawProvInc - ssTier2));
+            } else if (preDrawProvInc > ssTier1) {
+              preDrawTaxableSs = Math.min(0.50 * totalSsIncome, 0.50 * (preDrawProvInc - ssTier1));
+            }
+            const preDrawMagi = salaryIncome + pensionIncome + preDrawTaxableSs + otherIncome + drawdownsByType.traditional + totalTaxableGains;
+            const irmaaGuardList = rules.irmaaThresholds || [];
+            for (let idx = 1; idx < irmaaGuardList.length; idx++) {
+              const tierObj = irmaaGuardList[idx];
+              const irmaaLimit = (effectiveIsMfj ? tierObj.magiJoint : tierObj.magiSingle) * ruleScale;
+              if (irmaaLimit > 0 && preDrawMagi < irmaaLimit) {
+                bracketRoom = Math.min(bracketRoom, Math.max(0, irmaaLimit - preDrawMagi - 1000));
+                break;
+              }
+            }
+          }
+
+          // Step A: Fill low ordinary brackets strictly from penalty-free Traditional accounts (never trigger 10% early penalty voluntarily)
+          const penaltyFreeTradAccs = Object.values(accountsState).filter(
+            (a) => getAccountCategory(a.type) === 'taxDeferred' && getPenaltyFreeCapacity(a) > 0
           );
-          const tradHasPenaltyRisk = tradAccs.some((a) => wouldIncurPenalty(a));
 
           let drawnSoFar = 0;
-          if (bracketRoom > 0 && deficit > 0 && (!tradHasPenaltyRisk || allowPenalty)) {
+          if (bracketRoom > 0 && deficit > 0 && penaltyFreeTradAccs.length > 0) {
             let tradNeeded = Math.min(deficit, bracketRoom);
-            for (const acc of tradAccs) {
+            for (const acc of penaltyFreeTradAccs) {
               if (tradNeeded <= 0) break;
-              const w = withdrawFromAcc(acc, tradNeeded, allowPenalty);
+              const w = withdrawFromAcc(acc, tradNeeded, false);
               tradNeeded -= w;
               deficit -= w;
               drawnSoFar += w;
             }
           }
 
+          // Step B (Pass 1): Cover remaining deficit strictly from penalty-free capacities first
           if (deficit > 0) {
-            const categoryPriority: Record<string, number> = {
-              cash: 1,
-              taxable: 2,
-              taxFree: 3,
-              hsa: 4,
-              taxDeferred: 5,
-            };
-            const sortedAccs = Object.values(accountsState)
-              .filter((a) => a.balance > 0)
+            const categoryPriority: Record<string, number> = primaryAge < ira401kPenAge
+              ? { cash: 1, taxable: 2, hsa: 3, taxFree: 4, taxDeferred: 5 }
+              : { cash: 1, taxable: 2, taxFree: 3, hsa: 4, taxDeferred: 5 };
+            const penaltyFreeAccs = Object.values(accountsState)
+              .filter((a) => getPenaltyFreeCapacity(a) > 0)
               .sort((a, b) => (categoryPriority[getAccountCategory(a.type)] || 99) - (categoryPriority[getAccountCategory(b.type)] || 99));
-            for (const acc of sortedAccs) {
+            for (const acc of penaltyFreeAccs) {
               if (deficit <= 0) break;
-              const w = withdrawFromAcc(acc, deficit, allowPenalty);
+              const w = withdrawFromAcc(acc, deficit, false);
               deficit -= w;
               drawnSoFar += w;
             }
-            if (deficit > 0) shortfall = deficit;
           }
+
+          // Step C (Pass 2): Penalized fallback ordered from lowest tax+penalty cost (unseasoned Roth basis -> Trad -> Roth earnings -> non-qual HSA)
+          if (deficit > 0 && allowPenalty) {
+            const penalizedAccs = Object.values(accountsState)
+              .filter((a) => a.balance > 0)
+              .sort((a, b) => getPenalizedFallbackRank(a) - getPenalizedFallbackRank(b));
+            for (const acc of penalizedAccs) {
+              if (deficit <= 0) break;
+              const w = withdrawFromAcc(acc, deficit, true);
+              deficit -= w;
+              drawnSoFar += w;
+            }
+          }
+          if (deficit > 0) shortfall = deficit;
           discretionaryDeficitWithdrawn = drawnSoFar;
           deficitWithdrawn += discretionaryDeficitWithdrawn;
-        } else {
-          const accountsList = Object.values(accountsState);
-          const getDrawdownOrder = () => {
-            if (method === 'custom_order' && plan.customWithdrawalOrder?.length) {
-              return plan.customWithdrawalOrder.flatMap((id) => [
-                accountsState[id],
-                accountsState[`${id}_trad`],
-                accountsState[`${id}_roth`],
-              ]).filter((a): a is EngineAccount => Boolean(a));
-            }
-            const categoryOrder: Record<string, number> =
-              method === 'tax_deferred_first'
-                ? {
-                    cash: 1,
-                    taxDeferred: 2,
-                    taxable: 3,
-                    taxFree: 4,
-                    hsa: 5,
-                  }
-                : {
-                    cash: 1,
-                    taxable: 2,
-                    taxDeferred: 3,
-                    taxFree: 4,
-                    hsa: 5,
-                  };
-            return accountsList
-              .sort((a, b) => (categoryOrder[getAccountCategory(a.type)] ?? 9) - (categoryOrder[getAccountCategory(b.type)] ?? 9));
-          };
-
-          const orderedAccounts = getDrawdownOrder();
+        } else if (method === 'custom_order' && plan.customWithdrawalOrder?.length) {
+          const orderedAccounts = plan.customWithdrawalOrder.flatMap((id) => [
+            accountsState[id],
+            accountsState[`${id}_trad`],
+            accountsState[`${id}_roth`],
+          ]).filter((a): a is EngineAccount => Boolean(a));
           let drawnSoFar = 0;
           for (const acc of orderedAccounts) {
             if (deficit <= 0) break;
@@ -1189,6 +1225,41 @@ export function runRetirementSimulation(
             deficit -= w;
             drawnSoFar += w;
           }
+          if (deficit > 0) shortfall = deficit;
+          discretionaryDeficitWithdrawn = drawnSoFar;
+          deficitWithdrawn += discretionaryDeficitWithdrawn;
+        } else {
+          // Two-pass penalty-aware sequencing for Textbook and Tax-Deferred First
+          const categoryOrder: Record<string, number> =
+            method === 'tax_deferred_first'
+              ? { cash: 1, taxDeferred: 2, taxable: 3, taxFree: 4, hsa: 5 }
+              : { cash: 1, taxable: 2, taxDeferred: 3, taxFree: 4, hsa: 5 };
+          const orderedAccounts = Object.values(accountsState)
+            .sort((a, b) => (categoryOrder[getAccountCategory(a.type)] ?? 9) - (categoryOrder[getAccountCategory(b.type)] ?? 9));
+          let drawnSoFar = 0;
+
+          // Pass 1: Exhaust all penalty-free sources in the chosen strategy order (before age 59.5, draws Roth basis & qualified HSA before penalized Traditional)
+          for (const acc of orderedAccounts) {
+            if (deficit <= 0) break;
+            if (getPenaltyFreeCapacity(acc) <= 0) continue;
+            const w = withdrawFromAcc(acc, deficit, false);
+            deficit -= w;
+            drawnSoFar += w;
+          }
+
+          // Pass 2: Fall back to penalized sources only if deficit remains and allowPenalty is true, sorted by lowest total tax+penalty cost
+          if (deficit > 0 && allowPenalty) {
+            const penalizedFallback = Object.values(accountsState)
+              .filter((a) => a.balance > 0)
+              .sort((a, b) => getPenalizedFallbackRank(a) - getPenalizedFallbackRank(b));
+            for (const acc of penalizedFallback) {
+              if (deficit <= 0) break;
+              const w = withdrawFromAcc(acc, deficit, true);
+              deficit -= w;
+              drawnSoFar += w;
+            }
+          }
+
           if (deficit > 0) shortfall = deficit;
           discretionaryDeficitWithdrawn = drawnSoFar;
           deficitWithdrawn += discretionaryDeficitWithdrawn;
@@ -1290,52 +1361,74 @@ export function runRetirementSimulation(
 
       if (convHeadroom > 500) {
         const ownersToConvert = ['primary'];
-        if (isMfj && spouseAge !== undefined) ownersToConvert.push('spouse');
+        if (effectiveIsMfj && spouseAge !== undefined) ownersToConvert.push('spouse');
 
-        const headroomPerOwner = convHeadroom / ownersToConvert.length;
-        for (const owner of ownersToConvert) {
-          const tradAccs = Object.values(accountsState).filter(
-            (a) => (a.owner === owner || (!a.owner && owner === 'primary')) &&
+        const ownersWithTrad = ownersToConvert.filter((owner) =>
+          Object.values(accountsState).some(
+            (a) =>
+              (a.owner === owner || (!a.owner && owner === 'primary')) &&
               getAccountCategory(a.type) === 'taxDeferred' &&
               a.balance > 0
-          );
-          if (tradAccs.length === 0) continue;
+          )
+        );
 
-          let rothAcc = Object.values(accountsState).find(
-            (a) => (a.owner === owner || (!a.owner && owner === 'primary')) &&
-              getAccountCategory(a.type) === 'taxFree'
-          );
+        if (ownersWithTrad.length > 0) {
+          let remainingHeadroom = convHeadroom;
+          // Pass 1 allocates balanced headroom across owners holding Traditional funds; Pass 2 sweeps leftover if one owner depletes
+          for (let pass = 0; pass < 2 && remainingHeadroom > 1; pass++) {
+            const perOwnerCap = pass === 0 ? remainingHeadroom / ownersWithTrad.length : remainingHeadroom;
+            for (const owner of ownersWithTrad) {
+              if (remainingHeadroom <= 0) break;
+              const tradAccs = Object.values(accountsState).filter(
+                (a) =>
+                  (a.owner === owner || (!a.owner && owner === 'primary')) &&
+                  getAccountCategory(a.type) === 'taxDeferred' &&
+                  a.balance > 0
+              );
+              if (tradAccs.length === 0) continue;
 
-          if (!rothAcc && tradAccs.length > 0) {
-            const newRothId = `roth_conversion_target_acc_${owner}`;
-            accountsState[newRothId] = {
-              id: newRothId,
-              name: `${owner === 'spouse' ? (plan.spouseName || 'Spouse') : 'Primary'} Roth IRA (Conversion Target)`,
-              type: 'roth_ira',
-              owner: owner,
-              balance: 0,
-              costBasis: 0,
-              expectedGrowthRate: 6.0,
-              dividendYield: 2.5,
-              reinvestDividends: true,
-              qualifiedDividendRatio: 1.0,
-            };
-            rothAcc = accountsState[newRothId];
-          }
+              let rothAcc = Object.values(accountsState).find(
+                (a) =>
+                  (a.owner === owner || (!a.owner && owner === 'primary')) &&
+                  getAccountCategory(a.type) === 'taxFree'
+              );
 
-          if (tradAccs.length > 0 && rothAcc) {
-            let remRoom = headroomPerOwner;
-            for (const tradAcc of tradAccs) {
-              if (remRoom <= 0) break;
-              const convAmt = Math.min(tradAcc.balance, remRoom);
-              if (convAmt > 0) {
-                tradAcc.balance -= convAmt;
-                rothAcc.balance += convAmt;
-                // Converted dollars add to Roth conversion basis and a 5-year seasoning vintage (IRC § 408A)
-                rothAcc.costBasis = (rothAcc.costBasis || 0) + convAmt;
-                rothConversionVintages.push({ year: simYear, amount: convAmt, remaining: convAmt });
-                remRoom -= convAmt;
-                rothConversionAmount += convAmt;
+              if (!rothAcc) {
+                const newRothId = `roth_conversion_target_acc_${owner}`;
+                accountsState[newRothId] = {
+                  id: newRothId,
+                  name: `${owner === 'spouse' ? (plan.spouseName || 'Spouse') : 'Primary'} Roth IRA (Conversion Target)`,
+                  type: 'roth_ira',
+                  owner: owner,
+                  balance: 0,
+                  costBasis: 0,
+                  expectedGrowthRate: tradAccs[0].expectedGrowthRate ?? 5.5,
+                  dividendYield: tradAccs[0].dividendYield ?? 1.5,
+                  reinvestDividends: true,
+                  qualifiedDividendRatio: 1.0,
+                };
+                rothAcc = accountsState[newRothId];
+              }
+
+              let remRoom = Math.min(remainingHeadroom, perOwnerCap);
+              for (const tradAcc of tradAccs) {
+                if (remRoom <= 0) break;
+                const convAmt = Math.min(tradAcc.balance, remRoom);
+                if (convAmt > 0) {
+                  tradAcc.balance -= convAmt;
+                  rothAcc.balance += convAmt;
+                  // Converted dollars add to Roth conversion basis and a per-account 5-year seasoning vintage (IRC § 408A)
+                  rothAcc.costBasis = (rothAcc.costBasis || 0) + convAmt;
+                  rothConversionVintages.push({
+                    year: simYear,
+                    amount: convAmt,
+                    remaining: convAmt,
+                    accountId: rothAcc.id,
+                  });
+                  remRoom -= convAmt;
+                  remainingHeadroom -= convAmt;
+                  rothConversionAmount += convAmt;
+                }
               }
             }
           }

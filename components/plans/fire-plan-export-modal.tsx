@@ -10,9 +10,15 @@ import {
 } from '@/components/ui/dialog';
 import { formatCurrency, formatDate, formatPlainPercent } from '@/lib/utils/format';
 import { buildEnginePlan } from '@/lib/utils/build-engine-plan';
-import { getAccountCategory, runRetirementSimulation } from '@/lib/services/retirement-engine';
+import { getAccountCategory, runPlanDiagnostics, runRetirementSimulation } from '@/lib/services/retirement-engine';
 import { runMonteCarloSimulation } from '@/lib/services/monte-carlo';
 import { isFireEligibleAccount } from '@/lib/utils/account-scope';
+import {
+  buildFirePlanAuditMarkdown,
+  buildFirePlanExportPayload,
+  computeAccountAnnualContribution,
+  formatCategoryLabel,
+} from '@/lib/utils/fire-plan-export';
 import {
   Flame,
   Printer,
@@ -50,6 +56,7 @@ export function FirePlanExportModal({
   accounts,
 }: FirePlanExportModalProps) {
   const [activeFormat, setActiveFormat] = useState<'pdf' | 'llm' | 'json'>('pdf');
+  const [includeFullYearlyTable, setIncludeFullYearlyTable] = useState(true);
   const [copied, setCopied] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
   const printRef = useRef<HTMLDivElement>(null);
@@ -152,108 +159,40 @@ export function FirePlanExportModal({
   const planAccounts = Array.isArray(plan?.accounts) ? plan.accounts : [];
   const totalAccountBalance = planAccounts.reduce((acc: number, a: any) => acc + (Number(a.balance) || 0), 0);
 
-  // Generate LLM Prompt Markdown
+  const auditReport = useMemo(() => {
+    if (!enginePlan || !simResults) return null;
+    try {
+      return runPlanDiagnostics(enginePlan, simResults, plan);
+    } catch {
+      return null;
+    }
+  }, [enginePlan, simResults, plan]);
+
+  // Generate Institutional AI Fiduciary Prompt Markdown
   const markdownContent = useMemo(() => {
-    if (!plan || !simResults) return '';
+    if (!plan || !enginePlan || !simResults || !auditReport) return '';
+    return buildFirePlanAuditMarkdown({
+      plan,
+      enginePlan,
+      simResults,
+      mcResults,
+      auditReport,
+      includeFullYearlyTable,
+    });
+  }, [plan, enginePlan, simResults, mcResults, auditReport, includeFullYearlyTable]);
 
-    const flowsList = Array.isArray(plan?.flows) ? plan.flows : [];
-    const eventsList = Array.isArray(plan?.events) ? plan.events : [];
-
-    const acctBreakdown = planAccounts.map((a: any) => 
-      `- **${a.name || 'Account'}** (${a.type || 'standard'}, ${a.taxCategory || 'taxable'}): Current Balance ${formatCurrency(Number(a.balance) || 0)}, Annual Contribution ${formatCurrency(Number(a.annualContribution) || 0)}`
-    ).join('\n');
-
-    const flowsBreakdown = flowsList.length > 0
-      ? flowsList.map((f: any) => `- **${f.name || 'Flow'}**: ${formatCurrency(Number(f.amount) || 0)}/yr (${f.type}), Ages ${f.startAge ?? currentAge} to ${f.endAge ?? 100}`).join('\n')
-      : '- No supplemental recurring flows configured.';
-
-    const eventsBreakdown = eventsList.length > 0
-      ? eventsList.map((e: any) => `- **${e.name || 'Event'}**: ${formatCurrency(Number(e.amount) || 0)} at Age ${e.targetAge}`).join('\n')
-      : '- No one-time milestone events configured.';
-
-    // Milestone trajectory sample
-    const yearlyTrajectory = (simResults.yearlyResults || [])
-      .filter((y: any, i: number, arr: any[]) => 
-        i === 0 || 
-        y.primaryAge === retirementAge || 
-        y.primaryAge === crossoverAge || 
-        y.primaryAge % 5 === 0 || 
-        i === arr.length - 1
-      )
-      .map((y: any) => `| Age ${y.primaryAge} (${y.year}) | ${formatCurrency(y.netWorth)} | ${formatCurrency(y.grossIncome)} | ${formatCurrency(y.totalExpenses)} | ${formatCurrency(y.deficitWithdrawn || 0)} | ${formatCurrency(y.liquidNetWorth)} |`)
-      .join('\n');
-
-    return `# Financial Independence & Early Retirement (FIRE) Plan Audit Prompt
-
-You are an expert CFP (Certified Financial Planner) and quantitative wealth advisor specializing in FIRE (Financial Independence, Retire Early) architectures, sequence of returns risk management, and tax-efficient decumulation strategies.
-
-Please thoroughly analyze and evaluate the following comprehensive FIRE plan from Runway Finance.
-
----
-
-## 1. Household & Demographic Profile
-- **Plan Name**: ${plan.name || 'Primary FIRE Plan'}
-- **Filing Status**: ${formatFilingStatus(plan.filingStatus, Boolean(plan.hasSpouse))}
-- **Primary Individual**: Age ${currentAge} (Born ${plan.primaryBirthYear || 'N/A'})
-- **Target Retirement Age**: Age ${retirementAge} (${yearsToRetire} years from present, Target Year ${retirementYear})
-- **Life Expectancy / Planning Horizon**: Age ${plan.lifeExpectancyAge || 100}
-${plan.hasSpouse ? `- **Spouse / Partner**: Age ${plan.spouseBirthYear ? currentYear - Number(plan.spouseBirthYear) : 'N/A'}, Target Retirement Age ${plan.spouseRetirementAge || 60}` : ''}
-
----
-
-## 2. Core Financial Targets & Assumptions
-- **Current Investable Net Worth**: ${formatCurrency(initialNetWorth)}
-- **Target Annual Retirement Expenses**: ${formatCurrency(retirementExpenses)} / year (in today's real dollars)
-- **Safe Withdrawal Rate (SWR)**: ${swr.toFixed(2)}%
-- **Target FIRE Number**: ${formatCurrency(targetFireNumber)}
-- **Expected Portfolio Growth Rate (Nominal)**: ${weightedExpectedReturn}%
-- **Inflation Assumption**: ${assumedInflation}%
-- **Withdrawal Strategy**: ${formatWithdrawalMethod(effectiveWithdrawalMethod)}
-- **Roth Conversion Optimization**: ${effectiveRothEnabled ? `Enabled (Target Ceiling: ${effectiveRothCeiling})` : 'Disabled'}
-
----
-
-## 3. Account Breakdown & Current Assets
-${acctBreakdown || '- No linked portfolio accounts listed.'}
-
----
-
-## 4. Cash Flows, Supplemental Income & Milestones
-### Supplemental Inflows / Outflows
-${flowsBreakdown}
-
-### Milestone Events
-${eventsBreakdown}
-
-### Social Security
-- **Primary Social Security**: Starting at Age ${plan.primarySsStartAge || 67}, Estimated ${formatCurrency(Number(plan.primarySsMonthlyAmount || 2500))}/month
-${plan.hasSpouse ? `- **Spouse Social Security**: Starting at Age ${plan.spouseSsStartAge || 67}, Estimated ${formatCurrency(Number(plan.spouseSsMonthlyAmount || 1800))}/month` : ''}
-
----
-
-## 5. Model Projections & Quantitative Outcomes
-- **Projected Net Worth at Retirement (Age ${retirementAge})**: ${formatCurrency(projectedAtRetirement)}
-- **Projected FI Crossover Age**: ${crossoverAge ? `Age ${crossoverAge} (${crossoverAge <= retirementAge ? 'Achieved BEFORE planned retirement' : 'Projected AFTER planned retirement'})` : 'Not reached'}
-- **Monte Carlo Success Probability (250 runs)**: ${mcSuccessRate !== null ? `${mcSuccessRate}%` : 'N/A'}
-- **Terminal Net Worth at Age ${plan.lifeExpectancyAge || 100}**: ${formatCurrency(simResults.endingNetWorth ?? 0)}
-
-### Key Milestone Trajectory Table
-| Milestone | Net Worth | Gross Income | Expenses | Portfolio Drawdown | Liquid Net Worth |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-${yearlyTrajectory}
-
----
-
-## Instructions for the LLM Evaluator:
-Please perform a detailed, multi-dimensional review of this plan:
-1. **Feasibility & Probability of Success**: Critique whether the savings rate, SWR (${swr}%), and expected growth assumptions are realistic or overly optimistic.
-2. **Sequence of Returns Risk (SRR)**: Analyze the portfolio resilience during the vulnerable 5-year window around retirement (Ages ${Math.max(currentAge, retirementAge - 5)}–${retirementAge + 5}).
-3. **Tax & Drawdown Optimization**: Evaluate the order of account drawdowns (Taxable vs 401k/IRA vs Roth) and identify Roth conversion ladder opportunities to minimize lifetime taxes and RMDs.
-4. **Pre-Medicare Healthcare & Bridges**: Identify potential coverage gaps, ACA subsidy cliff risks, or IRMAA surcharge thresholds.
-5. **Stress Test Scenarios**: Model how this portfolio survives severe historical crises (e.g., 1970s stagflation, 2000–2002 dot-com bust, 2008 GFC).
-6. **Prioritized Recommendations**: Provide the top 3-5 high-impact tactical improvements the user should implement today.
-`;
-  }, [plan, simResults, mcResults, currentAge, retirementAge, yearsToRetire, retirementYear, initialNetWorth, retirementExpenses, swr, targetFireNumber, projectedAtRetirement, crossoverAge, mcSuccessRate, planAccounts, weightedExpectedReturn, assumedInflation, effectiveWithdrawalMethod, effectiveRothEnabled, effectiveRothCeiling]);
+  const exportPayload = useMemo(() => {
+    if (!plan || !enginePlan || !simResults || !auditReport) {
+      return { plan, simulation: simResults, monteCarlo: mcResults, exportedAt: new Date().toISOString() };
+    }
+    return buildFirePlanExportPayload({
+      plan,
+      enginePlan,
+      simResults,
+      mcResults,
+      auditReport,
+    });
+  }, [plan, enginePlan, simResults, mcResults, auditReport]);
 
   // Handle Print / Save as PDF
   const handlePrint = () => {
@@ -274,14 +213,8 @@ Please perform a detailed, multi-dimensional review of this plan:
 
   // Handle Copy JSON
   const handleCopyJson = async () => {
-    const payload = {
-      plan,
-      simulation: simResults,
-      monteCarlo: mcResults,
-      exportedAt: new Date().toISOString(),
-    };
     try {
-      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      await navigator.clipboard.writeText(JSON.stringify(exportPayload, null, 2));
       setCopiedJson(true);
       setTimeout(() => setCopiedJson(false), 2000);
     } catch {
@@ -302,13 +235,7 @@ Please perform a detailed, multi-dimensional review of this plan:
 
   // Handle Download JSON
   const handleDownloadJson = () => {
-    const payload = {
-      plan,
-      simulation: simResults,
-      monteCarlo: mcResults,
-      exportedAt: new Date().toISOString(),
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -659,21 +586,22 @@ Please perform a detailed, multi-dimensional review of this plan:
                         planAccounts.map((acc: any, i: number) => {
                           const bal = Number(acc.balance) || 0;
                           const share = totalAccountBalance > 0 ? formatPlainPercent(bal / totalAccountBalance * 100) : '0%';
+                          const contribTotal = computeAccountAnnualContribution(acc, plan).totalAnnual;
                           return (
                             <tr key={acc.id || i} className="hover:bg-muted/20 transition-colors">
                               <td className="py-2.5 px-2 font-medium text-foreground print:text-black">
                                 {acc.name || 'Account'}
                               </td>
-                              <td className="py-2.5 px-2 text-muted-foreground capitalize print:text-gray-600">
+                              <td className="py-2.5 px-2 text-muted-foreground print:text-gray-600">
                                 <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted border border-border/60">
-                                  {acc.taxCategory || 'Taxable'}
+                                  {formatCategoryLabel(acc.type, acc.taxCategory)}
                                 </span>
                               </td>
                               <td className="py-2.5 px-2 text-right font-mono font-semibold text-foreground print:text-black">
                                 {formatCurrency(bal)}
                               </td>
                               <td className="py-2.5 px-2 text-right font-mono font-medium text-emerald-400 print:text-emerald-700">
-                                {formatCurrency(Number(acc.annualContribution) || 0)}
+                                {formatCurrency(contribTotal)}
                               </td>
                               <td className="py-2.5 px-2 text-right font-mono text-muted-foreground print:text-gray-600">
                                 {share}
@@ -686,6 +614,37 @@ Please perform a detailed, multi-dimensional review of this plan:
                   </table>
                 </div>
               </div>
+
+              {/* Fiduciary Audit Findings Summary in PDF */}
+              {auditReport && (
+                <div className="p-4 sm:p-5 bg-card border border-border/80 rounded-2xl shadow-xs space-y-2.5 print:border-gray-300 print:bg-white print:p-3">
+                  <div className="flex items-center justify-between border-b border-border/70 pb-2 print:border-gray-300">
+                    <h3 className="text-xs sm:text-sm font-bold text-foreground tracking-tight print:text-black">
+                      Fiduciary Readiness Audit
+                    </h3>
+                    <span className="text-xs font-bold font-mono text-primary print:text-black">
+                      Grade {auditReport.grade} ({auditReport.score}/100)
+                    </span>
+                  </div>
+                  {auditReport.diagnostics.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No critical issues or tax traps detected.</p>
+                  ) : (
+                    <ul className="space-y-1.5 text-xs">
+                      {auditReport.diagnostics.slice(0, 6).map((d) => (
+                        <li key={d.id} className="flex items-start justify-between gap-2 border-b border-border/40 pb-1.5 last:border-0 last:pb-0">
+                          <div>
+                            <span className="font-bold text-foreground print:text-black">[{d.severity.toUpperCase()}] {d.title}: </span>
+                            <span className="text-muted-foreground print:text-gray-700">{d.recommendation}</span>
+                          </div>
+                          {d.dollarImpact ? (
+                            <span className="font-mono font-semibold text-amber-500 shrink-0">{formatCurrency(d.dollarImpact)}</span>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -732,7 +691,14 @@ Please perform a detailed, multi-dimensional review of this plan:
                     <span className="text-border">•</span>
                     <span>~{Math.round(markdownContent.length / 4)} tokens</span>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setIncludeFullYearlyTable((v) => !v)}
+                      className="px-2.5 py-1 bg-card hover:bg-muted/80 text-muted-foreground hover:text-foreground rounded-lg text-[11px] font-semibold transition-all cursor-pointer border border-border"
+                    >
+                      {includeFullYearlyTable ? 'Full Year-by-Year' : 'Checkpoints Only'}
+                    </button>
                     <button
                       type="button"
                       onClick={handleCopy}
@@ -796,7 +762,7 @@ Please perform a detailed, multi-dimensional review of this plan:
                   </button>
                 </div>
                 <pre className="p-4 text-xs font-mono text-foreground/90 overflow-x-auto max-h-[380px] leading-relaxed whitespace-pre-wrap select-all">
-                  {JSON.stringify({ plan, simulation: simResults, monteCarlo: mcResults }, null, 2)}
+                  {JSON.stringify(exportPayload, null, 2)}
                 </pre>
               </div>
             </div>

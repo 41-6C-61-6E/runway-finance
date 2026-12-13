@@ -3098,16 +3098,16 @@ describe('FIRE Open Issues Fixes', () => {
     expect(sim.yearlyResults[0]).toBeDefined();
   });
 
-  it('Textbook mode draws traditional accounts before Roth accounts in standard sequence', () => {
-    const plan: EnginePlan = {
+  it('Textbook mode draws traditional accounts before Roth accounts after age 59.5, and protects against penalties pre-59.5', () => {
+    const post59Plan: EnginePlan = {
       id: 'test-textbook-order',
       name: 'Textbook Order Test',
       hasSpouse: false,
-      primaryBirthYear: 1980, // Age 46
+      primaryBirthYear: 1964, // Age 62 in 2026 (>= 59.5, no early withdrawal penalty)
       primaryBirthMonth: 1,
       filingStatus: 'single',
-      retirementAge: 46,
-      lifeExpectancyAge: 50,
+      retirementAge: 62,
+      lifeExpectancyAge: 65,
       withdrawalMethod: 'textbook',
       accounts: [
         {
@@ -3154,12 +3154,19 @@ describe('FIRE Open Issues Fixes', () => {
       flows: [],
     };
 
-    const sim = runRetirementSimulation(plan);
-    const firstYear = sim.yearlyResults[0];
+    const postSim = runRetirementSimulation(post59Plan);
+    const postFirstYear = postSim.yearlyResults[0];
 
-    // Traditional should be drawn first in textbook order
-    expect(firstYear.drawdownsByType.traditional).toBeGreaterThan(0);
-    expect(firstYear.drawdownsByType.roth).toBe(0);
+    // Traditional should be drawn first after 59.5 in textbook order
+    expect(postFirstYear.drawdownsByType.traditional).toBeGreaterThan(0);
+    expect(postFirstYear.drawdownsByType.roth).toBe(0);
+
+    // Before age 59.5, textbook prioritizes penalty-free Roth contribution basis over 10%-penalized Traditional
+    const pre59Sim = runRetirementSimulation({ ...post59Plan, primaryBirthYear: 1980, retirementAge: 46, lifeExpectancyAge: 50 });
+    const preFirstYear = pre59Sim.yearlyResults[0];
+    expect(preFirstYear.drawdownsByType.roth).toBe(50000);
+    expect(preFirstYear.drawdownsByType.traditional).toBe(0);
+    expect(preFirstYear.earlyPenaltyTax).toBe(0);
   });
 
   it('Tax-optimized mode skips trad bracket-fill when allowPenaltyWithdrawals is false under 59.5', () => {
@@ -3603,13 +3610,13 @@ describe('FIRE Open Issues Fixes', () => {
     const sim = runRetirementSimulation(plan);
     const firstYear = sim.yearlyResults[0];
 
-    // Under textbook order:
-    // 1. Draws entire Pre-Tax Traditional portion ($60,000) at rank 3
-    // 2. Draws remaining $20,000 from Tax-Free Roth portion at rank 4
-    expect(firstYear.drawdownsByType.traditional).toBe(60000);
-    expect(firstYear.drawdownsByType.roth).toBe(20000);
-    // Penalty: 10% on $60,000 early Traditional draw = $6,000
-    expect(firstYear.earlyPenaltyTax).toBe(6000);
+    // Under penalty-aware two-pass textbook order before age 59.5:
+    // 1. Draws penalty-free Roth principal portion ($40,000) first
+    // 2. Falls back to penalized Pre-Tax Traditional portion ($40,000) only for remaining deficit
+    expect(firstYear.drawdownsByType.roth).toBe(40000);
+    expect(firstYear.drawdownsByType.traditional).toBe(40000);
+    // Penalty: 10% on $40,000 early Traditional draw = $4,000
+    expect(firstYear.earlyPenaltyTax).toBe(4000);
   });
 
   it('when allowPenaltyWithdrawals is false, early traditional withdrawals are strictly blocked and produce 0 early penalties', () => {

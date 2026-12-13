@@ -54,7 +54,8 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
   const [incOwner, setIncOwner] = useState('primary');
   const [incAmount, setIncAmount] = useState('50000');
   const [incFrequency, setIncFrequency] = useState<'yearly' | 'monthly'>('yearly');
-  const [incGrowth, setIncGrowth] = useState('3.0');
+  const [incGrowth, setIncGrowth] = useState('0.0');
+  const [incAdjustInflation, setIncAdjustInflation] = useState(true);
   const [incStart, setIncStart] = useState('now');
   const [incStartVal, setIncStartVal] = useState('');
   const [incEnd, setIncEnd] = useState('retirement');
@@ -66,7 +67,8 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
   const [expOwner, setExpOwner] = useState('primary');
   const [expAmount, setExpAmount] = useState('30000');
   const [expFrequency, setExpFrequency] = useState<'yearly' | 'monthly'>('yearly');
-  const [expGrowth, setExpGrowth] = useState('2.5');
+  const [expGrowth, setExpGrowth] = useState('0.0');
+  const [expAdjustInflation, setExpAdjustInflation] = useState(true);
   const [expStart, setExpStart] = useState('now');
   const [expStartVal, setExpStartVal] = useState('');
   const [expEnd, setExpEnd] = useState('end_of_plan');
@@ -186,7 +188,8 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
     setIncOwner('primary');
     setIncAmount('50000');
     setIncFrequency('yearly');
-    setIncGrowth('3.0');
+    setIncGrowth('0.0');
+    setIncAdjustInflation(true);
     setIncStart('now');
     setIncStartVal('');
     setIncEnd('retirement');
@@ -201,7 +204,8 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
     setIncOwner(safeString(inc.owner, 'primary'));
     setIncAmount(String(inc.amount || '50000'));
     setIncFrequency((inc.frequency as any) || 'yearly');
-    setIncGrowth(String(inc.growthRate || '3.0'));
+    setIncGrowth(String(inc.growthRate ?? '0.0'));
+    setIncAdjustInflation(inc.adjustForInflation !== false);
     setIncStart(safeString(inc.startTriggerType, 'now'));
     setIncStartVal(String(inc.startTriggerValue || ''));
     setIncEnd(safeString(inc.endTriggerType, 'retirement'));
@@ -216,7 +220,8 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
     setExpOwner('primary');
     setExpAmount('30000');
     setExpFrequency('yearly');
-    setExpGrowth('2.5');
+    setExpGrowth('0.0');
+    setExpAdjustInflation(true);
     setExpStart('now');
     setExpStartVal('');
     setExpEnd('end_of_plan');
@@ -231,7 +236,8 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
     setExpOwner(safeString(exp.owner, 'primary'));
     setExpAmount(String(exp.amount || '30000'));
     setExpFrequency((exp.frequency as any) || 'yearly');
-    setExpGrowth(String(exp.growthRate || '2.5'));
+    setExpGrowth(String(exp.growthRate ?? '0.0'));
+    setExpAdjustInflation(exp.adjustForInflation !== false);
     setExpStart(safeString(exp.startTriggerType, 'now'));
     setExpStartVal(String(exp.startTriggerValue || ''));
     setExpEnd(safeString(exp.endTriggerType, 'end_of_plan'));
@@ -276,6 +282,7 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
           amount: parseFloat(incAmount) || 0,
           frequency: incFrequency,
           growthRate: parseFloat(incGrowth) || 0,
+          adjustForInflation: incAdjustInflation,
           startTriggerType: incStart,
           startTriggerValue: incStartVal,
           endTriggerType: incEnd,
@@ -292,7 +299,7 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
           amount: parseFloat(incAmount) || 0,
           frequency: incFrequency,
           growthRate: parseFloat(incGrowth) || 0,
-          adjustForInflation: true,
+          adjustForInflation: incAdjustInflation,
           startTriggerType: incStart,
           startTriggerValue: incStartVal,
           endTriggerType: incEnd,
@@ -319,6 +326,7 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
           amount: parseFloat(expAmount) || 0,
           frequency: expFrequency,
           growthRate: parseFloat(expGrowth) || 0,
+          adjustForInflation: expAdjustInflation,
           startTriggerType: expStart,
           startTriggerValue: expStartVal,
           endTriggerType: expEnd,
@@ -335,7 +343,7 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
           amount: parseFloat(expAmount) || 0,
           frequency: expFrequency,
           growthRate: parseFloat(expGrowth) || 0,
-          adjustForInflation: true,
+          adjustForInflation: expAdjustInflation,
           startTriggerType: expStart,
           startTriggerValue: expStartVal,
           endTriggerType: expEnd,
@@ -623,6 +631,8 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
           setIncFrequency,
           incGrowth,
           setIncGrowth,
+          incAdjustInflation,
+          setIncAdjustInflation,
           incStart,
           setIncStart,
           incStartVal,
@@ -646,6 +656,8 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
           setExpFrequency,
           expGrowth,
           setExpGrowth,
+          expAdjustInflation,
+          setExpAdjustInflation,
           expStart,
           setExpStart,
           expStartVal,

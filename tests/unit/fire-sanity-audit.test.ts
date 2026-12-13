@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { runRetirementSimulation, EnginePlan } from '@/lib/services/retirement-engine';
+import { runRetirementSimulation, runPlanDiagnostics, EnginePlan } from '@/lib/services/retirement-engine';
 import { buildEnginePlan } from '@/lib/utils/build-engine-plan';
 import { DEFAULT_2026_RULES } from '@/lib/constants/retirement-defaults';
 
@@ -368,5 +368,360 @@ describe('FIRE Sanity Audit — Engine & Builder Correctness', () => {
     expect(cashAcc.expectedGrowthRate).toBe(2.0);
     expect(brokAcc.expectedGrowthRate).toBeCloseTo(6.5, 5); // 8.0 total - 1.5 dividend
     expect(brokAcc.dividendYield).toBe(1.5);
+  });
+});
+
+describe('Fiduciary Pre-59.5 Penalty Minimization & Plan Diagnostics', () => {
+  const baseSettings: NonNullable<EnginePlan['settings']> = {
+    fixedInflationRate: 0,
+    withholdingDeferred: 0,
+    withholdingTaxable: 0,
+    incomeTaxModifier: 0,
+    capGainsTaxModifier: 0,
+    heirFlatIncomeTaxRate: 25,
+    stepUpBasis: true,
+    realEstateLiquidationRate: 6,
+    administrativeCostRate: 1,
+    charitableGiving: 0,
+    withdrawalMethod: 'textbook',
+    enableRothConversions: false,
+    avoidIrmaaCliffs: false,
+    allowPenaltyWithdrawals: true,
+  };
+
+  it('draws Roth contribution basis first with $0 penalty across textbook, tax_optimized, tax_deferred_first & proportional pre-59.5', () => {
+    const currentYear = new Date().getFullYear();
+    for (const method of ['textbook', 'tax_optimized', 'tax_deferred_first', 'proportional'] as const) {
+      const plan: EnginePlan = {
+        id: `pre59-roth-basis-${method}`,
+        name: 'Early Retiree Roth Basis Shield',
+        hasSpouse: false,
+        primaryBirthYear: currentYear - 50,
+        primaryBirthMonth: 1,
+        filingStatus: 'single',
+        retirementAge: 50,
+        lifeExpectancyAge: 51,
+        withdrawalMethod: method,
+        accounts: [
+          {
+            id: 'acc_trad',
+            name: 'Traditional IRA',
+            type: 'traditional_ira',
+            owner: 'primary',
+            balance: 200000,
+            costBasis: 0,
+            expectedGrowthRate: 0,
+            dividendYield: 0,
+            reinvestDividends: true,
+          },
+          {
+            id: 'acc_roth',
+            name: 'Roth IRA',
+            type: 'roth_ira',
+            owner: 'primary',
+            balance: 100000,
+            costBasis: 80000,
+            expectedGrowthRate: 0,
+            dividendYield: 0,
+            reinvestDividends: true,
+          },
+        ],
+        liabilities: [],
+        events: [
+          {
+            id: 'ev_exp',
+            name: 'Living Expenses',
+            category: 'expense',
+            type: 'living_expense',
+            owner: 'primary',
+            amount: 50000,
+            frequency: 'yearly',
+            growthRate: 0,
+            adjustForInflation: false,
+            startTriggerType: 'now',
+            endTriggerType: 'end_of_plan',
+          },
+        ],
+        flows: [],
+        settings: { ...baseSettings, withdrawalMethod: method },
+        rules: DEFAULT_2026_RULES,
+      };
+
+      const sim = runRetirementSimulation(plan);
+      expect(sim.yearlyResults[0].drawdownsByType.roth).toBe(50000);
+      expect(sim.yearlyResults[0].drawdownsByType.traditional).toBe(0);
+      expect(sim.yearlyResults[0].earlyPenaltyTax).toBe(0);
+    }
+  });
+
+  it('prefers taxable brokerage before penalized Roth earnings (0 basis) before age 59.5', () => {
+    const currentYear = new Date().getFullYear();
+    const plan: EnginePlan = {
+      id: 'pre59-taxable-vs-roth-earnings',
+      name: 'Taxable vs Zero-Basis Roth',
+      hasSpouse: false,
+      primaryBirthYear: currentYear - 50,
+      primaryBirthMonth: 1,
+      filingStatus: 'single',
+      retirementAge: 50,
+      lifeExpectancyAge: 51,
+      withdrawalMethod: 'tax_optimized',
+      accounts: [
+        {
+          id: 'acc_roth',
+          name: 'Roth Earnings Only',
+          type: 'roth_ira',
+          owner: 'primary',
+          balance: 100000,
+          costBasis: 0,
+          expectedGrowthRate: 0,
+          dividendYield: 0,
+          reinvestDividends: true,
+        },
+        {
+          id: 'acc_taxable',
+          name: 'Brokerage',
+          type: 'taxable',
+          owner: 'primary',
+          balance: 100000,
+          costBasis: 80000,
+          expectedGrowthRate: 0,
+          dividendYield: 0,
+          reinvestDividends: true,
+        },
+      ],
+      liabilities: [],
+      events: [
+        {
+          id: 'ev_exp',
+          name: 'Expenses',
+          category: 'expense',
+          type: 'living_expense',
+          owner: 'primary',
+          amount: 40000,
+          frequency: 'yearly',
+          growthRate: 0,
+          adjustForInflation: false,
+          startTriggerType: 'now',
+          endTriggerType: 'end_of_plan',
+        },
+      ],
+      flows: [],
+      settings: { ...baseSettings, withdrawalMethod: 'tax_optimized' },
+      rules: DEFAULT_2026_RULES,
+    };
+
+    const sim = runRetirementSimulation(plan);
+    expect(sim.yearlyResults[0].drawdownsByType.taxable).toBeCloseTo(40000, 0);
+    expect(sim.yearlyResults[0].drawdownsByType.roth).toBe(0);
+    expect(sim.yearlyResults[0].earlyPenaltyTax).toBe(0);
+  });
+
+  it('draws qualified HSA medical first and puts non-qualified 20%-penalized HSA last behind Traditional pre-59.5', () => {
+    const currentYear = new Date().getFullYear();
+    const plan: EnginePlan = {
+      id: 'pre59-hsa-ordering',
+      name: 'HSA Penalty Ordering',
+      hasSpouse: false,
+      primaryBirthYear: currentYear - 50,
+      primaryBirthMonth: 1,
+      filingStatus: 'single',
+      retirementAge: 50,
+      lifeExpectancyAge: 51,
+      withdrawalMethod: 'textbook',
+      accounts: [
+        {
+          id: 'acc_hsa',
+          name: 'HSA',
+          type: 'hsa',
+          owner: 'primary',
+          balance: 50000,
+          costBasis: 50000,
+          expectedGrowthRate: 0,
+          dividendYield: 0,
+          reinvestDividends: true,
+        },
+        {
+          id: 'acc_trad',
+          name: 'Traditional IRA',
+          type: 'traditional_ira',
+          owner: 'primary',
+          balance: 100000,
+          costBasis: 0,
+          expectedGrowthRate: 0,
+          dividendYield: 0,
+          reinvestDividends: true,
+        },
+      ],
+      liabilities: [],
+      events: [
+        {
+          id: 'ev_med',
+          name: 'Healthcare',
+          category: 'expense',
+          type: 'healthcare',
+          owner: 'primary',
+          amount: 10000,
+          frequency: 'yearly',
+          growthRate: 0,
+          adjustForInflation: false,
+          startTriggerType: 'now',
+          endTriggerType: 'end_of_plan',
+        },
+        {
+          id: 'ev_living',
+          name: 'Living',
+          category: 'expense',
+          type: 'living_expense',
+          owner: 'primary',
+          amount: 30000,
+          frequency: 'yearly',
+          growthRate: 0,
+          adjustForInflation: false,
+          startTriggerType: 'now',
+          endTriggerType: 'end_of_plan',
+        },
+      ],
+      flows: [],
+      settings: baseSettings,
+      rules: DEFAULT_2026_RULES,
+    };
+
+    const sim = runRetirementSimulation(plan);
+    const yr0 = sim.yearlyResults[0];
+    // $10k qualified HSA drawn with 0% penalty; remaining $30k comes from 10%-penalized Traditional, NOT 20%-penalized HSA!
+    expect(yr0.drawdownsByType.hsa).toBe(10000);
+    expect(yr0.drawdownsByType.traditional).toBe(30000);
+    expect(yr0.earlyPenaltyTax).toBeCloseTo(3000, 0);
+  });
+
+  it('carries unused Roth conversion headroom to the spouse holding Traditional assets in MFJ', () => {
+    const currentYear = new Date().getFullYear();
+    const plan: EnginePlan = {
+      id: 'mfj-roth-rollover',
+      name: 'MFJ Asymmetric Roth Conversion',
+      hasSpouse: true,
+      primaryBirthYear: currentYear - 60,
+      spouseBirthYear: currentYear - 60,
+      primaryBirthMonth: 1,
+      filingStatus: 'married_joint',
+      retirementAge: 60,
+      spouseRetirementAge: 60,
+      lifeExpectancyAge: 61,
+      accounts: [
+        {
+          id: 'acc_prim_trad',
+          name: 'Primary 401k',
+          type: 'traditional_401k',
+          owner: 'primary',
+          balance: 200000,
+          costBasis: 0,
+          expectedGrowthRate: 0,
+          dividendYield: 0,
+          reinvestDividends: true,
+        },
+        {
+          id: 'acc_spouse_roth',
+          name: 'Spouse Roth',
+          type: 'roth_ira',
+          owner: 'spouse',
+          balance: 50000,
+          costBasis: 50000,
+          expectedGrowthRate: 0,
+          dividendYield: 0,
+          reinvestDividends: true,
+        },
+      ],
+      liabilities: [],
+      events: [],
+      flows: [],
+      settings: {
+        ...baseSettings,
+        enableRothConversions: true,
+        rothConversionTargetCeiling: 'top_of_12',
+      },
+      rules: DEFAULT_2026_RULES,
+    };
+
+    const sim = runRetirementSimulation(plan);
+    // Single primary holds all Traditional; full MFJ std deduction + 12% bracket headroom (~$130k+) should be used instead of truncating at 50%!
+    expect(sim.yearlyResults[0].rothConversionAmount).toBeGreaterThan(100000);
+  });
+
+  it('runPlanDiagnostics flags double inflation, missed match, high APR debt, pre-Medicare gap & optimal strategy', () => {
+    const currentYear = new Date().getFullYear();
+    const flawedPlan: EnginePlan = {
+      id: 'diag-flawed-plan',
+      name: 'Flawed Plan',
+      hasSpouse: false,
+      primaryBirthYear: currentYear - 40,
+      primaryBirthMonth: 1,
+      filingStatus: 'single',
+      retirementAge: 50,
+      lifeExpectancyAge: 85,
+      primarySalary: 150000,
+      withdrawalMethod: 'textbook',
+      accounts: [
+        {
+          id: 'acc_401k',
+          name: '401(k)',
+          type: 'traditional_401k',
+          owner: 'primary',
+          balance: 300000,
+          costBasis: 0,
+          expectedGrowthRate: 5.5,
+          dividendYield: 1.5,
+          reinvestDividends: true,
+          contributionMode: 'percentage',
+          contributionValue: 2, // Below 5% match limit!
+          companyMatchRate: 1.0,
+          companyMatchLimit: 5.0,
+        },
+      ],
+      liabilities: [
+        {
+          id: 'debt_cc',
+          name: 'High APR Card',
+          owner: 'primary',
+          balance: 15000,
+          interestRate: 19.9,
+          monthlyPayment: 500,
+          yearsRemaining: 4,
+        },
+      ],
+      events: [
+        {
+          id: 'ev_living',
+          name: 'Living Expenses',
+          category: 'expense',
+          type: 'living_expense',
+          owner: 'primary',
+          amount: 55000,
+          frequency: 'yearly',
+          growthRate: 3.0, // Double-inflated with adjustForInflation: true!
+          adjustForInflation: true,
+          startTriggerType: 'now',
+          endTriggerType: 'end_of_plan',
+        },
+      ],
+      flows: [],
+      settings: {
+        ...baseSettings,
+        fixedInflationRate: 3.0,
+      },
+      rules: DEFAULT_2026_RULES,
+    };
+
+    const sim = runRetirementSimulation(flawedPlan);
+    const report = runPlanDiagnostics(flawedPlan, sim);
+
+    const ids = report.diagnostics.map((d) => d.id);
+    expect(ids).toContain('double-inflation-ev_living');
+    expect(ids).toContain('missed-employer-match');
+    expect(ids).toContain('high-interest-debt');
+    expect(ids).toContain('pre-medicare-healthcare-gap');
+    expect(report.contributionSummary.missedMatchAnnual).toBeCloseTo(4500, 0); // (5% - 2%) * 150k
+    expect(report.strategyComparison.length).toBe(5);
+    expect(report.score).toBeLessThan(85);
   });
 });

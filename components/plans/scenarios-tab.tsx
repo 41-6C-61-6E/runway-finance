@@ -129,6 +129,7 @@ export function ScenariosTab({
       const endNW = (lastYr?.netWorth || 0) / disc(lastIdx);
       const totalTaxes = sim.yearlyResults.reduce((sum: number, y: any, idx: number) => sum + (y.taxesPaid || 0) / disc(idx), 0);
       const rawTotalTaxes = sim.yearlyResults.reduce((sum: number, y: any) => sum + (y.taxesPaid || 0), 0);
+      const totalEarlyPenalties = sim.yearlyResults.reduce((sum: number, y: any, idx: number) => sum + (y.earlyPenaltyTax || 0) / disc(idx), 0);
       const totalRealizedIncome = sim.yearlyResults.reduce((sum: number, y: any) => {
         const drawdowns = (y.drawdownsByType?.traditional || 0) + (y.drawdownsByType?.taxable || 0) + (y.drawdownsByType?.roth || 0) + (y.drawdownsByType?.cash || 0) + (y.drawdownsByType?.hsa || 0);
         return sum + (y.grossIncome || 0) + drawdowns;
@@ -141,6 +142,7 @@ export function ScenariosTab({
       return {
         endNW,
         totalTaxes,
+        totalEarlyPenalties,
         effectiveTaxRate,
         maxRmd,
         ranOutOfMoney,
@@ -395,15 +397,27 @@ export function ScenariosTab({
                         <th className="px-2.5 sm:px-3 py-3 text-center">Longevity</th>
                         <th className="px-2.5 sm:px-3 py-3 text-right">Ending Net Worth</th>
                         <th className="px-2.5 sm:px-3 py-3 text-right">Lifetime Taxes</th>
+                        <th className="px-2.5 sm:px-3 py-3 text-right">Early Penalties</th>
                         <th className="px-2.5 sm:px-3 py-3 text-right">Peak Age 75+ RMD</th>
                         <th className="px-3 sm:px-4 py-3 text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border/60">
-                      {strategiesList.map((strat) => {
+                      {(() => {
+                        const rankedStrats = [...strategiesList].sort((a, b) => {
+                          if (a.summary.ranOutOfMoney !== b.summary.ranOutOfMoney) return a.summary.ranOutOfMoney ? 1 : -1;
+                          const aDrag = a.summary.totalTaxes + a.summary.totalEarlyPenalties;
+                          const bDrag = b.summary.totalTaxes + b.summary.totalEarlyPenalties;
+                          if (Math.abs(aDrag - bDrag) > 2500) return aDrag - bDrag;
+                          return b.summary.endNW - a.summary.endNW;
+                        });
+                        const recommendedStratId = rankedStrats[0]?.id;
+                        return strategiesList.map((strat) => {
                         const isCurrentActive = plan?.withdrawalMethod === strat.method && (!strat.enableRoth || Boolean(plan?.settings?.enableRothConversions));
+                        const isRecommended = strat.id === recommendedStratId;
                         const isHighestNW = strat.summary.endNW === Math.max(...strategiesList.map((s) => s.summary.endNW));
                         const isLowestTax = strat.summary.totalTaxes === Math.min(...strategiesList.map((s) => s.summary.totalTaxes));
+                        const isLowestPenalty = strat.summary.totalEarlyPenalties === Math.min(...strategiesList.map((s) => s.summary.totalEarlyPenalties));
                         const isExpanded = expandedStrategyId === strat.id;
 
                         return (
@@ -428,9 +442,16 @@ export function ScenariosTab({
                                   </button>
                                   <div className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: strat.color }} />
                                   <div>
-                                    <span className="font-bold text-foreground block">
-                                      {strat.name}
-                                    </span>
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="font-bold text-foreground">
+                                        {strat.name}
+                                      </span>
+                                      {isRecommended && (
+                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
+                                          Recommended
+                                        </span>
+                                      )}
+                                    </div>
                                     <span className="text-[10px] text-muted-foreground line-clamp-1">{strat.description}</span>
                                   </div>
                                 </div>
@@ -464,6 +485,12 @@ export function ScenariosTab({
                               </td>
 
                               <td className="px-3 py-3.5 text-right align-middle whitespace-nowrap">
+                                <span className={`font-mono font-semibold ${strat.summary.totalEarlyPenalties <= 0 ? 'text-constructive' : isLowestPenalty ? 'text-amber-500' : 'text-rose-500'}`}>
+                                  {strat.summary.totalEarlyPenalties > 0 ? formatCurrency(strat.summary.totalEarlyPenalties) : '$0'}
+                                </span>
+                              </td>
+
+                              <td className="px-3 py-3.5 text-right align-middle whitespace-nowrap">
                                 <span className="font-mono text-status-warning font-semibold">
                                   {strat.summary.maxRmd > 0 ? formatCurrency(strat.summary.maxRmd) : '$0'}
                                 </span>
@@ -492,7 +519,7 @@ export function ScenariosTab({
                             {/* Expanded Strategy Sequencing Breakdown Panel */}
                             {isExpanded && (
                               <tr>
-                                <td colSpan={6} className="p-0">
+                                <td colSpan={7} className="p-0">
                                   <div className="bg-muted/20 p-5 border-t border-border space-y-5 animate-in fade-in duration-200">
                                     {/* 1. Account Drawdown Priority Sequence Badges */}
                                     <div className="flex flex-wrap items-center gap-2 bg-card p-3.5 rounded-xl border border-border">
@@ -582,7 +609,8 @@ export function ScenariosTab({
                             )}
                           </Fragment>
                         );
-                      })}
+                        });
+                      })()}
                     </tbody>
                   </table>
                 </TableScroll>

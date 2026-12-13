@@ -645,6 +645,14 @@ export function RatesEstateSubtab({ plan, onUpdatePlan }: RatesEstateSubtabProps
                 </div>
               </div>
 
+              <div className="flex items-start gap-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-3 text-xs">
+                <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                <div className="text-[11px] text-foreground/90 leading-relaxed">
+                  <span className="font-bold text-emerald-600 dark:text-emerald-400">Pre-59.5 Penalty Shield Active: </span>
+                  Before age 59.5, the engine automatically prioritizes penalty-free sources first (Cash, Taxable Brokerage, Rule of 55 401(k), Roth original contributions &amp; 5-year seasoned conversions, and Qualified HSA medical) before ever touching penalized balances.
+                </div>
+              </div>
+
               {expandedPortions.length === 0 ? (
                 <div className="p-6 border border-dashed border-border rounded-xl text-center text-xs text-muted-foreground">
                   No active FIRE eligible accounts found for this plan. Accounts added to your plan portfolio will automatically map to this drawdown sequence.

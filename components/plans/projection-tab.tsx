@@ -4,7 +4,7 @@ import { useState, useMemo, useEffect, useDeferredValue } from 'react';
 import { usePersistentState } from '@/lib/hooks/use-persistent-state';
 import { formatCurrency } from '@/lib/utils/format';
 import { formatCompactCurrency, formatPlainPercent } from '@/lib/utils/format';
-import { runRetirementSimulation, EnginePlan, getAccountCategory } from '@/lib/services/retirement-engine';
+import { runRetirementSimulation, EnginePlan, getAccountCategory, runPlanDiagnostics } from '@/lib/services/retirement-engine';
 import { runMonteCarloSimulation, MonteCarloOptions } from '@/lib/services/monte-carlo';
 import { DEFAULT_2026_RULES } from '@/lib/constants/retirement-defaults';
 import { isFireEligibleAccount } from '@/lib/utils/account-scope';
@@ -51,7 +51,6 @@ import {
   Flag,
   Percent,
   ShieldAlert,
-  AlertTriangle,
   Scale,
   Eye,
   EyeOff,
@@ -77,6 +76,7 @@ import {
   DrawdownTooltip,
   WithdrawalSequencingCard,
   WhatIfScenarioCard,
+  PlanDiagnosticsCard,
   buildMilestoneCallouts,
 } from './projection';
 
@@ -577,19 +577,10 @@ export function ProjectionTab({
     };
   }, [simulation, peakWithdrawalRate, localRetirementAge]);
 
-  const diagnosticWarnings = useMemo(() => {
-    const warnings: string[] = [];
-    if (totalAnnualExpensesFromPlan <= 0) {
-      warnings.push('No living expenses configured for this plan. Add expense events under Settings -> Plan Details to see realistic portfolio drawdowns.');
-    }
-    if (plan?.hasSpouse && !plan?.spouseBirthYear) {
-      warnings.push('Spouse option is enabled, but spouse birth year is missing. Defaulting to 1987.');
-    }
-    if (simulation?.depletionAge) {
-      warnings.push(`Portfolio depletes at age ${simulation.depletionAge}. Consider increasing retirement age or expected growth rate.`);
-    }
-    return warnings;
-  }, [totalAnnualExpensesFromPlan, plan?.hasSpouse, plan?.spouseBirthYear, simulation?.depletionAge]);
+  const auditReport = useMemo(() => {
+    if (!enginePlanObj || !simulation) return null;
+    return runPlanDiagnostics(enginePlanObj, simulation, plan);
+  }, [enginePlanObj, simulation, plan]);
 
   const summaryContent = (
     <div className="space-y-6">
@@ -614,20 +605,8 @@ export function ProjectionTab({
   const mainContent = (
     <div className="space-y-6">
       {subHeader && <div className="lg:hidden">{subHeader}</div>}
-      {/* Engine Diagnostic Warnings Banner */}
-      {diagnosticWarnings.length > 0 && (
-        <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3.5 space-y-1.5">
-          <div className="flex items-center gap-2 font-bold text-xs text-amber-600 dark:text-amber-400">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>Engine Setup Diagnostic Warnings ({diagnosticWarnings.length})</span>
-          </div>
-          <ul className="space-y-1 pl-6 list-disc text-xs text-amber-700 dark:text-amber-300 font-mono">
-            {diagnosticWarnings.map((w, idx) => (
-              <li key={idx}>{w}</li>
-            ))}
-          </ul>
-        </div>
-      )}
+      {/* Automated Fiduciary Plan Audit & Diagnostics */}
+      <PlanDiagnosticsCard auditReport={auditReport} onApplyUpdate={onUpdatePlan} />
 
       {/* Main Chart Card: Deterministic vs Monte Carlo Fan Chart */}
       <div className="bg-card border border-border rounded-xl shadow-sm space-y-0">
