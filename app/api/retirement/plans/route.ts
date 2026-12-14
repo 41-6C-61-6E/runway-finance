@@ -6,7 +6,7 @@ import { plans, planAccounts, planEvents, planFlows, planSettings, retirementRul
 import { eq, and } from 'drizzle-orm';
 import { getSessionDEK } from '@/lib/crypto-context';
 import { decryptRow, encryptRow } from '@/lib/crypto';
-import { runRetirementSimulation, EnginePlan } from '@/lib/services/retirement-engine';
+import { runRetirementSimulation, EnginePlan, resolveEventEscalation } from '@/lib/services/retirement-engine';
 import { DEFAULT_2026_RULES } from '@/lib/constants/retirement-defaults';
 import { populatePlanWithUserFinances, syncPlanAccountsWithLiveFinances, buildDefaultPlanSettingsValues } from '@/lib/services/plan-auto-populator';
 
@@ -355,8 +355,8 @@ export async function POST(req: NextRequest) {
           owner: 'primary',
           amount: String(body.healthcareExpenseAmount),
           frequency: 'yearly',
-          growthRate: '1.5',
-          adjustForInflation: true,
+          growthRate: '4.5',
+          adjustForInflation: false,
           startTriggerType: 'now',
           endTriggerType: 'end_of_plan',
         }, dek);
@@ -632,7 +632,7 @@ export async function PUT(req: NextRequest) {
             owner: 'primary',
             amount: String(updates.livingExpenseAmount),
             frequency: 'yearly',
-            growthRate: '2.5',
+            growthRate: '0.0',
             adjustForInflation: updates.livingExpenseAdjustForInflation !== false,
             startTriggerType: 'now',
             endTriggerType: 'end_of_plan',
@@ -665,7 +665,7 @@ export async function PUT(req: NextRequest) {
             amount: String(updates.healthcareExpenseAmount),
             frequency: 'yearly',
             growthRate: '4.5',
-            adjustForInflation: true,
+            adjustForInflation: false,
             startTriggerType: 'now',
             endTriggerType: 'end_of_plan',
           }, dek);
@@ -708,23 +708,47 @@ export async function PUT(req: NextRequest) {
       }
     }
 
-    // Handle updating an existing event (income or expense)
-    if (updates.updateEvent) {
-      const ev = updates.updateEvent;
+    // Helper: read plan's inflation rate when creating/updating events so multi-inflation inputs normalize cleanly
+    let cachedPlanInfPct: number | null = null;
+    const getPlanInflationPct = async () => {
+      if (cachedPlanInfPct !== null) return cachedPlanInfPct;
+      const [setRow] = await getDb().select().from(planSettings).where(eq(planSettings.planId, planId)).limit(1);
+      const decSet = setRow ? await decryptRow('plan_settings', setRow, dek) : null;
+      cachedPlanInfPct = parseFloat(String(decSet?.fixedInflationRate ?? '3.0')) || 3.0;
+      return cachedPlanInfPct;
+    };
+
+    // Handle batch updating events (e.g., 1-click diagnostic cleanup)
+    const eventUpdatesToApply = [
+      ...(updates.updateEvent ? [updates.updateEvent] : []),
+      ...(Array.isArray(updates.updateEvents) ? updates.updateEvents : []),
+    ];
+    for (const ev of eventUpdatesToApply) {
       const existingEv = await getDb().select().from(planEvents)
         .where(and(eq(planEvents.id, ev.id), eq(planEvents.planId, planId)))
         .limit(1);
 
       if (existingEv[0]) {
         const decEv = await decryptRow('plan_events', existingEv[0], dek);
+        const planInfPct = await getPlanInflationPct();
+        const nextCat = ev.category !== undefined ? ev.category : decEv.category;
+        const nextGrowth = ev.growthRate !== undefined ? ev.growthRate : decEv.growthRate;
+        const nextAdjInf = ev.adjustForInflation !== undefined ? ev.adjustForInflation : decEv.adjustForInflation;
+        const resolved = resolveEventEscalation(
+          { category: nextCat, growthRate: nextGrowth, adjustForInflation: nextAdjInf },
+          planInfPct
+        ).normalized;
+
         const updatedValues = {
           ...decEv,
           name: ev.name !== undefined ? ev.name : decEv.name,
           amount: ev.amount !== undefined ? String(ev.amount) : decEv.amount,
-          category: ev.category !== undefined ? ev.category : decEv.category,
+          category: nextCat,
           type: ev.type !== undefined ? ev.type : decEv.type,
-          growthRate: ev.growthRate !== undefined ? String(ev.growthRate) : decEv.growthRate,
-          adjustForInflation: ev.adjustForInflation !== undefined ? ev.adjustForInflation : decEv.adjustForInflation,
+          owner: ev.owner !== undefined ? ev.owner : decEv.owner,
+          frequency: ev.frequency !== undefined ? ev.frequency : decEv.frequency,
+          growthRate: String(resolved.growthRate),
+          adjustForInflation: resolved.adjustForInflation,
           startTriggerType: ev.startTriggerType !== undefined ? ev.startTriggerType : decEv.startTriggerType,
           startTriggerValue: ev.startTriggerValue !== undefined ? String(ev.startTriggerValue) : decEv.startTriggerValue,
           endTriggerType: ev.endTriggerType !== undefined ? ev.endTriggerType : decEv.endTriggerType,
@@ -821,6 +845,15 @@ export async function PUT(req: NextRequest) {
     // Handle adding new events
     if (updates.newEvent) {
       const ev = updates.newEvent;
+      const planInfPct = await getPlanInflationPct();
+      const resolved = resolveEventEscalation(
+        {
+          category: ev.category,
+          growthRate: ev.growthRate || 0,
+          adjustForInflation: ev.adjustForInflation ?? true,
+        },
+        planInfPct
+      ).normalized;
       const encEvent = await encryptRow('plan_events', {
         planId,
         userId,
@@ -830,8 +863,8 @@ export async function PUT(req: NextRequest) {
         owner: ev.owner || 'primary',
         amount: String(ev.amount),
         frequency: ev.frequency || 'yearly',
-        growthRate: String(ev.growthRate || 0),
-        adjustForInflation: ev.adjustForInflation ?? true,
+        growthRate: String(resolved.growthRate),
+        adjustForInflation: resolved.adjustForInflation,
         startTriggerType: ev.startTriggerType || 'now',
         startTriggerValue: ev.startTriggerValue,
         endTriggerType: ev.endTriggerType || 'end_of_plan',

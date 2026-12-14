@@ -1,14 +1,24 @@
 'use client';
 
 import React from 'react';
-import { ArrowUpCircle, Plus, Zap, Pencil, Trash2, HelpCircle } from 'lucide-react';
+import { ArrowUpCircle, Plus, Zap, Pencil, Trash2, HelpCircle, Info } from 'lucide-react';
 import { CollapsibleCardHeader } from '@/components/ui/collapsible-card-header';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { formatCurrency } from '@/lib/utils/format';
+import { resolveEventEscalation } from '@/lib/services/retirement-engine';
 import { safeString, PlanIncomeItem } from './types';
 
 export interface PlanIncomesSectionProps {
   incomes: PlanIncomeItem[];
-  plan: { hasSpouse?: boolean; spouseName?: string };
+  plan: {
+    hasSpouse?: boolean;
+    spouseName?: string;
+    primarySsMonthlyAmount?: string | number;
+    spouseSsMonthlyAmount?: string | number;
+    primarySalary?: string | number;
+    spouseSalary?: string | number;
+  };
+  planInflationPct?: number;
   isIncomesCollapsed: boolean;
   setIsIncomesCollapsed: (collapsed: boolean) => void;
   showIncomeNotice: boolean;
@@ -21,6 +31,7 @@ export interface PlanIncomesSectionProps {
 export function PlanIncomesSection({
   incomes,
   plan,
+  planInflationPct = 3.0,
   isIncomesCollapsed,
   setIsIncomesCollapsed,
   showIncomeNotice,
@@ -121,10 +132,59 @@ export function PlanIncomesSection({
                                 {plan.spouseName || 'Spouse'}
                               </span>
                             )}
+                            {(() => {
+                              const esc = resolveEventEscalation(
+                                { category: 'income', growthRate: inc.growthRate, adjustForInflation: inc.adjustForInflation },
+                                planInflationPct
+                              );
+                              const ownerStr = safeString(inc.owner, 'primary');
+                              const overriddenByProfile =
+                                (incTypeStr === 'salary' &&
+                                  (ownerStr === 'spouse'
+                                    ? (parseFloat(String(plan.spouseSalary || 0)) || 0) > 0
+                                    : (parseFloat(String(plan.primarySalary || 0)) || 0) > 0)) ||
+                                (incTypeStr === 'social_security' &&
+                                  (ownerStr === 'spouse'
+                                    ? (parseFloat(String(plan.spouseSsMonthlyAmount || 0)) || 0) > 0
+                                    : (parseFloat(String(plan.primarySsMonthlyAmount || 0)) || 0) > 0));
+                              return (
+                                <>
+                                  {esc.hasMultipleInflation && (
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 cursor-help">
+                                          <Info className="w-3 h-3 shrink-0" />
+                                          Worst-case rate
+                                        </span>
+                                      </TooltipTrigger>
+                                      <TooltipContent className="max-w-xs">{esc.conflictNote}</TooltipContent>
+                                    </Tooltip>
+                                  )}
+                                  {overriddenByProfile && (
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-md bg-muted text-muted-foreground border border-border cursor-help">
+                                          <Info className="w-3 h-3 shrink-0" />
+                                          Managed by Profile
+                                        </span>
+                                      </TooltipTrigger>
+                                      <TooltipContent className="max-w-xs">
+                                        {incTypeStr === 'salary'
+                                          ? 'Legacy salary event ignored because core salary & raise are modeled in Settings → Profile.'
+                                          : 'Overridden by Settings → Profile Social Security to prevent double-counting or early claiming mismatch.'}
+                                      </TooltipContent>
+                                    </Tooltip>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </div>
 
                           <p className="text-[11px] text-muted-foreground">
-                            {inc.growthRate ? `${inc.growthRate}% annual growth` : 'Fixed amount'}
+                            {resolveEventEscalation(
+                              { category: 'income', growthRate: inc.growthRate, adjustForInflation: inc.adjustForInflation },
+                              planInflationPct
+                            ).label}
                             {startType === 'retirement' ? ' • Starts at Retirement' : startType === 'age' && startVal ? ` • Starts Age ${startVal}` : startType === 'year' && startVal ? ` • Starts ${startVal}` : ''}
                             {endType === 'retirement' ? ' • Until Retirement' : endType === 'end_of_plan' ? ' • Lifetime' : (endType === 'after_n_years' || endType === 'duration') && endVal ? ` • For ${endVal} yrs` : endType === 'age' && endVal ? ` • Until Age ${endVal}` : endType === 'year' && endVal ? ` • Until ${endVal}` : ''}
                           </p>

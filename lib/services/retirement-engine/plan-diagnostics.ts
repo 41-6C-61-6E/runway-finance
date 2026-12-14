@@ -1,5 +1,6 @@
 import { DEFAULT_2026_RULES } from '@/lib/constants/retirement-defaults';
 import { getAccountCategory, EnginePlan, SimulationOutput } from './types';
+import { resolveEventEscalation } from './helpers';
 import { runRetirementSimulation } from './simulation-runner';
 
 export type DiagnosticSeverity = 'critical' | 'warning' | 'opportunity' | 'info';
@@ -247,34 +248,37 @@ export function runPlanDiagnostics(
     });
   }
 
-  // Flag double-compounded inflation events (adjustForInflation = true AND growthRate >= 2% for non-healthcare)
+  // Auto-resolve & inform on multiple inflation rules (adjustForInflation = true AND growthRate > 0)
   const doubleInflationEvents = enginePlan.events.filter(
-    (e) => e.adjustForInflation && e.growthRate >= 2.0 && e.type !== 'healthcare'
+    (e) => resolveEventEscalation(e, infRate * 100).hasMultipleInflation
   );
   if (doubleInflationEvents.length > 0) {
     const firstEv = doubleInflationEvents[0];
-    const effectiveRate = ((1 + infRate) * (1 + firstEv.growthRate / 100) - 1) * 100;
+    const resolvedPreview = resolveEventEscalation(firstEv, infRate * 100);
     const names = doubleInflationEvents.map((e) => `"${e.name}"`).join(', ');
     diagnostics.push({
       id: `double-inflation-${firstEv.id}`,
-      severity: 'warning',
+      severity: 'info',
       category: 'data_integrity',
-      title: `Possible Double-Inflation on ${doubleInflationEvents.length} Event${doubleInflationEvents.length > 1 ? 's' : ''}`,
-      description: `${names} ${doubleInflationEvents.length > 1 ? 'have' : 'has'} both "Adjust for CPI Inflation" enabled (${(infRate * 100).toFixed(1)}%) and ${firstEv.growthRate.toFixed(1)}% real growth, compounding at ${effectiveRate.toFixed(1)}%/yr.`,
-      recommendation: 'Set Real Growth Above Inflation to 0% for items that simply track CPI, or disable CPI adjustment if using a fixed nominal growth rate.',
-      action:
-        doubleInflationEvents.length === 1
-          ? {
-              label: `Fix "${firstEv.name}" to 0% Real Growth`,
-              planUpdate: {
-                updateEvent: {
-                  id: firstEv.id,
-                  growthRate: 0,
-                  adjustForInflation: true,
-                },
-              },
-            }
-          : undefined,
+      title: `Multiple Inflation Auto-Resolved on ${doubleInflationEvents.length} Event${doubleInflationEvents.length > 1 ? 's' : ''}`,
+      description: `${names} ${doubleInflationEvents.length > 1 ? 'have' : 'has'} both Plan CPI (${(infRate * 100).toFixed(1)}%) and a custom event growth rate configured. To prevent double-compounding, the engine automatically applies the conservative worst-case rate per event (e.g. ${resolvedPreview.effectiveRatePct.toFixed(1)}%/yr for "${firstEv.name}") without stacking both.`,
+      recommendation: 'Simplify affected events to a single growth mode (either Plan CPI or Custom Annual Rate) to keep configuration clean.',
+      action: {
+        label:
+          doubleInflationEvents.length === 1
+            ? `Clean Up "${firstEv.name}"`
+            : `Clean Up All ${doubleInflationEvents.length} Events`,
+        planUpdate: {
+          updateEvents: doubleInflationEvents.map((ev) => {
+            const norm = resolveEventEscalation(ev, infRate * 100).normalized;
+            return {
+              id: ev.id,
+              growthRate: norm.growthRate,
+              adjustForInflation: norm.adjustForInflation,
+            };
+          }),
+        },
+      },
     });
   }
 

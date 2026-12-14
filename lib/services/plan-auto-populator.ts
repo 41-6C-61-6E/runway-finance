@@ -473,7 +473,18 @@ export async function populatePlanWithUserFinances(
   // not by salary events. Salary events are only for side jobs / additional income streams.
   const existingEvents = await db.select({ id: planEvents.id }).from(planEvents).where(eq(planEvents.planId, planId)).limit(1);
   if (existingEvents.length === 0) {
-    const autoEvents = [
+    const autoEvents: Array<{
+      name: string;
+      category: string;
+      type: string;
+      amount: string;
+      frequency: string;
+      growthRate: string;
+      adjustForInflation: boolean;
+      startTriggerType: string;
+      startTriggerValue?: string;
+      endTriggerType: string;
+    }> = [
       {
         name: 'Base Living Expenses',
         category: 'expense',
@@ -491,21 +502,9 @@ export async function populatePlanWithUserFinances(
         type: 'healthcare',
         amount: '8400',
         frequency: 'yearly',
-        growthRate: '1.5',
-        adjustForInflation: true,
+        growthRate: '4.5',
+        adjustForInflation: false,
         startTriggerType: 'now',
-        endTriggerType: 'end_of_plan',
-      },
-      {
-        name: 'Estimated Social Security',
-        category: 'income',
-        type: 'social_security',
-        amount: '32000',
-        frequency: 'yearly',
-        growthRate: '0.0',
-        adjustForInflation: true,
-        startTriggerType: 'age',
-        startTriggerValue: '67',
         endTriggerType: 'end_of_plan',
       },
     ];

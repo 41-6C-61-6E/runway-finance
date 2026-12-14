@@ -1,3 +1,5 @@
+import { DEFAULT_2026_RULES } from '@/lib/constants/retirement-defaults';
+
 export type PlanData = Record<string, any>;
 export type PlanAccountItem = Record<string, any>;
 export type PlanLiabilityItem = Record<string, any>;
@@ -67,9 +69,10 @@ export function getContributionAmount(acc: PlanAccountItem, plan: PlanData): num
   if (mode === 'fixed_amount') return val;
   if (mode === 'maximize') {
     const type = safeString(acc.type);
-    if (type.includes('401k')) return 23000;
-    if (type === 'hsa') return plan?.hasSpouse ? 8300 : 4150;
-    return 7000; // IRA default
+    const limits = DEFAULT_2026_RULES.contributionLimits;
+    if (type.includes('401k') || type.includes('403b')) return limits.k401;
+    if (type === 'hsa') return plan?.hasSpouse ? limits.hsaFamily : limits.hsaSingle;
+    return limits.ira;
   }
   return 0;
 }

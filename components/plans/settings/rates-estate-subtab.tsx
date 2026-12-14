@@ -8,6 +8,7 @@ import { Select } from '@/components/ui/select';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { formatCurrency, formatPlainPercent } from '@/lib/utils/format';
 import { isFireEligibleAccount } from '@/lib/utils/account-scope';
+import { STATE_TAX_TABLE_PRESETS } from '@/lib/tax/bracket-tax';
 
 export interface RatesEstateSubtabProps {
   plan: PlanData;
@@ -35,6 +36,12 @@ export function RatesEstateSubtab({ plan, onUpdatePlan }: RatesEstateSubtabProps
           rate: (Number(b?.rate) || 0) !== 0 ? String(Math.round((Number(b?.rate) || 0) * 10000) / 100) : '0',
         }))
       : []
+  );
+  const [stateTaxMode, setStateTaxMode] = useState<'flat' | 'brackets'>(
+    (Array.isArray(plan?.settings?.stateTaxBrackets) && plan.settings.stateTaxBrackets.length > 0) ||
+    plan?.settings?.stateCode
+      ? 'brackets'
+      : 'flat'
   );
 
   const persistStateTable = (
@@ -88,8 +95,14 @@ export function RatesEstateSubtab({ plan, onUpdatePlan }: RatesEstateSubtabProps
       setWithdrawalMethod(plan.settings?.withdrawalMethod || plan.withdrawalMethod || 'textbook');
       setEnableRothConversions(Boolean(plan.settings?.enableRothConversions));
       setRothConversionTargetCeiling(plan.settings?.rothConversionTargetCeiling || 'top_of_12');
-      setAvoidIrmaaCliffs(plan.settings?.avoidIrmaaCliffs !== false);
+      setAvoidIrmaaCliffs(Boolean(plan.settings?.avoidIrmaaCliffs));
       setAllowPenaltyWithdrawals(plan.settings?.allowPenaltyWithdrawals !== false);
+      setStateTaxMode(
+        (Array.isArray(plan.settings?.stateTaxBrackets) && plan.settings.stateTaxBrackets.length > 0) ||
+        plan.settings?.stateCode
+          ? 'brackets'
+          : 'flat'
+      );
       setHeirTaxRate(plan.settings?.heirFlatIncomeTaxRate || '25.0');
       setLiquidationRate(plan.settings?.realEstateLiquidationRate || '6.0');
       setAdminRate(plan.settings?.administrativeCostRate || '1.0');
@@ -372,157 +385,229 @@ export function RatesEstateSubtab({ plan, onUpdatePlan }: RatesEstateSubtabProps
                     </div>
                   </div>
 
-                  <div className="space-y-1.5 bg-muted/20 border border-border rounded-xl p-3.5">
-                    <div className="flex items-center justify-between">
+                  <div className="space-y-3 bg-muted/20 border border-border rounded-xl p-3.5">
+                    <div className="flex items-center justify-between gap-2">
                       <label className="font-bold text-foreground flex items-center gap-1.5">
-                        State / Local Income Tax Rate (flat %)
+                        State Income Tax Method
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Info className="w-3.5 h-3.5 text-muted-foreground hover:text-foreground cursor-pointer" />
                           </TooltipTrigger>
-                          <TooltipContent>
-                            Applied as a flat tax on taxable ordinary income. Set to 0% for tax-free states (TX, FL, NV, WA, etc.). Only used when no graduated bracket table is configured below.
+                          <TooltipContent className="max-w-xs">
+                            Choose either a single flat state/local rate OR a graduated state tax table so the two never overlap or confuse which applies.
                           </TooltipContent>
                         </Tooltip>
                       </label>
-                      <span className="font-mono text-xs font-bold text-primary">{incomeTaxModifier}%</span>
-                    </div>
-                    <input
-                      type="text"
-                      value={incomeTaxModifier}
-                      onChange={(e) => {
-                        setIncomeTaxModifier(e.target.value);
-                        onUpdatePlan({ settings: { incomeTaxModifier: e.target.value } });
-                      }}
-                      className="w-full bg-background border border-border rounded-lg px-3 py-2 font-mono text-foreground focus:ring-1 focus:ring-primary font-bold text-xs"
-                    />
-                  </div>
-
-                  {/* ── L-1: optional graduated state income-tax table ── */}
-                  <div className="space-y-2 bg-muted/20 border border-border rounded-xl p-3.5">
-                    <div className="flex items-center justify-between">
-                      <label className="font-bold text-foreground flex items-center gap-1.5">
-                        State Bracket Table (optional)
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Info className="w-3.5 h-3.5 text-muted-foreground hover:text-foreground cursor-pointer" />
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            Optional graduated state income-tax schedule (single filer, base-year dollars; auto-inflated and doubled for married-filing-joint). Leave empty to keep the flat-rate behavior above.
-                          </TooltipContent>
-                        </Tooltip>
-                      </label>
-                      <span className="font-mono text-[10px] text-muted-foreground">{stateBrackets.length} brackets</span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="space-y-1">
-                        <span className="text-[10px] font-bold text-muted-foreground uppercase">State (label)</span>
-                        <input
-                          type="text"
-                          maxLength={4}
-                          placeholder="e.g. CA"
-                          value={stateCode}
-                          onChange={(e) => {
-                            const v = e.target.value.toUpperCase();
-                            setStateCode(v);
-                            persistStateTable(v);
-                          }}
-                          className="w-full bg-background border border-border rounded-lg px-3 py-2 font-mono text-foreground focus:ring-1 focus:ring-primary font-bold text-xs"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <span className="text-[10px] font-bold text-muted-foreground uppercase">Std Deduction ($)</span>
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          value={stateStdDed}
-                          onChange={(e) => {
-                            setStateStdDed(e.target.value);
-                            persistStateTable(stateCode, e.target.value);
-                          }}
-                          className="w-full bg-background border border-border rounded-lg px-3 py-2 font-mono text-foreground focus:ring-1 focus:ring-primary font-bold text-xs"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <span className="text-[10px] font-bold text-muted-foreground uppercase">Floor Rate on Gross (%)</span>
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={stateFloorRate}
-                        onChange={(e) => {
-                          setStateFloorRate(e.target.value);
-                          persistStateTable(stateCode, stateStdDed, e.target.value);
-                        }}
-                        className="w-full bg-background border border-border rounded-lg px-3 py-2 font-mono text-foreground focus:ring-1 focus:ring-primary font-bold text-xs"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-bold text-muted-foreground uppercase">Brackets (income up to → rate %)</span>
+                      <div className="inline-flex rounded-lg border border-border bg-background p-0.5 text-[11px] font-semibold">
                         <button
                           type="button"
                           onClick={() => {
-                            const next = [...stateBrackets, { threshold: String((stateBrackets[stateBrackets.length - 1]?.threshold || '0') === '' ? '0' : String(Math.round((parseFloat(stateBrackets[stateBrackets.length - 1]?.threshold) || 0) + 10000))), rate: '0' }];
-                            setStateBrackets(next);
-                            persistStateTable(stateCode, stateStdDed, stateFloorRate, next);
+                            setStateTaxMode('flat');
+                            setStateCode('');
+                            setStateStdDed('0');
+                            setStateFloorRate('0');
+                            setStateBrackets([]);
+                            onUpdatePlan({ settings: { stateTaxTable: null } });
                           }}
-                          className="text-[10px] font-bold text-primary hover:underline"
+                          className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                            stateTaxMode === 'flat' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                          }`}
                         >
-                          + Add bracket
+                          Flat Rate (%)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStateTaxMode('brackets');
+                            if (incomeTaxModifier !== '0.0' && incomeTaxModifier !== '0') {
+                              setIncomeTaxModifier('0.0');
+                              onUpdatePlan({ settings: { incomeTaxModifier: '0.0' } });
+                            }
+                          }}
+                          className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                            stateTaxMode === 'brackets' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          Graduated Brackets
                         </button>
                       </div>
-                      {stateBrackets.length === 0 && (
-                        <p className="text-[10px] text-muted-foreground italic">
-                          Empty → the flat rate above is used for state tax (unchanged behavior).
-                        </p>
-                      )}
-                      {stateBrackets.map((b, i) => (
-                        <div key={i} className="flex items-center gap-1.5">
-                          <span className="font-mono text-[10px] text-muted-foreground w-4">{i}</span>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            placeholder="threshold $"
-                            value={b.threshold}
-                            onChange={(e) => {
-                              const next = stateBrackets.map((row, j) => (j === i ? { ...row, threshold: e.target.value } : row));
-                              setStateBrackets(next);
-                              persistStateTable(stateCode, stateStdDed, stateFloorRate, next);
-                            }}
-                            className="w-28 bg-background border border-border rounded-lg px-2 py-1.5 font-mono text-foreground focus:ring-1 focus:ring-primary font-bold text-xs"
-                          />
-                          <span className="text-[10px] text-muted-foreground">→</span>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            placeholder="rate %"
-                            value={b.rate}
-                            onChange={(e) => {
-                              const next = stateBrackets.map((row, j) => (j === i ? { ...row, rate: e.target.value } : row));
-                              setStateBrackets(next);
-                              persistStateTable(stateCode, stateStdDed, stateFloorRate, next);
-                            }}
-                            className="w-20 bg-background border border-border rounded-lg px-2 py-1.5 font-mono text-foreground focus:ring-1 focus:ring-primary font-bold text-xs"
-                          />
-                          <button
-                            type="button"
-                            aria-label="Remove bracket"
-                            onClick={() => {
-                              const next = stateBrackets.filter((_, j) => j !== i);
-                              setStateBrackets(next);
-                              persistStateTable(stateCode, stateStdDed, stateFloorRate, next);
-                            }}
-                            className="text-[10px] font-bold text-muted-foreground hover:text-destructive"
-                          >
-                            ✕
-                          </button>
-                        </div>
-                      ))}
                     </div>
+
+                    {stateTaxMode === 'flat' ? (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-semibold text-muted-foreground">
+                            State / Local Income Tax Rate (flat %)
+                          </span>
+                          <span className="font-mono text-xs font-bold text-primary">{incomeTaxModifier}%</span>
+                        </div>
+                        <input
+                          type="text"
+                          value={incomeTaxModifier}
+                          onChange={(e) => {
+                            setIncomeTaxModifier(e.target.value);
+                            onUpdatePlan({ settings: { incomeTaxModifier: e.target.value, stateTaxTable: null } });
+                          }}
+                          className="w-full bg-background border border-border rounded-lg px-3 py-2 font-mono text-foreground focus:ring-1 focus:ring-primary font-bold text-xs"
+                        />
+                        <p className="text-[10px] text-muted-foreground">
+                          Applied as a flat tax on taxable ordinary income. Set to 0% for tax-free states (TX, FL, NV, WA, TN, etc.).
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5 pt-1">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[10px] font-bold text-muted-foreground uppercase">Presets</span>
+                          <div className="flex flex-wrap gap-1">
+                            {(['CA', 'NY', 'NJ', 'CO', 'TX'] as const).map((code) => {
+                              const preset = STATE_TAX_TABLE_PRESETS[code];
+                              if (!preset) return null;
+                              return (
+                                <button
+                                  key={code}
+                                  type="button"
+                                  onClick={() => {
+                                    if (preset.brackets.length === 0) {
+                                      setStateTaxMode('flat');
+                                      setStateCode('');
+                                      setStateStdDed('0');
+                                      setStateFloorRate('0');
+                                      setStateBrackets([]);
+                                      setIncomeTaxModifier('0.0');
+                                      onUpdatePlan({ settings: { incomeTaxModifier: '0.0', stateTaxTable: null } });
+                                      return;
+                                    }
+                                    const nextBrackets = preset.brackets.map((b) => ({
+                                      threshold: String(b.threshold),
+                                      rate: String(Math.round(b.rate * 10000) / 100),
+                                    }));
+                                    const nextStd = String(preset.stdDeduction);
+                                    const nextFloor = String(preset.grossFloorRate ?? 0);
+                                    setStateCode(code);
+                                    setStateStdDed(nextStd);
+                                    setStateFloorRate(nextFloor);
+                                    setStateBrackets(nextBrackets);
+                                    persistStateTable(code, nextStd, nextFloor, nextBrackets);
+                                  }}
+                                  className="px-2 py-0.5 rounded-md border border-border bg-background hover:bg-muted text-[10px] font-mono font-bold text-foreground cursor-pointer"
+                                >
+                                  {code === 'TX' ? 'TX/FL (0%)' : code}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="space-y-1">
+                            <span className="text-[10px] font-bold text-muted-foreground uppercase">State (label)</span>
+                            <input
+                              type="text"
+                              maxLength={4}
+                              placeholder="e.g. CA"
+                              value={stateCode}
+                              onChange={(e) => {
+                                const v = e.target.value.toUpperCase();
+                                setStateCode(v);
+                                persistStateTable(v);
+                              }}
+                              className="w-full bg-background border border-border rounded-lg px-3 py-2 font-mono text-foreground focus:ring-1 focus:ring-primary font-bold text-xs"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <span className="text-[10px] font-bold text-muted-foreground uppercase">Std Deduction ($)</span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={stateStdDed}
+                              onChange={(e) => {
+                                setStateStdDed(e.target.value);
+                                persistStateTable(stateCode, e.target.value);
+                              }}
+                              className="w-full bg-background border border-border rounded-lg px-3 py-2 font-mono text-foreground focus:ring-1 focus:ring-primary font-bold text-xs"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <span className="text-[10px] font-bold text-muted-foreground uppercase">Floor Rate on Gross (%)</span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={stateFloorRate}
+                            onChange={(e) => {
+                              setStateFloorRate(e.target.value);
+                              persistStateTable(stateCode, stateStdDed, e.target.value);
+                            }}
+                            className="w-full bg-background border border-border rounded-lg px-3 py-2 font-mono text-foreground focus:ring-1 focus:ring-primary font-bold text-xs"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-bold text-muted-foreground uppercase">Brackets (income up to → rate %)</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = [...stateBrackets, { threshold: String((stateBrackets[stateBrackets.length - 1]?.threshold || '0') === '' ? '0' : String(Math.round((parseFloat(stateBrackets[stateBrackets.length - 1]?.threshold) || 0) + 10000))), rate: '0' }];
+                                setStateBrackets(next);
+                                persistStateTable(stateCode, stateStdDed, stateFloorRate, next);
+                              }}
+                              className="text-[10px] font-bold text-primary hover:underline"
+                            >
+                              + Add bracket
+                            </button>
+                          </div>
+                          {stateBrackets.length === 0 && (
+                            <p className="text-[10px] text-muted-foreground italic">
+                              Add brackets or pick a preset above to apply progressive state tax.
+                            </p>
+                          )}
+                          {stateBrackets.map((b, i) => (
+                            <div key={i} className="flex items-center gap-1.5">
+                              <span className="font-mono text-[10px] text-muted-foreground w-4">{i}</span>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                placeholder="threshold $"
+                                value={b.threshold}
+                                onChange={(e) => {
+                                  const next = stateBrackets.map((row, j) => (j === i ? { ...row, threshold: e.target.value } : row));
+                                  setStateBrackets(next);
+                                  persistStateTable(stateCode, stateStdDed, stateFloorRate, next);
+                                }}
+                                className="w-28 bg-background border border-border rounded-lg px-2 py-1.5 font-mono text-foreground focus:ring-1 focus:ring-primary font-bold text-xs"
+                              />
+                              <span className="text-[10px] text-muted-foreground">→</span>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                placeholder="rate %"
+                                value={b.rate}
+                                onChange={(e) => {
+                                  const next = stateBrackets.map((row, j) => (j === i ? { ...row, rate: e.target.value } : row));
+                                  setStateBrackets(next);
+                                  persistStateTable(stateCode, stateStdDed, stateFloorRate, next);
+                                }}
+                                className="w-20 bg-background border border-border rounded-lg px-2 py-1.5 font-mono text-foreground focus:ring-1 focus:ring-primary font-bold text-xs"
+                              />
+                              <button
+                                type="button"
+                                aria-label="Remove bracket"
+                                onClick={() => {
+                                  const next = stateBrackets.filter((_, j) => j !== i);
+                                  setStateBrackets(next);
+                                  persistStateTable(stateCode, stateStdDed, stateFloorRate, next);
+                                }}
+                                className="text-[10px] font-bold text-muted-foreground hover:text-destructive"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

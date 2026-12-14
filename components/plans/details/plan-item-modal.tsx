@@ -1,15 +1,17 @@
 'use client';
 
 import React from 'react';
-import { X, Save } from 'lucide-react';
+import { X, Save, Info } from 'lucide-react';
 import { ModalBackdrop } from '@/components/ui/modal-overlay';
 import { Select } from '@/components/ui/select';
+import { formatPlainPercent } from '@/lib/utils/format';
 
 export interface PlanItemModalProps {
   modalType: 'income' | 'expense' | 'liability' | null;
   onClose: () => void;
   editingItem: { type: 'income' | 'expense' | 'liability'; data?: unknown } | null;
   plan: { spouseName?: string; hasPartner?: boolean };
+  planInflationPct?: number;
   incomeForm: {
     incName: string;
     setIncName: (v: string) => void;
@@ -25,6 +27,7 @@ export interface PlanItemModalProps {
     setIncGrowth: (v: string) => void;
     incAdjustInflation: boolean;
     setIncAdjustInflation: (v: boolean) => void;
+    incLegacyConflictNote?: string | null;
     incStart: string;
     setIncStart: (v: string) => void;
     incStartVal: string;
@@ -50,6 +53,7 @@ export interface PlanItemModalProps {
     setExpGrowth: (v: string) => void;
     expAdjustInflation: boolean;
     setExpAdjustInflation: (v: boolean) => void;
+    expLegacyConflictNote?: string | null;
     expStart: string;
     setExpStart: (v: string) => void;
     expStartVal: string;
@@ -82,11 +86,30 @@ export function PlanItemModal({
   onClose,
   editingItem,
   plan,
+  planInflationPct = 3.0,
   incomeForm,
   expenseForm,
   liabilityForm,
 }: PlanItemModalProps) {
   if (!modalType) return null;
+
+  const incGrowthNum = parseFloat(incomeForm.incGrowth) || 0;
+  const incEscalationMode: 'cpi' | 'fixed' | 'custom' = incomeForm.incAdjustInflation
+    ? incGrowthNum === 0
+      ? 'cpi'
+      : 'custom'
+    : incGrowthNum === 0
+      ? 'fixed'
+      : 'custom';
+
+  const expGrowthNum = parseFloat(expenseForm.expGrowth) || 0;
+  const expEscalationMode: 'cpi' | 'fixed' | 'custom' = expenseForm.expAdjustInflation
+    ? expGrowthNum === 0
+      ? 'cpi'
+      : 'custom'
+    : expGrowthNum === 0
+      ? 'fixed'
+      : 'custom';
 
   return (
     <ModalBackdrop className="bg-black/70" onClose={onClose}>
@@ -178,32 +201,58 @@ export function PlanItemModal({
               </div>
             </div>
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-semibold text-slate-300">
-                  {incomeForm.incAdjustInflation ? 'Real Growth Above Inflation (%)' : 'Fixed Annual Growth (%)'}
-                </label>
-                <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300 cursor-pointer">
+              <label className="text-xs font-semibold text-slate-300">Annual Escalation / Inflation</label>
+              <Select
+                value={incEscalationMode}
+                onChange={(e) => {
+                  const mode = e.target.value as 'cpi' | 'fixed' | 'custom';
+                  if (mode === 'cpi') {
+                    incomeForm.setIncAdjustInflation(true);
+                    incomeForm.setIncGrowth('0.0');
+                  } else if (mode === 'fixed') {
+                    incomeForm.setIncAdjustInflation(false);
+                    incomeForm.setIncGrowth('0.0');
+                  } else {
+                    incomeForm.setIncAdjustInflation(false);
+                    if (incGrowthNum === 0) {
+                      incomeForm.setIncGrowth('2.0');
+                    }
+                  }
+                }}
+                className="rounded-xl border-slate-700 bg-slate-800 px-3 text-xs"
+              >
+                <option value="cpi">Track Plan Inflation ({formatPlainPercent(planInflationPct)}% CPI)</option>
+                <option value="fixed">Fixed Dollar Amount (0.0%/yr)</option>
+                <option value="custom">Custom Annual Growth Rate (% without CPI)</option>
+              </Select>
+              {incEscalationMode === 'custom' && (
+                <div className="flex items-center gap-2">
                   <input
-                    type="checkbox"
-                    checked={incomeForm.incAdjustInflation}
-                    onChange={(e) => incomeForm.setIncAdjustInflation(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-primary rounded cursor-pointer"
+                    type="number"
+                    step="0.1"
+                    placeholder="2.0"
+                    value={incomeForm.incGrowth}
+                    onChange={(e) => {
+                      incomeForm.setIncAdjustInflation(false);
+                      incomeForm.setIncGrowth(e.target.value);
+                    }}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary/50"
                   />
-                  <span>Adjust for CPI Inflation</span>
-                </label>
-              </div>
-              <input
-                type="number"
-                step="0.1"
-                placeholder="0.0"
-                value={incomeForm.incGrowth}
-                onChange={(e) => incomeForm.setIncGrowth(e.target.value)}
-                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary/50"
-              />
-              <span className="text-[10px] text-slate-400">
-                {incomeForm.incAdjustInflation
-                  ? 'Compounds by plan inflation + this real rate (keep 0.0% to track CPI).'
-                  : 'Fixed nominal annual escalation rate without additional CPI inflation.'}
+                  <span className="text-xs font-mono text-slate-400 shrink-0">%/yr</span>
+                </div>
+              )}
+              {incomeForm.incLegacyConflictNote && (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-micro text-amber-300">
+                  <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                  <span>{incomeForm.incLegacyConflictNote}</span>
+                </div>
+              )}
+              <span className="text-[10px] text-slate-400 block">
+                {incEscalationMode === 'cpi'
+                  ? `Automatically scales at your plan's inflation rate (${formatPlainPercent(planInflationPct)}%/yr) with no double compounding.`
+                  : incEscalationMode === 'fixed'
+                    ? 'Remains flat in nominal dollars each year (e.g. non-COLA pension or annuity).'
+                    : 'Grows strictly by this nominal annual percentage without adding Plan CPI on top.'}
               </span>
             </div>
             <div className="grid grid-cols-2 gap-2 pt-1">
@@ -343,32 +392,58 @@ export function PlanItemModal({
               </div>
             </div>
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-semibold text-slate-300">
-                  {expenseForm.expAdjustInflation ? 'Real Growth Above Inflation (%)' : 'Fixed Annual Growth (%)'}
-                </label>
-                <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300 cursor-pointer">
+              <label className="text-xs font-semibold text-slate-300">Annual Escalation / Inflation</label>
+              <Select
+                value={expEscalationMode}
+                onChange={(e) => {
+                  const mode = e.target.value as 'cpi' | 'fixed' | 'custom';
+                  if (mode === 'cpi') {
+                    expenseForm.setExpAdjustInflation(true);
+                    expenseForm.setExpGrowth('0.0');
+                  } else if (mode === 'fixed') {
+                    expenseForm.setExpAdjustInflation(false);
+                    expenseForm.setExpGrowth('0.0');
+                  } else {
+                    expenseForm.setExpAdjustInflation(false);
+                    if (expGrowthNum === 0) {
+                      expenseForm.setExpGrowth(expenseForm.expType === 'healthcare' ? '4.5' : '3.0');
+                    }
+                  }
+                }}
+                className="rounded-xl border-slate-700 bg-slate-800 px-3 text-xs"
+              >
+                <option value="cpi">Track Plan Inflation ({formatPlainPercent(planInflationPct)}% CPI)</option>
+                <option value="fixed">Fixed Dollar Amount (0.0%/yr)</option>
+                <option value="custom">Custom Annual Rate (% without CPI)</option>
+              </Select>
+              {expEscalationMode === 'custom' && (
+                <div className="flex items-center gap-2">
                   <input
-                    type="checkbox"
-                    checked={expenseForm.expAdjustInflation}
-                    onChange={(e) => expenseForm.setExpAdjustInflation(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-primary rounded cursor-pointer"
+                    type="number"
+                    step="0.1"
+                    placeholder="4.5"
+                    value={expenseForm.expGrowth}
+                    onChange={(e) => {
+                      expenseForm.setExpAdjustInflation(false);
+                      expenseForm.setExpGrowth(e.target.value);
+                    }}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary/50"
                   />
-                  <span>Adjust for CPI Inflation</span>
-                </label>
-              </div>
-              <input
-                type="number"
-                step="0.1"
-                placeholder="0.0"
-                value={expenseForm.expGrowth}
-                onChange={(e) => expenseForm.setExpGrowth(e.target.value)}
-                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary/50"
-              />
-              <span className="text-[10px] text-slate-400">
-                {expenseForm.expAdjustInflation
-                  ? 'Compounds by plan inflation + this real rate (0.0% = tracks CPI; +1.5% typical for healthcare).'
-                  : 'Fixed nominal growth rate (e.g., fixed-dollar contract) without CPI inflation.'}
+                  <span className="text-xs font-mono text-slate-400 shrink-0">%/yr</span>
+                </div>
+              )}
+              {expenseForm.expLegacyConflictNote && (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-micro text-amber-300">
+                  <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                  <span>{expenseForm.expLegacyConflictNote}</span>
+                </div>
+              )}
+              <span className="text-[10px] text-slate-400 block">
+                {expEscalationMode === 'cpi'
+                  ? `Automatically scales at your plan's inflation rate (${formatPlainPercent(planInflationPct)}%/yr) without double compounding.`
+                  : expEscalationMode === 'fixed'
+                    ? 'Remains flat in nominal dollars each year (e.g., fixed payment or contract).'
+                    : 'Escalates strictly by this annual percentage (e.g., ~4.5% for healthcare) without adding Plan CPI on top.'}
               </span>
             </div>
             <div className="grid grid-cols-2 gap-2 pt-1">

@@ -13,7 +13,7 @@ import {
   type AccountDrawdownDetail,
   getAccountCategory,
 } from "./types";
-import { getYearSalary, isEventActive, getSsClaimingMultiplier } from "./helpers";
+import { getYearSalary, isEventActive, getSsClaimingMultiplier, computeEventMultiplier } from "./helpers";
 import { calculateSpousalSsMultiplier } from "@/lib/utils/social-security";
 
 type BracketList = Array<{ rate: number; threshold: number }>;
@@ -269,13 +269,24 @@ export function runRetirementSimulation(
       if (!isEventActive(ev, simYear, primaryAge, plan.retirementAge, spouseAge, plan.spouseRetirementAge, yearOffset)) continue;
 
       const baseAmt = ev.amount * (ev.frequency === 'monthly' ? 12 : 1);
-      const growthMult = Math.pow(1 + ev.growthRate / 100, yearOffset);
-      const inflMult = ev.adjustForInflation ? compoundInflation : 1;
-      let val = baseAmt * growthMult * inflMult;
+      let val =
+        baseAmt *
+        computeEventMultiplier(
+          ev,
+          yearOffset,
+          compoundInflation,
+          inflationRate,
+          plan.settings?.yearlyInflationRates
+        );
       if (ev.growthCap && val > ev.growthCap) val = ev.growthCap;
 
       if (ev.type === 'pension') pensionIncome += val;
       else if (ev.type === 'social_security') {
+        const profileHasSs =
+          ev.owner === 'spouse'
+            ? (plan.spouseSsMonthlyAmount || 0) > 0
+            : (plan.primarySsMonthlyAmount || 0) > 0;
+        if (profileHasSs) continue;
         if (ev.owner === 'spouse' && !isSpouseDeceased) spouseSsIncome += val;
         else primarySsIncome += val;
       } else otherIncome += val;
@@ -329,9 +340,15 @@ export function runRetirementSimulation(
       if (ev.category !== 'expense') continue;
       if (!isEventActive(ev, simYear, primaryAge, plan.retirementAge, spouseAge, plan.spouseRetirementAge, yearOffset)) continue;
       const baseAmt = ev.amount * (ev.frequency === 'monthly' ? 12 : 1);
-      const growthMult = Math.pow(1 + ev.growthRate / 100, yearOffset);
-      const inflMult = ev.adjustForInflation ? compoundInflation : 1;
-      let val = baseAmt * growthMult * inflMult;
+      let val =
+        baseAmt *
+        computeEventMultiplier(
+          ev,
+          yearOffset,
+          compoundInflation,
+          inflationRate,
+          plan.settings?.yearlyInflationRates
+        );
       if (ev.growthCap && val > ev.growthCap) val = ev.growthCap;
       livingExpenses += val;
       if (ev.type === 'healthcare') {

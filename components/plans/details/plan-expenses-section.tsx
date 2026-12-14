@@ -1,14 +1,17 @@
 'use client';
 
 import React from 'react';
-import { ArrowDownCircle, Plus, Pencil, Trash2 } from 'lucide-react';
+import { ArrowDownCircle, Plus, Pencil, Trash2, Info } from 'lucide-react';
 import { CollapsibleCardHeader } from '@/components/ui/collapsible-card-header';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { formatCurrency } from '@/lib/utils/format';
+import { resolveEventEscalation } from '@/lib/services/retirement-engine';
 import { safeString, PlanExpenseItem } from './types';
 
 export interface PlanExpensesSectionProps {
   expenses: PlanExpenseItem[];
   plan: { hasSpouse?: boolean; spouseName?: string };
+  planInflationPct?: number;
   isExpensesCollapsed: boolean;
   setIsExpensesCollapsed: (collapsed: boolean) => void;
   openAddExpenseModal: () => void;
@@ -19,6 +22,7 @@ export interface PlanExpensesSectionProps {
 export function PlanExpensesSection({
   expenses,
   plan,
+  planInflationPct = 3.0,
   isExpensesCollapsed,
   setIsExpensesCollapsed,
   openAddExpenseModal,
@@ -85,10 +89,31 @@ export function PlanExpensesSection({
                                 {plan.spouseName || 'Spouse'}
                               </span>
                             )}
+                            {(() => {
+                              const esc = resolveEventEscalation(
+                                { category: 'expense', growthRate: exp.growthRate, adjustForInflation: exp.adjustForInflation },
+                                planInflationPct
+                              );
+                              if (!esc.hasMultipleInflation) return null;
+                              return (
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 cursor-help">
+                                      <Info className="w-3 h-3 shrink-0" />
+                                      Worst-case rate
+                                    </span>
+                                  </TooltipTrigger>
+                                  <TooltipContent className="max-w-xs">{esc.conflictNote}</TooltipContent>
+                                </Tooltip>
+                              );
+                            })()}
                           </div>
 
                           <p className="text-[11px] text-muted-foreground">
-                            {exp.growthRate ? `${exp.growthRate}% annual inflation` : 'Fixed amount'}
+                            {resolveEventEscalation(
+                              { category: 'expense', growthRate: exp.growthRate, adjustForInflation: exp.adjustForInflation },
+                              planInflationPct
+                            ).label}
                             {startType === 'retirement' ? ' • Starts at Retirement' : startType === 'age' && startVal ? ` • Starts Age ${startVal}` : startType === 'year' && startVal ? ` • Starts ${startVal}` : ''}
                             {endType === 'retirement' ? ' • Until Retirement' : endType === 'end_of_plan' ? ' • Lifetime' : (endType === 'after_n_years' || endType === 'duration') && endVal ? ` • For ${endVal} yrs` : endType === 'age' && endVal ? ` • Until Age ${endVal}` : endType === 'year' && endVal ? ` • Until ${endVal}` : ''}
                           </p>

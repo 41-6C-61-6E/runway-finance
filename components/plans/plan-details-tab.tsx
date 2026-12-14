@@ -22,6 +22,7 @@ import {
 } from './details';
 
 import { isFireEligibleAccount } from '@/lib/utils/account-scope';
+import { resolveEventEscalation } from '@/lib/services/retirement-engine';
 
 interface PlanDetailsTabProps {
   plan: any;
@@ -56,6 +57,7 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
   const [incFrequency, setIncFrequency] = useState<'yearly' | 'monthly'>('yearly');
   const [incGrowth, setIncGrowth] = useState('0.0');
   const [incAdjustInflation, setIncAdjustInflation] = useState(true);
+  const [incLegacyConflictNote, setIncLegacyConflictNote] = useState<string | null>(null);
   const [incStart, setIncStart] = useState('now');
   const [incStartVal, setIncStartVal] = useState('');
   const [incEnd, setIncEnd] = useState('retirement');
@@ -69,6 +71,7 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
   const [expFrequency, setExpFrequency] = useState<'yearly' | 'monthly'>('yearly');
   const [expGrowth, setExpGrowth] = useState('0.0');
   const [expAdjustInflation, setExpAdjustInflation] = useState(true);
+  const [expLegacyConflictNote, setExpLegacyConflictNote] = useState<string | null>(null);
   const [expStart, setExpStart] = useState('now');
   const [expStartVal, setExpStartVal] = useState('');
   const [expEnd, setExpEnd] = useState('end_of_plan');
@@ -98,6 +101,7 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
 
   const planAccounts = (Array.isArray(plan.accounts) ? plan.accounts : []).filter(isFireEligibleAccount);
   const events = Array.isArray(plan.events) ? plan.events : [];
+  const planInflationPct = parseFloat(String(plan?.settings?.fixedInflationRate ?? '3.0')) || 3.0;
   const liabilities = Array.isArray(plan.liabilities) ? plan.liabilities : [];
   const incomes = events.filter((e: any) => safeString(e.category) === 'income');
   const expenses = events.filter((e: any) => safeString(e.category) === 'expense');
@@ -190,6 +194,7 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
     setIncFrequency('yearly');
     setIncGrowth('0.0');
     setIncAdjustInflation(true);
+    setIncLegacyConflictNote(null);
     setIncStart('now');
     setIncStartVal('');
     setIncEnd('retirement');
@@ -204,8 +209,13 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
     setIncOwner(safeString(inc.owner, 'primary'));
     setIncAmount(String(inc.amount || '50000'));
     setIncFrequency((inc.frequency as any) || 'yearly');
-    setIncGrowth(String(inc.growthRate ?? '0.0'));
-    setIncAdjustInflation(inc.adjustForInflation !== false);
+    const esc = resolveEventEscalation(
+      { category: 'income', growthRate: inc.growthRate, adjustForInflation: inc.adjustForInflation },
+      planInflationPct
+    );
+    setIncGrowth(String(esc.normalized.growthRate));
+    setIncAdjustInflation(esc.normalized.adjustForInflation);
+    setIncLegacyConflictNote(esc.hasMultipleInflation ? esc.conflictNote || null : null);
     setIncStart(safeString(inc.startTriggerType, 'now'));
     setIncStartVal(String(inc.startTriggerValue || ''));
     setIncEnd(safeString(inc.endTriggerType, 'retirement'));
@@ -222,6 +232,7 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
     setExpFrequency('yearly');
     setExpGrowth('0.0');
     setExpAdjustInflation(true);
+    setExpLegacyConflictNote(null);
     setExpStart('now');
     setExpStartVal('');
     setExpEnd('end_of_plan');
@@ -236,8 +247,13 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
     setExpOwner(safeString(exp.owner, 'primary'));
     setExpAmount(String(exp.amount || '30000'));
     setExpFrequency((exp.frequency as any) || 'yearly');
-    setExpGrowth(String(exp.growthRate ?? '0.0'));
-    setExpAdjustInflation(exp.adjustForInflation !== false);
+    const esc = resolveEventEscalation(
+      { category: 'expense', growthRate: exp.growthRate, adjustForInflation: exp.adjustForInflation },
+      planInflationPct
+    );
+    setExpGrowth(String(esc.normalized.growthRate));
+    setExpAdjustInflation(esc.normalized.adjustForInflation);
+    setExpLegacyConflictNote(esc.hasMultipleInflation ? esc.conflictNote || null : null);
     setExpStart(safeString(exp.startTriggerType, 'now'));
     setExpStartVal(String(exp.startTriggerValue || ''));
     setExpEnd(safeString(exp.endTriggerType, 'end_of_plan'));
@@ -585,6 +601,7 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
             <PlanIncomesSection
               incomes={incomes}
               plan={plan}
+              planInflationPct={planInflationPct}
               isIncomesCollapsed={isIncomesCollapsed}
               setIsIncomesCollapsed={setIsIncomesCollapsed}
               showIncomeNotice={showIncomeNotice}
@@ -600,6 +617,7 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
             <PlanExpensesSection
               expenses={expenses}
               plan={plan}
+              planInflationPct={planInflationPct}
               isExpensesCollapsed={isExpensesCollapsed}
               setIsExpensesCollapsed={setIsExpensesCollapsed}
               openAddExpenseModal={openAddExpenseModal}
@@ -615,9 +633,12 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
         onClose={() => {
           setModalType(null);
           setEditingItem(null);
+          setIncLegacyConflictNote(null);
+          setExpLegacyConflictNote(null);
         }}
         editingItem={editingItem}
         plan={plan}
+        planInflationPct={planInflationPct}
         incomeForm={{
           incName,
           setIncName,
@@ -633,6 +654,7 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
           setIncGrowth,
           incAdjustInflation,
           setIncAdjustInflation,
+          incLegacyConflictNote,
           incStart,
           setIncStart,
           incStartVal,
@@ -658,6 +680,7 @@ export function PlanDetailsTab({ plan, availableAccounts = [], onUpdatePlan }: P
           setExpGrowth,
           expAdjustInflation,
           setExpAdjustInflation,
+          expLegacyConflictNote,
           expStart,
           setExpStart,
           expStartVal,

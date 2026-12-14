@@ -1,5 +1,131 @@
 import type { EngineEvent } from './types';
 
+export type EventEscalationMode = 'cpi' | 'fixed' | 'custom' | 'worst_case_resolved';
+
+export interface EventEscalationResolution {
+  mode: EventEscalationMode;
+  hasMultipleInflation: boolean;
+  /** Effective annual compound percentage rate for display & fixed comparison. */
+  effectiveRatePct: number;
+  label: string;
+  conflictNote?: string;
+  normalized: {
+    adjustForInflation: boolean;
+    growthRate: number;
+  };
+}
+
+/**
+ * Resolves an income or expense event's growth/inflation setting cleanly.
+ *
+ * When both CPI tracking (`adjustForInflation`) and a positive growth rate
+ * (`growthRate > 0`) are present on the same event, the engine does NOT compound
+ * them together — it resolves to the conservative worst case:
+ * - Expenses: higher of plan inflation vs event growth rate
+ * - Income: lower of plan inflation vs event growth rate
+ */
+export function resolveEventEscalation(
+  ev: { category?: string | null; growthRate?: number | string | null; adjustForInflation?: boolean | null },
+  planInflationPct: number = 3.0
+): EventEscalationResolution {
+  const rawGrowthNum = typeof ev.growthRate === 'number' ? ev.growthRate : parseFloat(String(ev.growthRate ?? '0'));
+  const rawGrowth = Number.isFinite(rawGrowthNum) ? rawGrowthNum : 0;
+  const cpi = Number.isFinite(planInflationPct) ? planInflationPct : 3.0;
+  const adjustForInf = ev.adjustForInflation !== false;
+
+  if (adjustForInf && rawGrowth > 0) {
+    const isIncome = ev.category === 'income';
+    const pickCpi = isIncome ? cpi <= rawGrowth : cpi >= rawGrowth;
+    const chosenRate = pickCpi ? cpi : rawGrowth;
+    const normalized = pickCpi
+      ? { adjustForInflation: true, growthRate: 0 }
+      : { adjustForInflation: false, growthRate: rawGrowth };
+    const direction = isIncome ? 'lower (more conservative)' : 'higher (worst-case)';
+    return {
+      mode: 'worst_case_resolved',
+      hasMultipleInflation: true,
+      effectiveRatePct: chosenRate,
+      label: `${chosenRate.toFixed(1)}%/yr (worst-case)`,
+      conflictNote: `Both Plan CPI (${cpi.toFixed(1)}%/yr) and an event rate (${rawGrowth.toFixed(1)}%/yr) were configured. Using the ${direction} rate of ${chosenRate.toFixed(1)}%/yr without double-compounding.`,
+      normalized,
+    };
+  }
+
+  if (!adjustForInf && rawGrowth === 0) {
+    return {
+      mode: 'fixed',
+      hasMultipleInflation: false,
+      effectiveRatePct: 0,
+      label: 'Fixed amount (0%/yr)',
+      normalized: { adjustForInflation: false, growthRate: 0 },
+    };
+  }
+
+  if (adjustForInf && rawGrowth === 0) {
+    return {
+      mode: 'cpi',
+      hasMultipleInflation: false,
+      effectiveRatePct: cpi,
+      label: `Tracks Plan Inflation (${cpi.toFixed(1)}%/yr)`,
+      normalized: { adjustForInflation: true, growthRate: 0 },
+    };
+  }
+
+  // Either !adjustForInf with non-zero custom rate, or explicit negative real adjustment (rawGrowth < 0 with CPI)
+  const effectiveRatePct = adjustForInf
+    ? ((1 + cpi / 100) * (1 + rawGrowth / 100) - 1) * 100
+    : rawGrowth;
+
+  return {
+    mode: 'custom',
+    hasMultipleInflation: false,
+    effectiveRatePct,
+    label: adjustForInf
+      ? `${effectiveRatePct.toFixed(1)}%/yr (CPI ${rawGrowth >= 0 ? '+' : ''}${rawGrowth.toFixed(1)}%)`
+      : `${rawGrowth.toFixed(1)}%/yr custom rate`,
+    normalized: { adjustForInflation: adjustForInf, growthRate: rawGrowth },
+  };
+}
+
+/**
+ * Computes the cumulative compounding multiplier for an income/expense event
+ * at `yearOffset`, preventing double-inflation stacking when both flags exist.
+ */
+export function computeEventMultiplier(
+  ev: { category?: string | null; growthRate?: number | string | null; adjustForInflation?: boolean | null },
+  yearOffset: number,
+  compoundInflation: number,
+  inflationRate: number,
+  yearlyInflationRates?: number[]
+): number {
+  if (yearOffset <= 0) return 1;
+  const rawGrowthNum = typeof ev.growthRate === 'number' ? ev.growthRate : parseFloat(String(ev.growthRate ?? '0'));
+  const rawGrowth = Number.isFinite(rawGrowthNum) ? rawGrowthNum : 0;
+  const adjustForInf = ev.adjustForInflation !== false;
+
+  if (adjustForInf && rawGrowth > 0) {
+    const isIncome = ev.category === 'income';
+    const evRateDecimal = rawGrowth / 100;
+    if (yearlyInflationRates && yearlyInflationRates.length > 0) {
+      let factor = 1.0;
+      for (let y = 0; y < yearOffset; y++) {
+        const yrInf = yearlyInflationRates[y] ?? inflationRate;
+        const worstYrRate = isIncome ? Math.min(yrInf, evRateDecimal) : Math.max(yrInf, evRateDecimal);
+        factor *= 1 + worstYrRate;
+      }
+      return factor;
+    }
+    const worstRate = isIncome
+      ? Math.min(inflationRate, evRateDecimal)
+      : Math.max(inflationRate, evRateDecimal);
+    return Math.pow(1 + worstRate, yearOffset);
+  }
+
+  const growthMult = Math.pow(1 + rawGrowth / 100, yearOffset);
+  const inflMult = adjustForInf ? compoundInflation : 1;
+  return growthMult * inflMult;
+}
+
 export function getYearSalary(
   baseSalary: number,
   baseYear: number,

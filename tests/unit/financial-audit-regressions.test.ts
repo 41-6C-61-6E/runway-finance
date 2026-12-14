@@ -29,7 +29,11 @@ import {
 import { calculateSpousalSsMultiplier } from '@/lib/utils/social-security';
 import { DEFAULT_2026_RULES, getRmdStartAge } from '@/lib/constants/retirement-defaults';
 import { computeStateTax, STATE_TAX_TABLE_PRESETS } from '@/lib/tax/bracket-tax';
-import { runRetirementSimulation } from '@/lib/services/retirement-engine';
+import {
+  runRetirementSimulation,
+  runPlanDiagnostics,
+  resolveEventEscalation,
+} from '@/lib/services/retirement-engine';
 import type { EnginePlan } from '@/lib/services/retirement-engine/types';
 
 describe('Financial Audit Regressions (Phases 1–8)', () => {
@@ -274,6 +278,134 @@ describe('Financial Audit Regressions (Phases 1–8)', () => {
       // With 500k starting assets, 0% real growth, and 50k/yr spending + taxes, portfolio depletes before age 90
       expect(sim.success).toBe(false);
       expect(sim.depletionAge).not.toBeNull();
+    });
+
+    it('resolves multiple inflation inputs to conservative worst-case rates without double-compounding, blocks redundant SS events, and emits info diagnostic', () => {
+      const expCpiWins = resolveEventEscalation({ category: 'expense', growthRate: 2.5, adjustForInflation: true }, 3.0);
+      expect(expCpiWins.hasMultipleInflation).toBe(true);
+      expect(expCpiWins.effectiveRatePct).toBe(3.0);
+      expect(expCpiWins.normalized).toEqual({ adjustForInflation: true, growthRate: 0 });
+
+      const expEventWins = resolveEventEscalation({ category: 'expense', growthRate: 4.5, adjustForInflation: true }, 3.0);
+      expect(expEventWins.hasMultipleInflation).toBe(true);
+      expect(expEventWins.effectiveRatePct).toBe(4.5);
+      expect(expEventWins.normalized).toEqual({ adjustForInflation: false, growthRate: 4.5 });
+
+      const incCpiWins = resolveEventEscalation({ category: 'income', growthRate: 5.0, adjustForInflation: true }, 3.0);
+      expect(incCpiWins.hasMultipleInflation).toBe(true);
+      expect(incCpiWins.effectiveRatePct).toBe(3.0);
+      expect(incCpiWins.normalized).toEqual({ adjustForInflation: true, growthRate: 0 });
+
+      const incEventWins = resolveEventEscalation({ category: 'income', growthRate: 2.0, adjustForInflation: true }, 3.0);
+      expect(incEventWins.hasMultipleInflation).toBe(true);
+      expect(incEventWins.effectiveRatePct).toBe(2.0);
+      expect(incEventWins.normalized).toEqual({ adjustForInflation: false, growthRate: 2.0 });
+
+      const currentYear = new Date().getFullYear();
+      const simPlan: EnginePlan = {
+        id: 'double-inf-sim',
+        name: 'Double Inflation Worst Case Plan',
+        hasSpouse: false,
+        primaryBirthYear: currentYear - 65,
+        filingStatus: 'single',
+        retirementAge: 65,
+        lifeExpectancyAge: 76,
+        primarySalary: 0,
+        primarySsMonthlyAmount: 2500,
+        primarySsStartAge: 70,
+        accounts: [
+          {
+            id: 'cash-1',
+            name: 'Cash',
+            type: 'cash',
+            owner: 'primary',
+            balance: 2000000,
+            costBasis: 2000000,
+            expectedGrowthRate: 0,
+            dividendYield: 0,
+            reinvestDividends: false,
+          },
+        ],
+        liabilities: [],
+        events: [
+          {
+            id: 'ev-exp-cpi-wins',
+            name: 'Living Expenses',
+            category: 'expense',
+            type: 'living_expense',
+            owner: 'primary',
+            amount: 10000,
+            frequency: 'yearly',
+            growthRate: 2.5,
+            adjustForInflation: true,
+            startTriggerType: 'now',
+            endTriggerType: 'end_of_plan',
+          },
+          {
+            id: 'ev-exp-custom-wins',
+            name: 'Healthcare',
+            category: 'expense',
+            type: 'healthcare',
+            owner: 'primary',
+            amount: 10000,
+            frequency: 'yearly',
+            growthRate: 4.5,
+            adjustForInflation: true,
+            startTriggerType: 'now',
+            endTriggerType: 'end_of_plan',
+          },
+          {
+            id: 'ev-inc-legacy-ss',
+            name: 'Legacy SS Event',
+            category: 'income',
+            type: 'social_security',
+            owner: 'primary',
+            amount: 32000,
+            frequency: 'yearly',
+            growthRate: 0,
+            adjustForInflation: true,
+            startTriggerType: 'age',
+            startTriggerValue: '67',
+            endTriggerType: 'end_of_plan',
+          },
+          {
+            id: 'ev-inc-pension',
+            name: 'Dual-Rate Pension',
+            category: 'income',
+            type: 'pension',
+            owner: 'primary',
+            amount: 10000,
+            frequency: 'yearly',
+            growthRate: 2.0,
+            adjustForInflation: true,
+            startTriggerType: 'now',
+            endTriggerType: 'end_of_plan',
+          },
+        ],
+        flows: [],
+        settings: {
+          fixedInflationRate: 3.0,
+          withdrawalMethod: 'textbook',
+        },
+      };
+
+      const sim = runRetirementSimulation(simPlan);
+      const yr10 = sim.yearlyResults[10];
+      // Expenses should equal 10000*1.03^10 + 10000*1.045^10 (NOT stacked 5.575% / 7.635%)
+      const expectedYr10Exp = 10000 * Math.pow(1.03, 10) + 10000 * Math.pow(1.045, 10);
+      expect(yr10.livingExpenses).toBeCloseTo(expectedYr10Exp, 0);
+      // Income should use conservative min(3%, 2%) = 2% for Dual-Rate Pension
+      expect(yr10.pensionIncome).toBeCloseTo(10000 * Math.pow(1.02, 10), 0);
+      // Age 67..69 must have $0 Social Security (Profile starts at 70; legacy SS event at 67 skipped)
+      const age67 = sim.yearlyResults.find((y) => y.primaryAge === 67);
+      expect(age67?.ssIncome).toBe(0);
+
+      // Diagnostics emits non-penalizing info notice with batch cleanup action
+      const report = runPlanDiagnostics(simPlan, sim);
+      const diag = report.diagnostics.find((d) => d.id.startsWith('double-inflation-'));
+      expect(diag).toBeDefined();
+      expect(diag?.severity).toBe('info');
+      expect(diag?.action?.planUpdate?.updateEvents).toHaveLength(3);
     });
   });
 
