@@ -24,12 +24,14 @@ describe('AI Master and Feature Toggles', () => {
     mockUserSettings.length = 0;
   });
 
-  it('validates defaults for aiEnabled and aiSuggestionsEnabled', async () => {
+  it('validates defaults for aiEnabled, aiSuggestionsEnabled, and aiOptimizationMode', async () => {
     const { AI_DEFAULTS, DEFAULTS } = await import('@/config/defaults');
     expect(AI_DEFAULTS.aiEnabled).toBe(true);
     expect(AI_DEFAULTS.aiSuggestionsEnabled).toBe(true);
+    expect(AI_DEFAULTS.aiOptimizationMode).toBe('free');
     expect(DEFAULTS.aiEnabled).toBe(true);
     expect(DEFAULTS.aiSuggestionsEnabled).toBe(true);
+    expect(DEFAULTS.aiOptimizationMode).toBe('free');
   });
 
   it('blocks analyzeUncategorized when master aiEnabled is false', async () => {
@@ -88,5 +90,28 @@ describe('AI Master and Feature Toggles', () => {
     expect(res.status).toBe(403);
     const data = await res.json();
     expect(data.error).toBe('AI Suggestions are disabled in settings');
+  });
+
+  it('blocks analyzeSingleTransaction when aiEnabled or aiSuggestionsEnabled is false', async () => {
+    mockUserSettings.push({
+      userId: 'test-user',
+      aiEnabled: true,
+      aiSuggestionsEnabled: false,
+    });
+
+    const { analyzeSingleTransaction } = await import('@/lib/services/ai-categorizer');
+    await expect(
+      analyzeSingleTransaction('test-user', 'tx-123', new Uint8Array(32))
+    ).rejects.toThrow('AI Suggestions are disabled in settings');
+
+    mockUserSettings.length = 0;
+    mockUserSettings.push({
+      userId: 'test-user',
+      aiEnabled: false,
+      aiSuggestionsEnabled: true,
+    });
+    await expect(
+      analyzeSingleTransaction('test-user', 'tx-123', new Uint8Array(32))
+    ).rejects.toThrow('AI Suggestions are disabled in settings');
   });
 });

@@ -1,13 +1,14 @@
 import { NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { getDb } from '@/lib/db';
-import { aiProviders } from '@/lib/db/schema';
+import { aiProviders, userSettings } from '@/lib/db/schema';
 import { eq, asc } from 'drizzle-orm';
 import { getSessionDEK } from '@/lib/crypto-context';
 import { decryptField } from '@/lib/crypto';
 import { DEFAULT_TEST_PROMPT } from '@/lib/ai/prompts';
 import { isMaskedKey, parseStoredFallbacks, sanitizeFallbacks, testChatCompletion } from '@/lib/ai/openai-compat';
 import { readEnvProvider } from '@/lib/db/seed-ai-providers';
+import type { AiOptimizationMode } from '@/lib/ai/optimization';
 
 /**
  * Test the single provider. Accepts the *unsaved* form values so the Test
@@ -61,6 +62,22 @@ export async function POST(request: Request) {
     : (body.fallbackModels ?? parseStoredFallbacks(saved?.fallbackModels));
   const fallbacks = sanitizeFallbacks(model, rawFallbacks);
 
-  const result = await testChatCompletion({ endpoint, model, apiKey: effectiveKey, prompt, expectJson: !body.prompt, fallbacks });
+  const settingsRows = await db
+    .select({ aiOptimizationMode: userSettings.aiOptimizationMode })
+    .from(userSettings)
+    .where(eq(userSettings.userId, session.user.id))
+    .limit(1);
+  const optimizationMode: AiOptimizationMode =
+    settingsRows[0]?.aiOptimizationMode === 'frontier' ? 'frontier' : 'free';
+
+  const result = await testChatCompletion({
+    endpoint,
+    model,
+    apiKey: effectiveKey,
+    prompt,
+    expectJson: !body.prompt,
+    fallbacks,
+    optimizationMode,
+  });
   return NextResponse.json(result);
 }

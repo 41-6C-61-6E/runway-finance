@@ -58,6 +58,15 @@ export function startAiAnalysis(
     abortController,
     opts?.dek,
     opts?.transactionIds,
+    ({ model, servedModel }) => {
+      const existing = activeAnalysisSessions.get(userId);
+      if (existing) {
+        existing.model = model;
+        if (servedModel) {
+          existing.servedModel = servedModel;
+        }
+      }
+    },
   )
     .then((result) => {
       const existing = activeAnalysisSessions.get(userId);

@@ -85,6 +85,7 @@ export const AI_DEFAULTS = {
   aiAdviceConsentHost: null,
   aiAdviceConsentAt: null,
   aiAdviceTokenProfile: 'balanced',
+  aiOptimizationMode: 'free',
   // Backwards compatibility aliases
   aiAskEnabled: true,
   aiAskModel: null,
@@ -259,6 +260,7 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
   { key: 'aiBatchSize', label: 'AI Batch Size', description: 'Number of transactions to analyze per API call (1-200)', type: 'number', group: 'AI', defaultValue: AI_DEFAULTS.aiBatchSize },
   { key: 'aiAnalysisTimeoutSeconds', label: 'AI Analysis Timeout', description: 'Maximum seconds for entire analysis to complete (60-3600)', type: 'number', group: 'AI', defaultValue: AI_DEFAULTS.aiAnalysisTimeoutSeconds },
   { key: 'aiSystemPrompt', label: 'AI System Prompt', description: 'Custom system prompt for the AI model (null = use default)', type: 'string', group: 'AI', defaultValue: AI_DEFAULTS.aiSystemPrompt },
+  { key: 'aiOptimizationMode', label: 'AI Optimization Mode', description: 'Optimize AI behavior for free models (openrouter/free, :free) or frontier models', type: 'string', group: 'AI', defaultValue: AI_DEFAULTS.aiOptimizationMode },
   { key: 'aiActiveProviderId', label: 'Active AI Provider ID', description: 'UUID of the active AI provider', type: 'string', group: 'AI', defaultValue: AI_DEFAULTS.aiActiveProviderId },
 
   // ── Notifications ──

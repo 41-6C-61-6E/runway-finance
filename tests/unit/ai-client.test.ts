@@ -100,7 +100,7 @@ describe('streamChat', () => {
     vi.clearAllMocks();
   });
 
-  it('sends reasoning.exclude and models on OpenRouter', async () => {
+  it('sends reasoning effort, exclude, attribution headers, timeout, and models on OpenRouter', async () => {
     const sseResponse = new ReadableStream({
       start(controller) {
         controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n'));
@@ -129,8 +129,66 @@ describe('streamChat', () => {
 
     const callArgs = mockFetch.mock.calls[0];
     const body = JSON.parse(callArgs[1]?.body as string);
-    expect(body.reasoning).toEqual({ exclude: true });
+    expect(body.reasoning).toEqual({ effort: 'low', exclude: true });
     expect(body.models).toEqual(['meta/llama-3:free', 'mistral/mistral-7b:free']);
+    const headers = callArgs[1]?.headers as Record<string, string>;
+    expect(headers['HTTP-Referer']).toBe('https://runwayfinance.app');
+    expect(headers['X-Title']).toBe('Runway Finance');
+    expect(callArgs[1]?.timeoutMs).toBe(45_000);
+  });
+
+  it('uses frontier reasoning effort, timeout, and 6144 token floor in frontier mode', async () => {
+    const reasoningProvider: ResolvedProvider = {
+      ...openRouterProvider,
+      model: 'deepseek/deepseek-r1',
+      fallbacks: [],
+    };
+    mockFetch.mockResolvedValueOnce(
+      new Response('data: {"choices":[{"delta":{"content":"Frontier reply"}}]}\n\ndata: [DONE]\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    );
+
+    const tokens: string[] = [];
+    for await (const ev of streamChat({
+      provider: reasoningProvider,
+      messages: [{ role: 'user', content: 'analyze' }],
+      optimizationMode: 'frontier',
+    })) {
+      if (ev.type === 'text') tokens.push(ev.text);
+    }
+
+    expect(tokens.join('')).toBe('Frontier reply');
+    const callArgs = mockFetch.mock.calls[0];
+    const body = JSON.parse(callArgs[1]?.body as string);
+    expect(body.reasoning).toEqual({ effort: 'medium', exclude: true });
+    expect(body.max_tokens).toBe(6144);
+    expect(callArgs[1]?.timeoutMs).toBe(60_000);
+  });
+
+  it('fails over on internal fetch timeout AbortError when caller signal is not aborted', async () => {
+    const callerController = new AbortController();
+    mockFetch
+      .mockRejectedValueOnce(new DOMException('The operation was aborted', 'AbortError'))
+      .mockResolvedValueOnce(
+        new Response('data: {"choices":[{"delta":{"content":"Recovered after timeout"}}]}\n\ndata: [DONE]\n\n', {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      );
+
+    const tokens: string[] = [];
+    for await (const ev of streamChat({
+      provider: openRouterProvider,
+      messages: [{ role: 'user', content: 'slow primary' }],
+      signal: callerController.signal,
+    })) {
+      if (ev.type === 'text') tokens.push(ev.text);
+    }
+
+    expect(tokens.join('')).toBe('Recovered after timeout');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
   it('sends enable_thinking: false on non-OpenRouter backends', async () => {
@@ -160,6 +218,9 @@ describe('streamChat', () => {
     const body = JSON.parse(callArgs[1]?.body as string);
     expect(body.enable_thinking).toBe(false);
     expect(body.reasoning).toBeUndefined();
+    const headers = callArgs[1]?.headers as Record<string, string>;
+    expect(headers['HTTP-Referer']).toBeUndefined();
+    expect(headers['X-Title']).toBeUndefined();
   });
 
   it('handles non-streaming JSON responses gracefully', async () => {
@@ -305,20 +366,19 @@ describe('streamChat', () => {
     }
   });
 
-  it('throws empty_response if stream ends with no text', async () => {
-    const sseResponse = new ReadableStream({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
-        controller.close();
-      },
-    });
-
-    mockFetch.mockResolvedValueOnce(
-      new Response(sseResponse, {
+  it('throws empty_response if stream ends with no text after single retry', async () => {
+    mockFetch.mockImplementation(async () => {
+      const sseResponse = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+          controller.close();
+        },
+      });
+      return new Response(sseResponse, {
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
-      })
-    );
+      });
+    });
 
     try {
       for await (const _ of streamChat({
@@ -330,6 +390,203 @@ describe('streamChat', () => {
       expect.fail('Should have thrown');
     } catch (err: any) {
       expect(err.code).toBe('empty_response');
+      expect(mockFetch).toHaveBeenCalledTimes(2);
     }
+  });
+
+  it('retries once on empty SSE stream and succeeds on second attempt', async () => {
+    mockFetch
+      .mockResolvedValueOnce(
+        new Response('data: [DONE]\n\n', {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response('data: {"choices":[{"delta":{"content":"Recovered on retry"}}]}\n\ndata: [DONE]\n\n', {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      );
+
+    const tokens: string[] = [];
+    for await (const ev of streamChat({
+      provider: genericProvider,
+      messages: [{ role: 'user', content: 'test retry' }],
+    })) {
+      if (ev.type === 'text') tokens.push(ev.text);
+    }
+
+    expect(tokens.join('')).toBe('Recovered on retry');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails over to fallback model when primary returns HTTP 200 empty SSE stream', async () => {
+    mockFetch
+      .mockResolvedValueOnce(
+        new Response('data: [DONE]\n\n', {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response('data: {"choices":[{"delta":{"content":"From fallback"}}]}\n\ndata: [DONE]\n\n', {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      );
+
+    const tokens: string[] = [];
+    const metas: string[] = [];
+    for await (const ev of streamChat({
+      provider: openRouterProvider,
+      messages: [{ role: 'user', content: 'test empty failover' }],
+    })) {
+      if (ev.type === 'text') tokens.push(ev.text);
+      if (ev.type === 'meta' && ev.servedModel) metas.push(ev.servedModel);
+    }
+
+    expect(tokens.join('')).toBe('From fallback');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(metas).toEqual(['meta/llama-3:free', 'mistral/mistral-7b:free']);
+  });
+
+  it('fails over to fallback model on in-stream SSE error chunk', async () => {
+    mockFetch
+      .mockResolvedValueOnce(
+        new Response('data: {"error":{"code":429,"message":"Rate limited upstream"}}\n\n', {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response('data: {"choices":[{"delta":{"content":"Recovered after SSE error"}}]}\n\ndata: [DONE]\n\n', {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      );
+
+    const tokens: string[] = [];
+    const metas: string[] = [];
+    for await (const ev of streamChat({
+      provider: openRouterProvider,
+      messages: [{ role: 'user', content: 'test in-stream error' }],
+    })) {
+      if (ev.type === 'text') tokens.push(ev.text);
+      if (ev.type === 'meta' && ev.servedModel) metas.push(ev.servedModel);
+    }
+
+    expect(tokens.join('')).toBe('Recovered after SSE error');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(metas).toContain('mistral/mistral-7b:free');
+  });
+
+  it('flushes trailing SSE data line without trailing newline', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response('data: {"choices":[{"delta":{"content":"Final line"}}]}', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    );
+
+    const tokens: string[] = [];
+    for await (const ev of streamChat({
+      provider: genericProvider,
+      messages: [{ role: 'user', content: 'test trailing line' }],
+    })) {
+      if (ev.type === 'text') tokens.push(ev.text);
+    }
+
+    expect(tokens.join('')).toBe('Final line');
+  });
+
+  it('extracts text from structured content part arrays in SSE chunks', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        'data: {"choices":[{"delta":{"content":[{"type":"text","text":"Hello "},{"type":"text","text":"world"}]}}]}\n\ndata: [DONE]\n\n',
+        {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        }
+      )
+    );
+
+    const tokens: string[] = [];
+    for await (const ev of streamChat({
+      provider: genericProvider,
+      messages: [{ role: 'user', content: 'test structured content' }],
+    })) {
+      if (ev.type === 'text') tokens.push(ev.text);
+    }
+
+    expect(tokens.join('')).toBe('Hello world');
+  });
+
+  it('raises max_tokens to 4096 for modern reasoning models and reports reasoning token limit error', async () => {
+    const reasoningProvider: ResolvedProvider = {
+      ...openRouterProvider,
+      model: 'qwen/qwen3-32b:free',
+      fallbacks: [],
+    };
+
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        'data: {"choices":[{"delta":{"reasoning":"thinking hard..."},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n',
+        {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        }
+      )
+    );
+
+    try {
+      for await (const _ of streamChat({
+        provider: reasoningProvider,
+        messages: [{ role: 'user', content: 'test reasoning budget' }],
+        maxTokens: 1500,
+      })) {
+        // consume
+      }
+      expect.fail('Should have thrown');
+    } catch (err: any) {
+      expect(err.code).toBe('empty_response');
+      expect(err.message).toMatch(/token limit while reasoning/i);
+      const sentBody = JSON.parse(mockFetch.mock.calls[0][1]?.body as string);
+      expect(sentBody.max_tokens).toBe(4096);
+    }
+  });
+
+  it('deduplicates meta events and emits updated servedModel when routed model changes', async () => {
+    const routerProvider: ResolvedProvider = {
+      ...openRouterProvider,
+      model: 'openrouter/free',
+      fallbacks: [],
+    };
+
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        [
+          'data: {"model":"google/gemini-2.5-flash","choices":[{"delta":{"content":"Hi "}}]}\n\n',
+          'data: {"model":"google/gemini-2.5-flash","choices":[{"delta":{"content":"there"}}]}\n\n',
+          'data: [DONE]\n\n',
+        ].join(''),
+        {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        }
+      )
+    );
+
+    const metas: string[] = [];
+    for await (const ev of streamChat({
+      provider: routerProvider,
+      messages: [{ role: 'user', content: 'test meta dedupe' }],
+    })) {
+      if (ev.type === 'meta' && ev.servedModel) metas.push(ev.servedModel);
+    }
+
+    expect(metas).toEqual(['openrouter/free', 'google/gemini-2.5-flash']);
+    const sentBody = JSON.parse(mockFetch.mock.calls[0][1]?.body as string);
+    expect(sentBody.max_tokens).toBe(4096);
   });
 });

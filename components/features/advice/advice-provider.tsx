@@ -120,12 +120,16 @@ export function AdviceProvider({ children }: { children: React.ReactNode }) {
       if (pendingQuestion) {
         const { text, packs } = pendingQuestion;
         setPendingQuestion(null);
-        await stream.sendMessage(text, { page: pageContext, packs });
+        await stream.sendMessage(text, {
+          page: pageContext,
+          packs,
+          initialModel: adviceStatus.model,
+        });
       }
     } catch {
       // Ignore error
     }
-  }, [adviceStatus?.providerHost, refreshStatus, pendingQuestion, stream, pageContext]);
+  }, [adviceStatus?.providerHost, adviceStatus?.model, refreshStatus, pendingQuestion, stream, pageContext]);
 
   const sendMessage = useCallback(
     async (
@@ -141,9 +145,10 @@ export function AdviceProvider({ children }: { children: React.ReactNode }) {
       await stream.sendMessage(text, {
         page: options?.page || pageContext,
         packs: options?.packs,
+        initialModel: adviceStatus?.model,
       });
     },
-    [adviceStatus?.consentRequired, stream, pageContext]
+    [adviceStatus?.consentRequired, adviceStatus?.model, stream, pageContext]
   );
 
   const openAdvice = useCallback(
@@ -158,12 +163,13 @@ export function AdviceProvider({ children }: { children: React.ReactNode }) {
         setPageContext({ path: pathname });
       }
       setIsOpen(true);
+      void refreshStatus();
 
       if (initialQuestion) {
         sendMessage(initialQuestion, { page, packs });
       }
     },
-    [pathname, sendMessage]
+    [pathname, sendMessage, refreshStatus]
   );
 
   const closeAdvice = useCallback(() => {

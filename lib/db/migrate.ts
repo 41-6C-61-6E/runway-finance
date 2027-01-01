@@ -98,7 +98,8 @@ async function runSelfHealingChecks(client: any): Promise<void> {
       { name: 'ai_advice_include_account_names', type: 'BOOLEAN NOT NULL DEFAULT FALSE' },
       { name: 'ai_advice_consent_host', type: 'TEXT' },
       { name: 'ai_advice_consent_at', type: 'TIMESTAMP WITH TIME ZONE' },
-      { name: 'ai_advice_token_profile', type: "TEXT NOT NULL DEFAULT 'balanced'" }
+      { name: 'ai_advice_token_profile', type: "TEXT NOT NULL DEFAULT 'balanced'" },
+      { name: 'ai_optimization_mode', type: "TEXT NOT NULL DEFAULT 'free'" }
     ];
 
     for (const col of columnsToCheck) {

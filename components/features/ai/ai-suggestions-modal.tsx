@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { useUserSettings } from '@/components/user-settings-provider';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Sparkles, Check, X, Brain, Tag, FolderPlus, ArrowRight, Clock, BarChart3, Layers, AlertTriangle, RefreshCw, ChevronDown, Search } from 'lucide-react';
+import { Sparkles, Check, X, Brain, Tag, FolderPlus, ArrowRight, Clock, BarChart3, Layers, AlertTriangle, RefreshCw, ChevronDown, Search, Cpu } from 'lucide-react';
 import { Spinner } from '@/components/ui/loading-spinner';
 import { Select } from '@/components/ui/select';
 
@@ -41,6 +41,7 @@ export default function AiSuggestionsModal({ open, onOpenChange, onProposalsUpda
   const [lastBatchAt, setLastBatchAt] = useState<number | null>(null);
   const [lastBatchDuration, setLastBatchDuration] = useState<number | null>(null);
   const [batchSize, setBatchSize] = useState(25);
+  const [activeModel, setActiveModel] = useState<string | null>(null);
   const [confirmModalConfig, setConfirmModalConfig] = useState<{ title: string; description: string; actionLabel: string; onConfirm: () => void; isDestructive?: boolean } | null>(null);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -134,6 +135,9 @@ export default function AiSuggestionsModal({ open, onOpenChange, onProposalsUpda
             setStartTime(startedAt);
             setTotalToAnalyze(data.totalCount || null);
             setProcessedCount(data.processedCount ?? 0);
+            if (data.servedModel || data.model) {
+              setActiveModel(data.servedModel || data.model);
+            }
             if (data.log) setAnalysisLogs(data.log);
             setAnalyzing(true);
             analyzingRef.current = true;
@@ -263,6 +267,9 @@ export default function AiSuggestionsModal({ open, onOpenChange, onProposalsUpda
           const data = await res.json();
           if (data.status === 'running') {
             setProcessedCount(data.processedCount ?? 0);
+            if (data.servedModel || data.model) {
+              setActiveModel(data.servedModel || data.model);
+            }
             if (data.totalCount) setTotalToAnalyze(data.totalCount);
             if (data.log) {
               setAnalysisLogs(data.log);
@@ -273,6 +280,9 @@ export default function AiSuggestionsModal({ open, onOpenChange, onProposalsUpda
             }
           } else if (data.status === 'completed') {
             setProcessedCount(data.processedCount ?? 0);
+            if (data.servedModel || data.model) {
+              setActiveModel(data.servedModel || data.model);
+            }
             if (data.log) setAnalysisLogs(data.log);
             setCurrentStep('Analysis complete.');
 
@@ -287,6 +297,9 @@ export default function AiSuggestionsModal({ open, onOpenChange, onProposalsUpda
             onProposalsUpdated?.();
           } else if (data.status === 'error') {
             setProcessedCount(data.processedCount ?? 0);
+            if (data.servedModel || data.model) {
+              setActiveModel(data.servedModel || data.model);
+            }
             if (data.log) setAnalysisLogs(data.log);
             setCurrentStep(`Error: ${data.error}`);
 
@@ -617,6 +630,15 @@ export default function AiSuggestionsModal({ open, onOpenChange, onProposalsUpda
                         <span className="flex items-center gap-1 font-mono">
                           Elapsed: {Math.floor(elapsedSeconds / 60)}:{(elapsedSeconds % 60).toString().padStart(2, '0')}
                         </span>
+                        {activeModel && (
+                          <span
+                            data-testid="ai-suggestions-active-model"
+                            className="flex items-center gap-1 font-mono min-w-0 max-w-full"
+                          >
+                            <Cpu className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                            <span className="truncate" title={activeModel}>{activeModel}</span>
+                          </span>
+                        )}
                       </div>
                       {currentStep && (
                         <p className="text-[11px] font-mono text-primary bg-primary/10 px-2.5 py-1.5 rounded-lg border border-primary/20 select-none animate-pulse flex items-center gap-1.5">

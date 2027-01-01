@@ -10,6 +10,8 @@ export type AnalysisSession = {
   proposalsCreated?: number;
   autoApproved?: number;
   errors?: string[];
+  model?: string;
+  servedModel?: string;
 };
 
 /**

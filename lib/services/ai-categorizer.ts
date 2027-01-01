@@ -8,6 +8,12 @@ import { SYSTEM_PROMPT } from '@/lib/ai/prompts';
 import { buildModelParams, isOpenRouterEndpoint, parseStoredFallbacks } from '@/lib/ai/endpoints';
 import { extractJsonObject, isJsonFormatRejection } from '@/lib/ai/json';
 import { extractStreamChunk } from '@/lib/ai/stream';
+import {
+  getAiOptimizationProfile,
+  getOpenRouterHeaders,
+  isFreeModelId,
+  type AiOptimizationMode,
+} from '@/lib/ai/optimization';
 import { resolveAiProvider } from '@/lib/ai/client';
 import { invalidateUserSearchCache } from '@/lib/services/search-cache';
 import { findDuplicateRule, evaluateCondition } from '@/lib/services/rules-engine';
@@ -248,6 +254,7 @@ export async function analyzeUncategorized(
   abortController?: AbortController,
   dekOverride?: Uint8Array,
   transactionIds?: string[],
+  onModelUpdate?: (info: { model: string; servedModel?: string }) => void,
 ): Promise<{ proposalsCreated: number; autoApproved: number; errors: string[] }> {
   if (abortController?.signal.aborted) {
     onLog?.('Analysis cancelled by user.');
@@ -397,7 +404,10 @@ export async function analyzeUncategorized(
     onProgress?.(0, totalUncategorized);
     onLog?.(`Found ${totalUncategorized} uncategorized transaction(s)`);
 
-    const batchSize = settings.aiBatchSize ?? 100;
+    const optimizationMode: AiOptimizationMode =
+      settings.aiOptimizationMode === 'frontier' ? 'frontier' : 'free';
+    const optimizationProfile = getAiOptimizationProfile(optimizationMode);
+    const batchSize = settings.aiBatchSize ?? optimizationProfile.recommendedBatchSize;
     const autoApproveThreshold = settings.aiAutoApproveThreshold ?? 95;
     // Overall deadline (previously a settings field that nothing enforced).
     const analysisTimeoutSeconds = Math.min(
@@ -405,8 +415,9 @@ export async function analyzeUncategorized(
       3600
     );
     const deadline = Date.now() + analysisTimeoutSeconds * 1000;
+    onModelUpdate?.({ model });
     onLog?.(
-      `Budget: ${analysisTimeoutSeconds}s overall, ~${Math.round(batchTimeoutMs(batchSize, true) / 1000)}s for the first batch of ${batchSize} then ~${Math.round(batchTimeoutMs(batchSize, false) / 1000)}s per batch.`
+      `Budget: ${analysisTimeoutSeconds}s overall, mode=${optimizationProfile.mode}, ~${Math.round(batchTimeoutMs(batchSize, true) / 1000)}s for the first batch of ${batchSize} then ~${Math.round(batchTimeoutMs(batchSize, false) / 1000)}s per batch.`
     );
     let proposalsCreated = 0;
     let autoApproved = 0;
@@ -415,6 +426,7 @@ export async function analyzeUncategorized(
     let cursorId: string | null = null;
     let hasMore = true;
     let batchNum = 1;
+    let jsonModeRejected = false;
 
     // Query recently rejected proposals to feed negative feedback into the prompt
     const rejectedRows = await db
@@ -518,7 +530,13 @@ export async function analyzeUncategorized(
         })
       );
 
-      const prompt = buildPrompt(categories, rules, decryptedTxns, rejectionSummaries);
+      const prompt = buildPrompt(
+        categories,
+        rules,
+        decryptedTxns,
+        rejectionSummaries,
+        optimizationProfile.maxRulesInPrompt,
+      );
       const systemPrompt = settings.aiSystemPrompt || SYSTEM_PROMPT;
       onLog?.(`Batch ${batchNum}: Prepared prompt with ${decryptedTxns.length} transaction(s).`);
 
@@ -542,9 +560,26 @@ export async function analyzeUncategorized(
         const batchStart = Date.now();
         logger.info(`${LOG_TAG} Calling AI API (batch ${batchNum})`, { userId, endpoint, model, transactionCount: decryptedTxns.length, usingCustomPrompt: !!settings.aiSystemPrompt });
         onLog?.(`Batch ${batchNum}: Calling model (${model}). Waiting for response...`);
-        const aiResponse = await callAiApi(endpoint, model, apiKey, prompt, systemPrompt, batchAbortController.signal, fallbacks);
+        const aiResponse = await callAiApi(
+          endpoint,
+          model,
+          apiKey,
+          prompt,
+          systemPrompt,
+          batchAbortController.signal,
+          fallbacks,
+          {
+            optimizationMode,
+            timeoutMs: perBatchTimeout,
+            skipJsonMode: jsonModeRejected,
+            onJsonModeRejected: () => {
+              jsonModeRejected = true;
+            },
+          },
+        );
 
         const { suggestions } = aiResponse;
+        onModelUpdate?.({ model, servedModel: aiResponse.servedModel });
         const elapsed = ((Date.now() - batchStart) / 1000).toFixed(1);
         const servedNote = aiResponse.servedModel && aiResponse.servedModel !== model ? ` served by ${aiResponse.servedModel}` : '';
         onLog?.(`Batch ${batchNum}: Received response from ${model} in ${elapsed}s${servedNote}. Found ${suggestions.length} suggestion(s).`);
@@ -743,6 +778,9 @@ export async function analyzeUncategorized(
 
       batchNum++;
       hasMore = txnRows.length >= batchSize;
+      if (hasMore && optimizationProfile.interBatchDelayMs > 0 && !abortController?.signal.aborted) {
+        await abortableDelay(optimizationProfile.interBatchDelayMs, abortController?.signal);
+      }
     }
 
     onLog?.(`Done: ${proposalsCreated} proposal(s) created, ${autoApproved} auto-approved${errors.length > 0 ? `, ${errors.length} error(s)` : ''}`);
@@ -797,8 +835,18 @@ export async function analyzeSingleTransaction(
   userId: string,
   transactionId: string,
   dek: Uint8Array,
-): Promise<{ proposalId: string; type: string; message: string }> {
+): Promise<{ proposalId: string; type: string; message: string; servedModel?: string }> {
   const db = getDb();
+
+  const settingsRows = await db
+    .select()
+    .from(userSettings)
+    .where(eq(userSettings.userId, userId))
+    .limit(1);
+  const singleSettings = settingsRows[0];
+  if (singleSettings && (singleSettings.aiEnabled === false || singleSettings.aiSuggestionsEnabled === false)) {
+    throw new Error('AI Suggestions are disabled in settings');
+  }
 
   const txnRows = await db
     .select({ transaction: transactions, account: accounts })
@@ -862,12 +910,10 @@ export async function analyzeSingleTransaction(
     setCategoryName: r.setCategoryId ? categoryMap.get(r.setCategoryId) ?? null : null,
   }));
 
-  const settingsRows = await db
-    .select()
-    .from(userSettings)
-    .where(eq(userSettings.userId, userId))
-    .limit(1);
-  const systemPrompt = settingsRows[0]?.aiSystemPrompt || SYSTEM_PROMPT;
+  const optimizationMode: AiOptimizationMode =
+    singleSettings?.aiOptimizationMode === 'frontier' ? 'frontier' : 'free';
+  const optimizationProfile = getAiOptimizationProfile(optimizationMode);
+  const systemPrompt = singleSettings?.aiSystemPrompt || SYSTEM_PROMPT;
 
   const provider = await resolveAiProvider(userId, dek);
   if (!provider) {
@@ -881,7 +927,7 @@ export async function analyzeSingleTransaction(
 
   const apiKey = provider.apiKey;
 
-  const prompt = buildPrompt(categories, rules, [txnInfo]);
+  const prompt = buildPrompt(categories, rules, [txnInfo], undefined, optimizationProfile.maxRulesInPrompt);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 120_000);
   let aiResponse: AiResponse;
@@ -894,6 +940,10 @@ export async function analyzeSingleTransaction(
       systemPrompt,
       controller.signal,
       provider.fallbacks,
+      {
+        optimizationMode,
+        timeoutMs: 120_000,
+      },
     );
   } finally {
     clearTimeout(timeoutId);
@@ -938,7 +988,23 @@ export async function analyzeSingleTransaction(
     proposalId: created.id,
     type: suggestion.type,
     message: 'AI suggestion created — review it in AI Suggestions.',
+    servedModel: aiResponse.servedModel ?? provider.model,
   };
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function buildPrompt(
@@ -946,20 +1012,25 @@ function buildPrompt(
   rules: RuleInfo[],
   transactions: TransactionInfo[],
   rejections?: string[],
+  maxRules = 40,
 ): string {
   let prompt = '## Existing Categories\n\n';
   prompt += 'ID | Name | Parent | Type\n';
   prompt += '---|------|--------|----\n';
-  for (const cat of categories) {
-    prompt += `${cat.id} | ${cat.name} | ${cat.parentName ?? '-'} | ${cat.isIncome ? 'Income' : 'Expense'}\n`;
-  }
+  categories.forEach((cat, idx) => {
+    prompt += `${idx + 1} | ${cat.name} | ${cat.parentName ?? '-'} | ${cat.isIncome ? 'Income' : 'Expense'}\n`;
+  });
 
   prompt += '\n## Active Rules\n\n';
   if (rules.length === 0) {
     prompt += '(none)\n';
   } else {
-    for (const rule of rules) {
+    const shownRules = rules.slice(0, maxRules);
+    for (const rule of shownRules) {
       prompt += `- "${rule.name}": if ${rule.conditionField} ${rule.conditionOperator} "${rule.conditionValue}" → ${rule.setCategoryName ?? 'no category'}\n`;
+    }
+    if (rules.length > shownRules.length) {
+      prompt += `- (...and ${rules.length - shownRules.length} more active rules)\n`;
     }
   }
 
@@ -1018,14 +1089,14 @@ function cleanJsonString(content: string): string {
 
 
 
-function parseAiContent(content: string): AiResponse {
+export function parseAiContent(content: string): AiResponse {
   // Strip reasoning traces some models emit despite JSON-only instructions.
-  let stripped = content
+  const stripped = content
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
     .trim();
 
-  let parsed: AiResponse;
+  let parsedRaw: unknown;
   let jsonText = stripped;
   const jsonMatch = stripped.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (jsonMatch) {
@@ -1040,38 +1111,118 @@ function parseAiContent(content: string): AiResponse {
   }
 
   try {
-    parsed = JSON.parse(jsonText);
+    parsedRaw = JSON.parse(jsonText);
   } catch (firstErr) {
     try {
       const cleanedText = cleanJsonString(jsonText);
-      parsed = JSON.parse(cleanedText);
+      parsedRaw = JSON.parse(cleanedText);
       logger.info(`${LOG_TAG} AI response JSON successfully repaired and parsed after initial failure`, { contentLength: content.length });
-    } catch (secondErr) {
+    } catch {
       const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
       throw new Error(`Failed to parse AI response as JSON: ${errMsg}. Response preview: ${content.slice(0, 200)}`);
     }
   }
 
-  if (!parsed.suggestions || !Array.isArray(parsed.suggestions)) {
+  const rawSuggestions =
+    parsedRaw && typeof parsedRaw === 'object'
+      ? (parsedRaw as { suggestions?: unknown }).suggestions
+      : undefined;
+  if (!Array.isArray(rawSuggestions)) {
     throw new Error(`AI response missing suggestions array. Response preview: ${content.slice(0, 200)}`);
   }
 
-  for (const s of parsed.suggestions) {
-    if (!s.type || !['categorize', 'create_category', 'create_rule'].includes(s.type)) {
-      throw new Error(`Invalid suggestion type: ${s.type}`);
+  const normalized: AiSuggestion[] = [];
+  for (const item of rawSuggestions) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Record<string, unknown>;
+    const type = raw.type;
+    if (type !== 'categorize' && type !== 'create_category' && type !== 'create_rule') {
+      continue;
     }
-    if (typeof s.confidence !== 'number' || s.confidence < 0 || s.confidence > 100) {
-      throw new Error(`Invalid confidence value: ${s.confidence}`);
+
+    const rawConf = raw.confidence;
+    let confNum =
+      typeof rawConf === 'number'
+        ? rawConf
+        : typeof rawConf === 'string'
+          ? Number(rawConf.replace('%', '').trim())
+          : NaN;
+    if (!Number.isFinite(confNum)) {
+      confNum = 0.5;
+    } else if (confNum > 1) {
+      confNum = confNum / 100;
     }
-    if (s.confidence > 1) {
-      s.confidence /= 100;
+    confNum = Math.min(1, Math.max(0, confNum));
+
+    const explanation = typeof raw.explanation === 'string' ? raw.explanation : '';
+
+    if (type === 'categorize') {
+      const rawIdx = raw.transactionIndex;
+      const parsedIdx =
+        typeof rawIdx === 'number'
+          ? rawIdx
+          : typeof rawIdx === 'string'
+            ? Number(rawIdx.trim())
+            : NaN;
+      if (!Number.isInteger(parsedIdx) || parsedIdx < 1) {
+        continue;
+      }
+      normalized.push({
+        type: 'categorize',
+        transactionIndex: parsedIdx,
+        categoryId:
+          raw.categoryId === null || raw.categoryId === undefined
+            ? null
+            : String(raw.categoryId),
+        categoryName:
+          raw.categoryName === null || raw.categoryName === undefined
+            ? null
+            : String(raw.categoryName),
+        confidence: confNum,
+        explanation,
+      });
+    } else if (type === 'create_category') {
+      const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+      if (!name) continue;
+      normalized.push({
+        type: 'create_category',
+        name,
+        parentName: typeof raw.parentName === 'string' ? raw.parentName : null,
+        isIncome: Boolean(raw.isIncome),
+        color: typeof raw.color === 'string' && raw.color.trim() ? raw.color.trim() : '#6366f1',
+        reasoning: typeof raw.reasoning === 'string' ? raw.reasoning : '',
+        confidence: confNum,
+        explanation,
+      });
+    } else {
+      const ruleName = typeof raw.ruleName === 'string' ? raw.ruleName.trim() : '';
+      const conditionField = typeof raw.conditionField === 'string' ? raw.conditionField.trim() : '';
+      const conditionOperator = typeof raw.conditionOperator === 'string' ? raw.conditionOperator.trim() : '';
+      const conditionValue = typeof raw.conditionValue === 'string' ? raw.conditionValue.trim() : '';
+      if (!ruleName || !conditionField || !conditionOperator || !conditionValue) continue;
+      normalized.push({
+        type: 'create_rule',
+        ruleName,
+        conditionField,
+        conditionOperator,
+        conditionValue,
+        conditionCaseSensitive: Boolean(raw.conditionCaseSensitive),
+        setCategoryName: typeof raw.setCategoryName === 'string' ? raw.setCategoryName : null,
+        confidence: confNum,
+        explanation,
+      });
     }
   }
 
-  return parsed;
+  return { suggestions: normalized };
 }
 
-
+export type CallAiApiOptions = {
+  optimizationMode?: AiOptimizationMode;
+  timeoutMs?: number;
+  skipJsonMode?: boolean;
+  onJsonModeRejected?: () => void;
+};
 
 export async function callAiApi(
   endpoint: string,
@@ -1081,52 +1232,66 @@ export async function callAiApi(
   systemPrompt: string,
   signal?: AbortSignal,
   fallbacks: string[] = [],
+  options?: CallAiApiOptions,
 ): Promise<AiResponse> {
+  const profile = getAiOptimizationProfile(options?.optimizationMode);
   const url = `${endpoint.replace(/\/$/, '')}/chat/completions`;
-  // OpenRouter supports the `reasoning` parameter (reasoning tokens travel
-  // outside `content`, so JSON parsing is unaffected). Other backends get
-  // the `enable_thinking: false` hint instead; unknown fields are ignored
-  // by servers that don't support them.
-  const openRouterReasoning = isOpenRouterEndpoint(endpoint);
-  const baseBody: Record<string, any> = {
-    ...buildModelParams(endpoint, model, fallbacks),
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: prompt },
-    ],
-    temperature: 0.1,
-    stream: true,
-    ...(openRouterReasoning
-      ? { reasoning: { enabled: true } }
-      : { enable_thinking: false }),
-  };
-
+  const openRouter = isOpenRouterEndpoint(endpoint);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    ...(openRouter ? getOpenRouterHeaders() : {}),
   };
   if (apiKey) {
     headers['Authorization'] = `Bearer ${apiKey}`;
   }
 
-  // Smart JSON mode: try constrained JSON first (cleanest output), then fall
-  // back to plain mode when the server rejects `response_format`. The parse
-  // repair pipeline below is the final safety net either way.
+  // Skip response_format when optimizing for free models / openrouter/free or after an earlier rejection.
+  const usePlainOnly =
+    Boolean(options?.skipJsonMode) || !profile.preferJsonResponseFormat || isFreeModelId(model);
+  const jsonModes = usePlainOnly ? [false] : [true, false];
+
   let lastError: unknown = null;
-  for (const useJsonFormat of [true, false]) {
-    const body: Record<string, any> = { ...baseBody };
-    if (useJsonFormat) {
-      body.response_format = { type: 'json_object' };
-    }
+  for (const useJsonFormat of jsonModes) {
+    const baseBody: Record<string, unknown> = {
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: prompt },
+      ],
+      temperature: 0.1,
+      stream: true,
+      ...(openRouter
+        ? { reasoning: { effort: profile.categorizerReasoningEffort, exclude: true } }
+        : { enable_thinking: false }),
+      ...(useJsonFormat ? { response_format: { type: 'json_object' } } : {}),
+    };
 
     try {
-      const result = await callAiApiOnce(url, headers, body, model, signal);
-      if (!useJsonFormat) {
+      const result = await callAiApiOnce(
+        url,
+        endpoint,
+        headers,
+        baseBody,
+        model,
+        fallbacks,
+        signal,
+        options?.timeoutMs ?? 120_000,
+      );
+      if (!useJsonFormat && !usePlainOnly) {
         logger.info(`${LOG_TAG} Plain (non-JSON-mode) request succeeded`, { model });
       }
       return result;
     } catch (err) {
-      if (useJsonFormat && err instanceof Error && !/abort/i.test(err.name) && isJsonFormatRejection(err.message)) {
-        logger.info(`${LOG_TAG} Server rejected response_format, retrying without JSON mode`, { model, error: err.message.slice(0, 200) });
+      if (
+        useJsonFormat &&
+        err instanceof Error &&
+        !signal?.aborted &&
+        isJsonFormatRejection(err.message)
+      ) {
+        logger.info(`${LOG_TAG} Server rejected response_format, retrying without JSON mode`, {
+          model,
+          error: err.message.slice(0, 200),
+        });
+        options?.onJsonModeRejected?.();
         lastError = err;
         continue;
       }
@@ -1137,179 +1302,354 @@ export async function callAiApi(
   throw lastError instanceof Error ? lastError : new Error('AI API call failed after retries');
 }
 
+function parseCategorizerInStreamError(chunk: Record<string, unknown>): { status?: number; message: string } | null {
+  const errVal = chunk.error;
+  if (!errVal) return null;
+  if (typeof errVal === 'string') return { message: errVal.slice(0, 300) };
+  if (typeof errVal === 'object' && errVal !== null) {
+    const obj = errVal as Record<string, unknown>;
+    const rawCode = obj.code ?? obj.status;
+    const status =
+      typeof rawCode === 'number'
+        ? rawCode
+        : typeof rawCode === 'string' && /^\d{3}$/.test(rawCode)
+          ? Number(rawCode)
+          : undefined;
+    const message = typeof obj.message === 'string' ? obj.message.slice(0, 300) : JSON.stringify(obj).slice(0, 300);
+    return { status, message };
+  }
+  return { message: String(errVal).slice(0, 300) };
+}
+
 async function callAiApiOnce(
   url: string,
+  endpoint: string,
   headers: Record<string, string>,
-  body: Record<string, any>,
-  model: string,
-  signal?: AbortSignal,
+  baseBody: Record<string, unknown>,
+  primaryModel: string,
+  fallbacks: string[],
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<AiResponse> {
   const MAX_RETRIES = 2;
+  const candidateModels = [
+    primaryModel,
+    ...fallbacks.filter((m) => m && m.trim() !== primaryModel.trim()),
+  ];
 
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    if (signal?.aborted) {
-      throw new DOMException('Aborted', 'AbortError');
-    }
-    try {
-      // H-5: user-configured endpoint → fetchSecure validates URL + hops.
-      const response = await fetchSecure(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal,
-      });
+  let lastError: Error | null = null;
 
-      if (!response.ok) {
-        const text = await response.text();
-        const isRetryable = response.status === 429 || response.status >= 500;
-        if (isRetryable && attempt < MAX_RETRIES) {
-          const delay = Math.pow(2, attempt) * 1000;
-          await new Promise(r => setTimeout(r, delay));
-          continue;
-        }
-        throw new Error(`AI API error: ${response.status} ${text.slice(0, 500)}`);
+  for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
+    const activeModel = candidateModels[mIdx];
+    const remainingFallbacks = candidateModels.slice(mIdx + 1);
+    const hasNextFallback = remainingFallbacks.length > 0;
+    const body: Record<string, unknown> = {
+      ...baseBody,
+      ...buildModelParams(endpoint, activeModel, remainingFallbacks),
+    };
+
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
       }
-
-      const reader = response.body?.getReader();
-      if (!reader) {
-        throw new Error('AI API returned response body that is not readable');
-      }
-
-      const contentType = response.headers.get('content-type') ?? '';
-
-      // Some OpenAI-compatible servers (e.g. Open WebUI in certain configs)
-      // ignore `stream: true` and return a single JSON payload instead of
-      // SSE. Handle that shape directly.
-      if (contentType.includes('application/json')) {
-        const data = await response.json();
-        const msg = data.choices?.[0]?.message;
-        const direct =
-          (typeof msg?.content === 'string' && msg.content) ||
-          msg?.reasoning ||
-          msg?.reasoning_content ||
-          extractStreamChunk(data).completedText ||
-          '';
-        if (!direct) {
-          throw new Error(
-            `AI API returned a non-streaming JSON response with no message content (model: ${model}). Raw keys: ${Object.keys(data ?? {}).join(',') || 'none'}`
-          );
-        }
-        const parsed = parseAiContent(direct);
-        if (typeof data?.model === 'string' && data.model) {
-          parsed.servedModel = data.model;
-        }
-        return parsed;
-      }
-
-      const decoder = new TextDecoder();
-      let content = '';
-      let buffer = '';
-      let rawSnippet = '';
-      let sawReasoningOnly = false;
-      let completedSnapshot = '';
-      let servedModel: string | undefined;
-      const seenEvents: string[] = [];
 
       try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
+        // H-5: user-configured endpoint → fetchSecure validates URL + hops.
+        const response = await fetchSecure(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          timeoutMs,
+          signal,
+        });
 
-          const decoded = decoder.decode(value, { stream: true });
-          if (!rawSnippet && decoded) {
-            rawSnippet = decoded.slice(0, 200);
+        if (!response.ok) {
+          const text = await response.text();
+          const err = new Error(`AI API error: ${response.status} ${text.slice(0, 500)}`);
+          lastError = err;
+
+          if (response.status === 401 || response.status === 403) {
+            throw err;
           }
-          buffer += decoded;
-          const lines = buffer.split('\n');
-          buffer = lines.pop() ?? '';
 
-          for (const line of lines) {
-            const cleanLine = line.trim();
-            if (!cleanLine) continue;
-            if (cleanLine.startsWith('event:')) {
-              const name = cleanLine.slice(6).trim();
-              if (name && !seenEvents.includes(name)) {
-                seenEvents.push(name);
+          if ((response.status === 429 || response.status === 404) && hasNextFallback) {
+            logger.warn(`${LOG_TAG} Failing over to fallback model`, {
+              status: response.status,
+              fromModel: activeModel,
+              toModel: candidateModels[mIdx + 1],
+            });
+            break;
+          }
+
+          const isRetryable = response.status === 429 || response.status >= 500;
+          if (isRetryable && attempt < MAX_RETRIES && !signal?.aborted) {
+            let delay = Math.pow(2, attempt) * 1000;
+            const retryAfter = response.headers.get('retry-after');
+            if (retryAfter) {
+              const sec = parseInt(retryAfter, 10);
+              if (!isNaN(sec) && sec > 0 && sec <= 10) {
+                delay = sec * 1000;
               }
+            }
+            await abortableDelay(delay, signal);
+            continue;
+          }
+
+          if (hasNextFallback && isRetryable) {
+            logger.warn(`${LOG_TAG} Retries exhausted, failing over to fallback model`, {
+              status: response.status,
+              fromModel: activeModel,
+              toModel: candidateModels[mIdx + 1],
+            });
+            break;
+          }
+
+          throw err;
+        }
+
+        const reader = response.body?.getReader();
+        if (!reader) {
+          const err = new Error('AI API returned response body that is not readable');
+          lastError = err;
+          if (hasNextFallback) break;
+          throw err;
+        }
+
+        const contentType = response.headers.get('content-type') ?? '';
+
+        // Some OpenAI-compatible servers (e.g. Open WebUI in certain configs)
+        // ignore `stream: true` and return a single JSON payload instead of
+        // SSE. Handle that shape directly.
+        if (contentType.includes('application/json')) {
+          const data = (await response.json()) as Record<string, unknown>;
+          const extracted = extractStreamChunk(data);
+          const choices = Array.isArray(data.choices) ? data.choices : [];
+          const msg = choices[0] && typeof choices[0] === 'object' ? (choices[0] as { message?: Record<string, unknown> }).message : undefined;
+          const direct =
+            extracted.text ||
+            (typeof msg?.reasoning === 'string' && msg.reasoning) ||
+            (typeof msg?.reasoning_content === 'string' && msg.reasoning_content) ||
+            extracted.completedText ||
+            '';
+          if (!direct) {
+            const err = new Error(
+              `AI API returned a non-streaming JSON response with no message content (model: ${activeModel}). Raw keys: ${Object.keys(data ?? {}).join(',') || 'none'}`
+            );
+            lastError = err;
+            if (hasNextFallback) break;
+            if (attempt < 1 && !signal?.aborted) {
+              await abortableDelay(400, signal);
               continue;
             }
-            if (cleanLine === 'data: [DONE]') continue;
-            if (cleanLine.startsWith('data: ')) {
-              try {
-                const parsedChunk = JSON.parse(cleanLine.slice(6));
-                if (!servedModel && typeof parsedChunk?.model === 'string') {
-                  servedModel = parsedChunk.model;
-                }
-                const { text, reasoning, completedText } = extractStreamChunk(parsedChunk);
-                content += text;
-                if (completedText) {
-                  completedSnapshot = completedText;
-                }
-                if (!text && reasoning) {
-                  sawReasoningOnly = true;
-                }
-              } catch {
-                // Ignore parsing errors for incomplete SSE lines
-              }
+            throw err;
+          }
+          const parsed = parseAiContent(direct);
+          if (typeof data?.model === 'string' && data.model) {
+            parsed.servedModel = data.model;
+          }
+          return parsed;
+        }
+
+        const decoder = new TextDecoder();
+        let content = '';
+        let buffer = '';
+        let rawSnippet = '';
+        let sawReasoningOnly = false;
+        let completedSnapshot = '';
+        let servedModel: string | undefined;
+        let inStreamErr: { status?: number; message: string } | null = null;
+        const seenEvents: string[] = [];
+
+        const handleSseLine = (line: string) => {
+          const cleanLine = line.trim();
+          if (!cleanLine) return;
+          if (cleanLine.startsWith('event:')) {
+            const name = cleanLine.slice(6).trim();
+            if (name && !seenEvents.includes(name)) {
+              seenEvents.push(name);
+            }
+            return;
+          }
+          if (!cleanLine.startsWith('data:')) return;
+          const dataStr = cleanLine.slice(5).trim();
+          if (!dataStr || dataStr === '[DONE]') return;
+
+          let parsedObj: unknown;
+          try {
+            parsedObj = JSON.parse(dataStr);
+          } catch {
+            return;
+          }
+          if (!parsedObj || typeof parsedObj !== 'object') return;
+          const parsedChunk = parsedObj as Record<string, unknown>;
+
+          const streamErr = parseCategorizerInStreamError(parsedChunk);
+          if (streamErr) {
+            inStreamErr = streamErr;
+            return;
+          }
+
+          if (!servedModel && typeof parsedChunk.model === 'string') {
+            servedModel = parsedChunk.model;
+          }
+
+          const choices = Array.isArray(parsedChunk.choices) ? parsedChunk.choices : [];
+          const first = choices[0] && typeof choices[0] === 'object' ? (choices[0] as Record<string, unknown>) : undefined;
+          if (first?.finish_reason === 'error' && !inStreamErr) {
+            inStreamErr = { message: 'AI provider returned a stream error' };
+            return;
+          }
+
+          const { text, reasoning, completedText } = extractStreamChunk(parsedChunk);
+          content += text;
+          if (completedText) {
+            completedSnapshot = completedText;
+          }
+          if (!text && reasoning) {
+            sawReasoningOnly = true;
+          }
+        };
+
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            const decoded = decoder.decode(value, { stream: true });
+            if (!rawSnippet && decoded) {
+              rawSnippet = decoded.slice(0, 200);
+            }
+            buffer += decoded;
+            const lines = buffer.split('\n');
+            buffer = lines.pop() ?? '';
+
+            for (const line of lines) {
+              handleSseLine(line);
+              if (inStreamErr) break;
+            }
+            if (inStreamErr) break;
+          }
+
+          if (!inStreamErr) {
+            buffer += decoder.decode();
+            if (buffer.trim()) {
+              handleSseLine(buffer);
             }
           }
+
+          // Responses-API servers may only deliver the full text in the
+          // completed-event snapshot rather than as deltas.
+          if (!content && completedSnapshot) {
+            content = completedSnapshot;
+          }
+        } finally {
+          reader.releaseLock();
         }
 
-        const cleanBuffer = buffer.trim();
-        if (cleanBuffer.startsWith('data: ') && cleanBuffer !== 'data: [DONE]') {
-          try {
-            const parsedChunk = JSON.parse(cleanBuffer.slice(6));
-            const { text, reasoning, completedText } = extractStreamChunk(parsedChunk);
-            content += text;
-            if (completedText) {
-              completedSnapshot = completedText;
-            }
-            if (!text && reasoning) {
-              sawReasoningOnly = true;
-            }
-          } catch {}
+        if (inStreamErr && !content) {
+          const capturedErr: { status?: number; message: string } = inStreamErr;
+          const err = new Error(
+            capturedErr.status
+              ? `AI API error: ${capturedErr.status} ${capturedErr.message}`
+              : `AI stream error: ${capturedErr.message}`
+          );
+          lastError = err;
+          if (capturedErr.status === 401 || capturedErr.status === 403) {
+            throw err;
+          }
+          if (hasNextFallback) {
+            logger.warn(`${LOG_TAG} In-stream error, failing over to fallback model`, {
+              fromModel: activeModel,
+              toModel: candidateModels[mIdx + 1],
+              status: capturedErr.status,
+            });
+            break;
+          }
+          const isRetryable =
+            capturedErr.status === 429 || (capturedErr.status !== undefined && capturedErr.status >= 500);
+          if (isRetryable && attempt < MAX_RETRIES && !signal?.aborted) {
+            await abortableDelay(Math.pow(2, attempt) * 1000, signal);
+            continue;
+          }
+          throw err;
         }
 
-        // Responses-API servers may only deliver the full text in the
-        // completed-event snapshot rather than as deltas.
-        if (!content && completedSnapshot) {
-          content = completedSnapshot;
+        if (!content) {
+          const hint = sawReasoningOnly
+            ? ' The model streamed only reasoning (reasoning_content) with no answer content — disable thinking mode for this model or use a non-reasoning model.'
+            : '';
+          const events = seenEvents.length > 0 ? ` Stream events seen: ${seenEvents.slice(0, 8).join(',')}.` : '';
+          const err = new Error(
+            `AI API returned empty response (model: ${activeModel}, content-type: ${contentType || 'unknown'}).${hint}${events} First bytes: ${rawSnippet || '(none)'}`.slice(0, 600)
+          );
+          lastError = err;
+          if (hasNextFallback) {
+            logger.warn(`${LOG_TAG} Empty response, failing over to fallback model`, {
+              fromModel: activeModel,
+              toModel: candidateModels[mIdx + 1],
+            });
+            break;
+          }
+          if (!sawReasoningOnly && attempt < 1 && !signal?.aborted) {
+            await abortableDelay(400, signal);
+            continue;
+          }
+          throw err;
         }
-      } finally {
-        reader.releaseLock();
-      }
 
-      if (!content) {
-        const hint = sawReasoningOnly
-          ? ' The model streamed only reasoning (reasoning_content) with no answer content — disable thinking mode for this model or use a non-reasoning model.'
-          : '';
-        const events = seenEvents.length > 0 ? ` Stream events seen: ${seenEvents.slice(0, 8).join(',')}.` : '';
-        throw new Error(
-          `AI API returned empty response (model: ${model}, content-type: ${contentType || 'unknown'}).${hint}${events} First bytes: ${rawSnippet || '(none)'}`.slice(0, 600)
-        );
-      }
+        const parsed = parseAiContent(content);
+        if (servedModel) {
+          parsed.servedModel = servedModel;
+        }
+        return parsed;
+      } catch (err) {
+        if (signal?.aborted) {
+          throw err;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        lastError = err instanceof Error ? err : new Error(message);
 
-      const parsed = parseAiContent(content);
-      if (servedModel) {
-        parsed.servedModel = servedModel;
+        // Non-retryable HTTP 4xx (except 429) should bubble immediately (so JSON-mode fallback can catch 400/404)
+        const isNonRetryableHttp = /^AI API error: 4(?!29)[0-9]{2}/.test(message);
+        if (isNonRetryableHttp) {
+          throw lastError;
+        }
+
+        const isTimeout =
+          (err instanceof DOMException && (err.name === 'AbortError' || err.name === 'TimeoutError')) ||
+          (err instanceof Error && /timeout|abort/i.test(err.name));
+
+        if (isTimeout && hasNextFallback) {
+          logger.warn(`${LOG_TAG} Batch request timed out, failing over to fallback model`, {
+            fromModel: activeModel,
+            toModel: candidateModels[mIdx + 1],
+          });
+          break;
+        }
+
+        if (attempt < MAX_RETRIES && !isTimeout) {
+          await abortableDelay(Math.pow(2, attempt) * 1000, signal);
+          continue;
+        }
+
+        if (hasNextFallback) {
+          logger.warn(`${LOG_TAG} Request failed, failing over to fallback model`, {
+            fromModel: activeModel,
+            toModel: candidateModels[mIdx + 1],
+            error: message.slice(0, 200),
+          });
+          break;
+        }
+
+        throw lastError;
       }
-      return parsed;
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') throw err;
-      const isNonRetryableHttp = err instanceof Error && /^AI API error: [4][0-9]{2}/.test(err.message);
-      if (attempt < MAX_RETRIES && !isNonRetryableHttp) {
-        const delay = Math.pow(2, attempt) * 1000;
-        await new Promise(r => setTimeout(r, delay));
-        continue;
-      }
-      throw err;
     }
   }
 
-  throw new Error('AI API call failed after retries');
+  throw lastError ?? new Error('AI API call failed after retries');
 }
 
-function buildPayload(
+export function buildPayload(
   suggestion: AiSuggestion,
   txns: TransactionInfo[],
   categories: CategoryInfo[],
@@ -1327,23 +1667,30 @@ function buildPayload(
       const categoryId = normalize(suggestion.categoryId);
       const categoryName = normalize(suggestion.categoryName);
 
-      let resolvedCategoryId = categoryId;
-      if (resolvedCategoryId) {
-        const catById = categories.find((c) => c.id === resolvedCategoryId);
-        if (!catById) {
-          const catByName = categoryName
-            ? categories.find((c) => c.name.toLowerCase() === categoryName.toLowerCase())
-            : null;
-          resolvedCategoryId = catByName?.id ?? null;
+      let resolvedCategory: CategoryInfo | null = null;
+      if (categoryId) {
+        // 1. Exact UUID match (backwards compatibility)
+        resolvedCategory = categories.find((c) => c.id === categoryId) ?? null;
+        // 2. Compact 1-based numeric index match
+        if (!resolvedCategory && /^\d+$/.test(categoryId.trim())) {
+          const idx = Number(categoryId.trim());
+          if (Number.isInteger(idx) && idx >= 1 && idx <= categories.length) {
+            resolvedCategory = categories[idx - 1];
+          }
         }
+      }
+      // 3. Case-insensitive name match fallback
+      if (!resolvedCategory && categoryName) {
+        resolvedCategory =
+          categories.find((c) => c.name.toLowerCase() === categoryName.toLowerCase()) ?? null;
       }
 
       return {
         type: 'categorize',
         transactionId: tx.id,
         transactionDescription: tx.description,
-        proposedCategoryId: resolvedCategoryId,
-        proposedCategoryName: categoryName,
+        proposedCategoryId: resolvedCategory?.id ?? null,
+        proposedCategoryName: categoryName ?? resolvedCategory?.name ?? null,
       };
     }
     case 'create_category': {

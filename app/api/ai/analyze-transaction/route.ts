@@ -33,7 +33,13 @@ export async function POST(request: Request) {
     const message = err instanceof Error ? err.message : 'Analysis failed';
     logger.error('[api/ai/analyze-transaction] Failed', { error: message });
     const status =
-      /not found/i.test(message) ? 404 : /already categorized|deleted/i.test(message) ? 409 : 500;
+      /disabled in settings/i.test(message)
+        ? 403
+        : /not found/i.test(message)
+          ? 404
+          : /already categorized|deleted/i.test(message)
+            ? 409
+            : 500;
     return NextResponse.json({ ok: false, error: message.slice(0, 500) }, { status });
   }
 }

@@ -32,7 +32,8 @@ export default function AiCategorizeButton({ transactionId, onSuggested, classNa
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.ok) {
-        toast.success(data.message || 'AI suggestion created.');
+        const modelSuffix = data.servedModel ? ` (via ${data.servedModel})` : '';
+        toast.success(`${data.message || 'AI suggestion created.'}${modelSuffix}`);
         onSuggested?.();
       } else {
         toast.error(data.error || 'AI analysis failed.');

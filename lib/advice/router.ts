@@ -203,6 +203,21 @@ export function selectPacks(args: {
     addPack('income_breakdown', { months: timeParams.months || 12 }, 'keyword');
   }
 
+  // Account balances / Cash / Debt
+  if (/\b(account balances?|checking|savings account|cash on hand|how much cash|liquid cash|credit card (balance|debt)|debt|loan|mortgage)\b/i.test(msgLower)) {
+    addPack('account_balances', {}, 'keyword');
+  }
+
+  // FIRE Monte Carlo simulations
+  if (/\b(monte carlo|success rate|probability|odds of|run out of money|sequence of returns|simulations?)\b/i.test(msgLower)) {
+    addPack('fire_monte_carlo', { planId: page?.planId }, 'keyword');
+  }
+
+  // Cash flow / Savings rate
+  if (/\b(cash flow|savings rate|surplus|deficit|monthly (income|spending|expenses|net)|burn rate)\b/i.test(msgLower)) {
+    addPack('cash_flow_monthly', { months: timeParams.months || 12 }, 'keyword');
+  }
+
   // Calculation rules / Formulas
   if (/how is .* calculated|formula|what does .* mean|definition/i.test(msgLower)) {
     addPack('metric_definitions', {}, 'keyword');

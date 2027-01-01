@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { extractJsonObject, isJsonFormatRejection, shouldProposeCategory, shouldProposeRule } from '@/lib/services/ai-categorizer';
+import {
+  extractJsonObject,
+  isJsonFormatRejection,
+  shouldProposeCategory,
+  shouldProposeRule,
+  parseAiContent,
+  buildPayload,
+} from '@/lib/services/ai-categorizer';
 
 describe('extractJsonObject', () => {
   it('extracts the first balanced JSON object from text', () => {
@@ -36,6 +43,13 @@ describe('isJsonFormatRejection', () => {
 
   it('detects grammar rejection', () => {
     expect(isJsonFormatRejection('grammar error')).toBe(true);
+  });
+
+  it('detects OpenRouter 404 endpoint/parameter and structured_outputs rejections', () => {
+    expect(
+      isJsonFormatRejection('No endpoints found that can handle the requested parameters')
+    ).toBe(true);
+    expect(isJsonFormatRejection('structured_outputs is not supported')).toBe(true);
   });
 
   it('returns false for non-rejection messages', () => {
@@ -126,5 +140,120 @@ describe('shouldProposeRule (frequency gate)', () => {
 
     // Errors should not contain "timed out"
     expect(result.errors.some((e) => e.includes('timed out'))).toBe(false);
+  });
+});
+
+describe('parseAiContent (per-item tolerance)', () => {
+  it('coerces numeric strings, clamps confidence, and skips invalid items without losing valid ones', () => {
+    const raw = JSON.stringify({
+      suggestions: [
+        {
+          type: 'categorize',
+          transactionIndex: '1',
+          categoryId: '2',
+          categoryName: 'Dining',
+          confidence: '92',
+          explanation: 'Restaurant charge',
+        },
+        {
+          type: 'unknown_type',
+          confidence: 0.9,
+        },
+        {
+          type: 'categorize',
+          transactionIndex: 'not-a-number',
+          categoryId: '1',
+          confidence: 0.8,
+        },
+        {
+          type: 'categorize',
+          transactionIndex: 2,
+          categoryId: '1',
+          categoryName: 'Groceries',
+          confidence: '0.88',
+        },
+      ],
+    });
+
+    const parsed = parseAiContent(raw);
+    expect(parsed.suggestions).toHaveLength(2);
+    expect(parsed.suggestions[0]).toMatchObject({
+      type: 'categorize',
+      transactionIndex: 1,
+      categoryId: '2',
+      categoryName: 'Dining',
+      confidence: 0.92,
+      explanation: 'Restaurant charge',
+    });
+    expect(parsed.suggestions[1]).toMatchObject({
+      type: 'categorize',
+      transactionIndex: 2,
+      categoryId: '1',
+      categoryName: 'Groceries',
+      confidence: 0.88,
+      explanation: '',
+    });
+  });
+});
+
+describe('buildPayload (compact category ID resolution)', () => {
+  const txns = [
+    { index: 1, id: 'tx-1', description: 'Whole Foods', payee: 'Whole Foods', memo: null, amount: '-84.20', date: '2026-10-01', accountType: 'checking' },
+  ];
+  const categories = [
+    { id: 'uuid-groceries', name: 'Groceries', parentName: null, parentId: null, color: '#10b981', isIncome: false },
+    { id: 'uuid-dining', name: 'Dining', parentName: null, parentId: null, color: '#f59e0b', isIncome: false },
+  ];
+
+  it('resolves compact 1-based category index and populates category name when omitted', () => {
+    const payload = buildPayload(
+      {
+        type: 'categorize',
+        transactionIndex: 1,
+        categoryId: '2',
+        categoryName: null,
+        confidence: 0.9,
+        explanation: 'Lunch',
+      },
+      txns,
+      categories,
+    );
+    expect(payload).toEqual({
+      type: 'categorize',
+      transactionId: 'tx-1',
+      transactionDescription: 'Whole Foods',
+      proposedCategoryId: 'uuid-dining',
+      proposedCategoryName: 'Dining',
+    });
+  });
+
+  it('keeps exact UUID matching and falls back to case-insensitive name matching', () => {
+    const byUuid = buildPayload(
+      {
+        type: 'categorize',
+        transactionIndex: 1,
+        categoryId: 'uuid-groceries',
+        categoryName: 'Groceries',
+        confidence: 0.95,
+        explanation: 'Market',
+      },
+      txns,
+      categories,
+    );
+    expect(byUuid?.proposedCategoryId).toBe('uuid-groceries');
+
+    const byName = buildPayload(
+      {
+        type: 'categorize',
+        transactionIndex: 1,
+        categoryId: 'bad-id',
+        categoryName: 'dining',
+        confidence: 0.85,
+        explanation: 'Cafe',
+      },
+      txns,
+      categories,
+    );
+    expect(byName?.proposedCategoryId).toBe('uuid-dining');
   });
 });

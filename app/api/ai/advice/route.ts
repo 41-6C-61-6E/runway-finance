@@ -14,7 +14,7 @@ const AdviceRequestSchema = z.object({
     .array(
       z.object({
         role: z.enum(['user', 'assistant']),
-        content: z.string().min(1).max(4000),
+        content: z.string().min(1).max(12000),
       })
     )
     .min(1)
@@ -107,11 +107,9 @@ export const POST = withAuthAndDek(async (req, { userId, dek }) => {
     return sseErrorResponse('not_configured', 'No AI provider configured');
   }
 
-  // Allow optional model override from settings
+  // Allow optional model override from settings without mutating provider
   const modelOverride = ctx.settings.aiAdviceModel ?? (ctx.settings as any).aiAskModel;
-  if (modelOverride) {
-    provider.model = modelOverride;
-  }
+  const effectiveProvider = modelOverride ? { ...provider, model: modelOverride } : provider;
 
   // Gate 4: consent given for current provider host
   const consentHost = ctx.settings.aiAdviceConsentHost ?? (ctx.settings as any).aiAskConsentHost;
@@ -141,7 +139,7 @@ export const POST = withAuthAndDek(async (req, { userId, dek }) => {
   // Stream execution via orchestrator
   const encoder = new TextEncoder();
   let doneProviderCalls: 1 | 2 = 1;
-  let doneModel = provider.model;
+  let doneModel = effectiveProvider.model;
   let doneServedModel: string | undefined;
   const sourcesPacks: string[] = [];
 
@@ -150,7 +148,7 @@ export const POST = withAuthAndDek(async (req, { userId, dek }) => {
       try {
         for await (const ev of runAdviceOrchestrator({
           ctx,
-          provider,
+          provider: effectiveProvider,
           messages,
           page,
           explicitPacks: packs,
@@ -164,6 +162,12 @@ export const POST = withAuthAndDek(async (req, { userId, dek }) => {
 
           if (ev.type === 'status') {
             controller.enqueue(encoder.encode(sseEvent('status', { phase: ev.phase })));
+          } else if (ev.type === 'meta') {
+            doneModel = ev.model;
+            doneServedModel = ev.servedModel;
+            controller.enqueue(
+              encoder.encode(sseEvent('meta', { model: ev.model, servedModel: ev.servedModel }))
+            );
           } else if (ev.type === 'sources') {
             for (const item of ev.items) {
               if (!sourcesPacks.includes(item.packId)) sourcesPacks.push(item.packId);
@@ -208,6 +212,9 @@ export const POST = withAuthAndDek(async (req, { userId, dek }) => {
         logger.warn('[advice] stream failed', {
           userId,
           code,
+          status: err instanceof AiClientError ? err.status : undefined,
+          model: doneModel,
+          servedModel: doneServedModel,
           ms: Date.now() - startTime,
         });
       }

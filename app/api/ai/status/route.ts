@@ -25,6 +25,8 @@ export async function GET() {
     startedAt: existing.startedAt,
     proposalsCreated: existing.proposalsCreated ?? 0,
     autoApproved: existing.autoApproved ?? 0,
+    model: existing.model ?? null,
+    servedModel: existing.servedModel ?? null,
     elapsedSeconds: existing.startedAt ? Math.floor((Date.now() - existing.startedAt) / 1000) : 0,
   });
 }

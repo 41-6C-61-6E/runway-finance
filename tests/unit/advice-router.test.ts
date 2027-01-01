@@ -180,4 +180,24 @@ describe('Advice Pack Router', () => {
     expect(sessionMerchantPack).toBeDefined();
     expect(sessionMerchantPack?.source).toBe('session');
   });
+
+  it('deterministically routes account_balances, fire_monte_carlo, and cash_flow_monthly', () => {
+    const balancePacks = selectPacks({
+      userMessage: 'How much cash do I have and what are my account balances?',
+      now: fixedNow,
+    });
+    expect(balancePacks.some((p) => p.id === 'account_balances')).toBe(true);
+
+    const mcPacks = selectPacks({
+      userMessage: 'What is my Monte Carlo success rate for retirement?',
+      now: fixedNow,
+    });
+    expect(mcPacks.some((p) => p.id === 'fire_monte_carlo')).toBe(true);
+
+    const cfPacks = selectPacks({
+      userMessage: 'What is my monthly cash flow and savings rate?',
+      now: fixedNow,
+    });
+    expect(cfPacks.some((p) => p.id === 'cash_flow_monthly')).toBe(true);
+  });
 });

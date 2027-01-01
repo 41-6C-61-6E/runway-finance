@@ -43,5 +43,5 @@ export function extractJsonObject(text: string): string | null {
  * (`response_format`), as opposed to a transient or auth failure.
  */
 export function isJsonFormatRejection(message: string): boolean {
-  return /response_format|json_object|response format|json mode|grammar/i.test(message);
+  return /response_format|json_object|response format|json mode|grammar|structured_outputs|no endpoints found.*requested parameters|does not support.*structured/i.test(message);
 }

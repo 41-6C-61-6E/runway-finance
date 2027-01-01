@@ -18,7 +18,7 @@ Respond with ONLY valid JSON matching this schema:
     {
       "type": "categorize",
       "transactionIndex": number, // 1-based index matching the Index column in the Uncategorized Transactions table
-      "categoryId": string,
+      "categoryId": string, // ID from the Existing Categories table
       "categoryName": string,
       "confidence": number,
       "explanation": string

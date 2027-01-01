@@ -5,6 +5,8 @@ import { SectionHeading } from '@/components/ui/section-heading';
 import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
 import { Eye, RotateCcw } from 'lucide-react';
+import { ModelPicker } from './model-picker';
+import type { AiOptimizationMode } from '@/lib/ai/optimization';
 
 interface AiFeatureTogglesProps {
   aiEnabled: boolean;
@@ -20,6 +22,9 @@ interface AiFeatureTogglesProps {
   adviceTokenProfile: 'local' | 'modest' | 'balanced' | 'frontier';
   setAdviceTokenProfile: (v: 'local' | 'modest' | 'balanced' | 'frontier') => void;
   primaryModel: string;
+  fetchedModels?: string[];
+  isOpenRouter?: boolean;
+  optimizationMode?: AiOptimizationMode;
   consentHost: string | null;
   setConsentHost: (v: string | null) => void;
   consentResetMessage: string | null;
@@ -42,6 +47,9 @@ export function AiFeatureToggles({
   adviceTokenProfile,
   setAdviceTokenProfile,
   primaryModel,
+  fetchedModels = [],
+  isOpenRouter = false,
+  optimizationMode = 'free',
   consentHost,
   setConsentHost,
   consentResetMessage,
@@ -169,17 +177,21 @@ export function AiFeatureToggles({
               <label className="block text-xs font-medium text-foreground mb-1">
                 Model override (optional)
               </label>
-              <input
-                type="text"
+              <ModelPicker
                 value={adviceModel}
                 disabled={!adviceEnabled || !aiEnabled}
-                onChange={(e) => setAdviceModel(e.target.value)}
-                onBlur={(e) => {
-                  const val = e.target.value.trim() || null;
+                onChange={setAdviceModel}
+                onBlur={(raw) => {
+                  const val = raw.trim() || null;
                   saveSetting({ aiAdviceModel: val, aiAskModel: val });
                 }}
+                models={fetchedModels}
+                isOpenRouter={isOpenRouter}
+                defaultFreeOnly={optimizationMode === 'free'}
+                allowEmpty
+                emptyLabel={primaryModel ? `Default (${primaryModel})` : 'Use primary AI provider model'}
                 placeholder={primaryModel ? `Default (${primaryModel})` : 'Leave blank to use primary AI provider model'}
-                className="w-full px-3 py-2 bg-background border border-input rounded-lg text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                ariaLabel="Advice model override"
               />
               <p className="text-xs text-muted-foreground mt-1">
                 Uses the same endpoint and API key as your AI provider, but calls a different model for Advice questions.

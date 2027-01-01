@@ -3,6 +3,12 @@ import { logger } from '@/lib/logger';
 import { fetchSecure, validateEndpointUrl } from '@/lib/utils/ssrf';
 import { extractJsonObject, isJsonFormatRejection } from '@/lib/ai/json';
 import {
+  getAiOptimizationProfile,
+  getOpenRouterHeaders,
+  isFreeModelId,
+  type AiOptimizationMode,
+} from '@/lib/ai/optimization';
+import {
   normalizeEndpoint,
   buildChatUrl,
   buildModelsUrl,
@@ -73,12 +79,14 @@ type TestChatArgs = {
    * whose shape is unknown.
    */
   expectJson?: boolean;
+  optimizationMode?: AiOptimizationMode;
 };
 
 export type TestChatResult = {
   ok: boolean;
   message: string;
   response?: string;
+  servedModel?: string;
 };
 
 /**
@@ -106,8 +114,10 @@ export async function testChatCompletion(args: TestChatArgs): Promise<TestChatRe
   }
 
   const targetUrl = buildChatUrl(endpoint);
+  const openRouter = isOpenRouterEndpoint(endpoint);
+  const profile = getAiOptimizationProfile(args.optimizationMode);
   const modelParams = buildModelParams(endpoint, model, args.fallbacks);
-  logger.info('Testing AI connection', { endpoint, model, fallbacks: 'models' in modelParams ? (modelParams.models as string[]).slice(1) : [], hasKey: !!args.apiKey });
+  logger.info('Testing AI connection', { endpoint, model, fallbacks: 'models' in modelParams ? (modelParams.models as string[]).slice(1) : [], hasKey: !!args.apiKey, optimizationMode: profile.mode });
 
   const baseBody: Record<string, unknown> = {
     ...modelParams,
@@ -116,23 +126,29 @@ export async function testChatCompletion(args: TestChatArgs): Promise<TestChatRe
       { role: 'user', content: userPrompt },
     ],
     temperature: 0.1,
-    // OpenRouter supports the `reasoning` parameter (see callAiApi).
-    ...(isOpenRouterEndpoint(endpoint) ? { reasoning: { enabled: true } } : {}),
+    ...(openRouter
+      ? { reasoning: { effort: profile.categorizerReasoningEffort, exclude: true } }
+      : { enable_thinking: false }),
   };
 
   try {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(openRouter ? getOpenRouterHeaders() : {}),
+    };
     if (args.apiKey) {
       headers['Authorization'] = `Bearer ${args.apiKey}`;
     }
 
-    // Smart JSON mode (mirrors production): try constrained JSON first,
-    // fall back to plain when the server rejects `response_format`.
+    // Smart JSON mode: skip response_format when optimizing for free models / openrouter/free;
+    // otherwise try constrained JSON first and fall back to plain on 400/404 parameter rejection.
+    const jsonAttempts =
+      profile.preferJsonResponseFormat && !isFreeModelId(model) ? [true, false] : [false];
     let res: Response | null = null;
     let elapsed = 0;
     let usedJsonMode = false;
     let lastDetail = '';
-    for (const useJsonFormat of [true, false]) {
+    for (const useJsonFormat of jsonAttempts) {
       const body: Record<string, unknown> = { ...baseBody };
       if (useJsonFormat) {
         body.response_format = { type: 'json_object' };
@@ -160,8 +176,8 @@ export async function testChatCompletion(args: TestChatArgs): Promise<TestChatRe
       } catch {
         /* keep raw text */
       }
-      if (useJsonFormat && attempt.status === 400 && isJsonFormatRejection(detail)) {
-        logger.info('Test connection: server rejected response_format, retrying without JSON mode', { endpoint });
+      if (useJsonFormat && (attempt.status === 400 || attempt.status === 404) && isJsonFormatRejection(detail)) {
+        logger.info('Test connection: server rejected response_format, retrying without JSON mode', { endpoint, status: attempt.status });
         lastDetail = detail;
         continue;
       }
@@ -203,8 +219,9 @@ export async function testChatCompletion(args: TestChatArgs): Promise<TestChatRe
       msg?.reasoning ||
       msg?.reasoning_content ||
       '(empty response)';
-    const servedBy = typeof data?.model === 'string' && data.model && data.model !== model
-      ? ` served by ${data.model}`
+    const resolvedServedModel = typeof data?.model === 'string' && data.model ? data.model : model;
+    const servedBy = resolvedServedModel !== model
+      ? ` served by ${resolvedServedModel}`
       : '';
 
     // Mirror the real task: the default prompt demands JSON, so prove the
@@ -217,12 +234,14 @@ export async function testChatCompletion(args: TestChatArgs): Promise<TestChatRe
           ok: false,
           message: `Connected${modeNote}, but the model did not return valid JSON (categorization needs JSON). Preview: ${check.preview} Try a model that follows JSON instructions.`,
           response: responseContent,
+          servedModel: resolvedServedModel,
         };
       }
       return {
         ok: true,
         message: `Connected to ${model} at ${endpoint} (${elapsed}ms) — valid JSON returned${modeNote}${servedBy}`,
         response: responseContent,
+        servedModel: resolvedServedModel,
       };
     }
 
@@ -230,6 +249,7 @@ export async function testChatCompletion(args: TestChatArgs): Promise<TestChatRe
       ok: true,
       message: `Connected to ${model} at ${endpoint} (${elapsed}ms)${modeNote}${servedBy}`,
       response: responseContent,
+      servedModel: resolvedServedModel,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Connection failed';

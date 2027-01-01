@@ -6,6 +6,7 @@ import { buildAdvicePromptMessages, type PackBuildResult } from './advice-prompt
 import { getAdviceSnapshot } from './snapshot';
 import { selectPacks, type PageContext } from './router';
 import { ADVICE_CONFIG, getTokenBudgets } from './config';
+import { getAiOptimizationProfile, type AiOptimizationMode } from '@/lib/ai/optimization';
 import type { FinanceContext } from '@/lib/finance/context';
 
 const NeedSchema = z.object({
@@ -17,8 +18,31 @@ const NeedSchema = z.object({
   ),
 });
 
+function detectNeedDirective(buffer: string): boolean {
+  const trimmed = buffer.trimStart();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('@@NEED') || trimmed.startsWith('{"packs"')) return true;
+  if (/^```(?:json)?\s*(?:@@NEED|\{"packs")/i.test(trimmed)) return true;
+  return trimmed.includes('@@NEED');
+}
+
+function shouldFlushSniffBuffer(buffer: string): boolean {
+  const trimmed = buffer.trimStart();
+  if (trimmed.length >= 48) return true;
+  if (
+    trimmed.length >= 24 &&
+    !trimmed.includes('@@') &&
+    !trimmed.startsWith('```') &&
+    !trimmed.startsWith('{')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export type OrchestratorEvent =
   | { type: 'status'; phase: 'gathering' | 'thinking' | 'fetching_more' | 'answering' }
+  | { type: 'meta'; model: string; servedModel?: string }
   | { type: 'sources'; items: Array<{ packId: string; label: string; period?: string; href: string }> }
   | { type: 'token'; text: string }
   | { type: 'done'; model: string; servedModel?: string; providerCalls: 1 | 2 }
@@ -41,11 +65,20 @@ export async function* runAdviceOrchestrator(
 
   let providerCalls = 0;
   const maxAllowedCalls = 2;
-  const tokenProfile = (ctx.settings as any)?.aiAdviceTokenProfile || (ctx.settings as any)?.aiAskTokenProfile;
+  const settingsRec = ctx.settings as {
+    aiAdviceTokenProfile?: string | null;
+    aiAskTokenProfile?: string | null;
+    aiOptimizationMode?: string | null;
+  };
+  const tokenProfile = settingsRec?.aiAdviceTokenProfile || settingsRec?.aiAskTokenProfile;
+  const optimizationMode: AiOptimizationMode =
+    settingsRec?.aiOptimizationMode === 'frontier' ? 'frontier' : 'free';
+  const optimizationProfile = getAiOptimizationProfile(optimizationMode);
   const budgets = getTokenBudgets(tokenProfile);
 
   // 1. Status: gathering
   yield { type: 'status', phase: 'gathering' };
+  yield { type: 'meta', model: provider.model };
 
   const currentQuestion = messages[messages.length - 1]?.content || '';
   const history = messages.slice(0, messages.length - 1);
@@ -106,7 +139,7 @@ export async function* runAdviceOrchestrator(
     packResults,
     history,
     currentQuestion,
-    includeCatalog: true,
+    includeCatalog: packResults.length < optimizationProfile.includePackCatalogMaxPacks,
   });
 
   let servedModel: string | undefined;
@@ -119,6 +152,7 @@ export async function* runAdviceOrchestrator(
     messages: call1Messages,
     temperature: ADVICE_CONFIG.DEFAULT_TEMPERATURE,
     maxTokens: budgets.outputMaxTokens,
+    optimizationMode,
     signal,
   });
 
@@ -126,24 +160,23 @@ export async function* runAdviceOrchestrator(
     if (signal?.aborted) return;
 
     if (ev.type === 'meta') {
-      if (ev.servedModel) servedModel = ev.servedModel;
+      if (ev.servedModel && ev.servedModel !== servedModel) {
+        servedModel = ev.servedModel;
+        yield { type: 'meta', model: provider.model, servedModel };
+      }
       continue;
     }
 
     if (ev.type === 'text') {
       if (!flushed) {
         buffer += ev.text;
-        const trimmed = buffer.trimStart();
 
-        // Check if starting with @@NEED or {"packs"
-        if (trimmed.startsWith('@@NEED') || trimmed.startsWith('{"packs"')) {
+        if (detectNeedDirective(buffer)) {
           isNeedRequest = true;
-          // Keep buffering to parse complete JSON
           continue;
         }
 
-        // If buffered non-whitespace characters are >= 16 and not @@NEED, flush buffer
-        if (trimmed.length >= 16) {
+        if (shouldFlushSniffBuffer(buffer)) {
           flushed = true;
           yield { type: 'status', phase: 'answering' };
           yield { type: 'token', text: buffer };
@@ -234,6 +267,7 @@ export async function* runAdviceOrchestrator(
       messages: call2Messages,
       temperature: ADVICE_CONFIG.DEFAULT_TEMPERATURE,
       maxTokens: budgets.outputMaxTokens,
+      optimizationMode,
       signal,
     });
 
@@ -241,19 +275,21 @@ export async function* runAdviceOrchestrator(
       if (signal?.aborted) return;
 
       if (ev.type === 'meta') {
-        if (ev.servedModel) servedModel = ev.servedModel;
+        if (ev.servedModel && ev.servedModel !== servedModel) {
+          servedModel = ev.servedModel;
+          yield { type: 'meta', model: provider.model, servedModel };
+        }
         continue;
       }
 
       if (ev.type === 'text') {
         if (!call2Flushed) {
           call2Buffer += ev.text;
-          const trimmed = call2Buffer.trimStart();
-          if (trimmed.startsWith('@@NEED') || trimmed.startsWith('{"packs"')) {
+          if (detectNeedDirective(call2Buffer)) {
             call2IsNeed = true;
             continue;
           }
-          if (trimmed.length >= 16) {
+          if (shouldFlushSniffBuffer(call2Buffer)) {
             call2Flushed = true;
             yield { type: 'token', text: call2Buffer };
             call2Buffer = '';

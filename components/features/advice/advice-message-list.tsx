@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useRef, useEffect, useState } from 'react';
-import { AlertCircle, RotateCcw, User, Bot } from 'lucide-react';
+import { AlertCircle, RotateCcw, User, Bot, Cpu } from 'lucide-react';
 import { Spinner } from '@/components/ui/loading-spinner';
 import { Button } from '@/components/ui/button';
 import { AdviceMarkdown } from './advice-markdown';
@@ -14,6 +14,7 @@ export interface AdviceMessageListProps {
   messages: AdviceMessage[];
   status: AdvicePhase;
   page?: PageContext;
+  activeModel?: string;
   onSendSuggestion: (text: string, packs?: Array<{ id: string; params?: unknown }>) => void;
   onRetry: () => void;
 }
@@ -54,6 +55,7 @@ export function AdviceMessageList({
   messages,
   status,
   page,
+  activeModel,
   onSendSuggestion,
   onRetry,
 }: AdviceMessageListProps) {
@@ -101,6 +103,9 @@ export function AdviceMessageList({
       ) : (
         messages.map((m) => {
           const isUser = m.role === 'user';
+          const displayModel = m.servedModel || m.model || (m.isStreaming ? activeModel : undefined);
+          const effectiveStatusLabel =
+            statusLabel ?? (m.isStreaming && !m.content ? 'Generating…' : null);
           return (
             <div
               key={m.id}
@@ -144,15 +149,51 @@ export function AdviceMessageList({
                         {m.content ? (
                           <AdviceMarkdown content={m.content} isStreaming={m.isStreaming} />
                         ) : (
-                          statusLabel && (
-                            <div className="flex items-center gap-2 text-xs text-muted-foreground py-1">
-                              <Spinner size="sm" className="text-primary" />
-                              <span>{statusLabel}</span>
+                          effectiveStatusLabel && (
+                            <div className="flex flex-col gap-1 py-1">
+                              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                                <Spinner size="sm" className="text-primary" />
+                                <span>{effectiveStatusLabel}</span>
+                              </div>
+                              {displayModel && (
+                                <div
+                                  data-testid="advice-generating-model"
+                                  className="flex items-center gap-1.5 text-micro text-muted-foreground min-w-0"
+                                >
+                                  <Cpu className="w-3 h-3 shrink-0 opacity-70" />
+                                  <span className="truncate font-mono" title={displayModel}>
+                                    {displayModel}
+                                  </span>
+                                </div>
+                              )}
                             </div>
                           )
                         )}
                         {m.sources && m.sources.length > 0 && <AdviceSources sources={m.sources} />}
+                        {m.isStreaming && m.content && displayModel && (
+                          <div
+                            data-testid="advice-generating-model"
+                            className="mt-2 pt-1.5 border-t border-border/30 flex items-center gap-1.5 text-micro text-muted-foreground min-w-0"
+                          >
+                            <Spinner size="sm" className="text-primary shrink-0" />
+                            <span className="shrink-0">Generating with</span>
+                            <span className="truncate font-mono text-foreground/80" title={displayModel}>
+                              {displayModel}
+                            </span>
+                          </div>
+                        )}
                       </>
+                    )}
+                    {!m.isStreaming && displayModel && (
+                      <div
+                        data-testid="advice-message-model"
+                        className="mt-2 pt-1.5 border-t border-border/30 flex items-center gap-1.5 text-micro text-muted-foreground min-w-0"
+                      >
+                        <Cpu className="w-3 h-3 shrink-0 opacity-70" />
+                        <span className="truncate font-mono" title={displayModel}>
+                          {displayModel}
+                        </span>
+                      </div>
                     )}
                   </>
                 )}

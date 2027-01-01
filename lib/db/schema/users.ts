@@ -169,6 +169,7 @@ export const userSettings = pgTable('user_settings', {
   aiAdviceConsentHost: text('ai_advice_consent_host'),
   aiAdviceConsentAt: timestamp('ai_advice_consent_at', { withTimezone: true }),
   aiAdviceTokenProfile: text('ai_advice_token_profile').notNull().default('balanced'),
+  aiOptimizationMode: text('ai_optimization_mode').notNull().default('free'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

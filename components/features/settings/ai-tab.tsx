@@ -2,15 +2,17 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { DEFAULT_TEST_PROMPT, TEST_PROMPT_STORAGE_KEY } from '@/lib/ai/prompts';
-import { sanitizeFallbacks } from '@/lib/ai/endpoints';
+import { sanitizeFallbacks, MAX_FALLBACK_MODELS } from '@/lib/ai/endpoints';
+import { getAiOptimizationProfile, isFreeModelId, type AiOptimizationMode } from '@/lib/ai/optimization';
 import { DEFAULT_AI_SYSTEM_PROMPT as DEFAULT_SYSTEM_PROMPT } from '@/config/defaults';
 import { Slider } from '@/components/ui/slider';
 import { SectionHeading } from '@/components/ui/section-heading';
-import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/loading-spinner';
+import { X } from 'lucide-react';
 import { AiFeatureToggles } from './ai/ai-feature-toggles';
 import { AiContextPreviewModal } from './ai/ai-context-preview-modal';
+import { ModelPicker } from './ai/model-picker';
 
 type AutomationSettings = {
   aiSystemPrompt: string | null;
@@ -62,7 +64,7 @@ export default function AiTab() {
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [fetchingModels, setFetchingModels] = useState(false);
   const [modelsFetchError, setModelsFetchError] = useState<string | null>(null);
-  const [isCustomModel, setIsCustomModel] = useState(false);
+  const [fallbackPickerValue, setFallbackPickerValue] = useState('');
 
   const [analysisStatus, setAnalysisStatus] = useState<{
     status: string;
@@ -79,6 +81,7 @@ export default function AiTab() {
   const [adviceModel, setAdviceModel] = useState('');
   const [adviceIncludeAccountNames, setAdviceIncludeAccountNames] = useState(false);
   const [adviceTokenProfile, setAdviceTokenProfile] = useState<'local' | 'modest' | 'balanced' | 'frontier'>('balanced');
+  const [optimizationMode, setOptimizationMode] = useState<AiOptimizationMode>('free');
   const [consentHost, setConsentHost] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewText, setPreviewText] = useState<string | null>(null);
@@ -166,9 +169,6 @@ export default function AiTab() {
           setFallbackText(((single.fallbackModels ?? []) as string[]).join(', '));
           setHasApiKey(!!single.hasApiKey);
           setManaged(!!single.managed);
-          if (single.model) {
-            setIsCustomModel(false);
-          }
         } else if (data?.managed) {
           setManaged(true);
         }
@@ -191,6 +191,9 @@ export default function AiTab() {
         setAdviceIncludeAccountNames(Boolean(data.aiAdviceIncludeAccountNames ?? data.aiAskIncludeAccountNames));
         const tokenProf = data.aiAdviceTokenProfile || data.aiAskTokenProfile;
         if (tokenProf) setAdviceTokenProfile(tokenProf);
+        if (data.aiOptimizationMode === 'frontier' || data.aiOptimizationMode === 'free') {
+          setOptimizationMode(data.aiOptimizationMode);
+        }
         setConsentHost(data.aiAdviceConsentHost || data.aiAskConsentHost || null);
       }
     } catch {
@@ -228,11 +231,6 @@ export default function AiTab() {
           const data = await res.json();
           const list = data.models || [];
           setFetchedModels(list);
-          if (model && list.length > 0 && !list.includes(model)) {
-            setIsCustomModel(true);
-          } else if (list.length > 0 && list.includes(model)) {
-            setIsCustomModel(false);
-          }
         } else {
           const data = await res.json().catch(() => ({}));
           setModelsFetchError(data.error || 'Failed to fetch models');
@@ -367,8 +365,81 @@ export default function AiTab() {
   })();
   const fallbackPreview = sanitizeFallbacks(model, fallbackText);
 
+  const handleOptimizationModeChange = (nextMode: AiOptimizationMode) => {
+    const profile = getAiOptimizationProfile(nextMode);
+    setOptimizationMode(nextMode);
+    setAdviceTokenProfile(profile.adviceTokenProfile);
+    setAutomation((s) => ({ ...s, aiBatchSize: profile.recommendedBatchSize }));
+    void saveSetting({
+      aiOptimizationMode: nextMode,
+      aiAdviceTokenProfile: profile.adviceTokenProfile,
+      aiAskTokenProfile: profile.adviceTokenProfile,
+      aiBatchSize: profile.recommendedBatchSize,
+    });
+  };
+
+  const addFallbackModel = (candidate: string) => {
+    const trimmed = candidate.trim();
+    if (!trimmed) return;
+    const next = sanitizeFallbacks(model, [...fallbackPreview, trimmed]);
+    setFallbackText(next.join(', '));
+    setFallbackPickerValue('');
+  };
+
+  const removeFallbackModel = (target: string) => {
+    const next = fallbackPreview.filter((m) => m !== target);
+    setFallbackText(next.join(', '));
+  };
+
   return (
     <div className="space-y-4">
+      {/* Model Optimization Mode */}
+      <div className="p-5 bg-card border border-border rounded-xl space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="min-w-0">
+            <SectionHeading>Model Optimization Mode</SectionHeading>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Tunes batch size, rate-limit pacing, JSON mode, reasoning effort, and Advice context budgets for your model tier.
+            </p>
+          </div>
+          <div
+            role="group"
+            aria-label="Model optimization mode"
+            className="inline-flex rounded-lg border border-border bg-muted/50 p-0.5 shrink-0 self-start sm:self-center"
+          >
+            <button
+              type="button"
+              onClick={() => handleOptimizationModeChange('free')}
+              aria-pressed={optimizationMode === 'free'}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                optimizationMode === 'free'
+                  ? 'bg-background text-foreground shadow-2xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Free Models
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOptimizationModeChange('frontier')}
+              aria-pressed={optimizationMode === 'frontier'}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                optimizationMode === 'frontier'
+                  ? 'bg-background text-foreground shadow-2xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Frontier Models
+            </button>
+          </div>
+        </div>
+        <p className="text-micro text-muted-foreground leading-relaxed">
+          {optimizationMode === 'free'
+            ? 'Free mode: 10 txns/batch, 2s pacing between batches, skips strict response_format, low/minimal reasoning effort, omits extra pack catalogs when 3+ packs are loaded, and balanced token budgets.'
+            : 'Frontier mode: 25 txns/batch, no inter-batch delay, prefers constrained JSON mode, medium reasoning effort (6,144 token floor), fuller pack catalogs, and expanded frontier token budgets.'}
+        </p>
+      </div>
+
       {/* AI Provider (single) */}
       <div className="p-5 bg-card border border-border rounded-xl">
         <SectionHeading>AI Provider</SectionHeading>
@@ -420,72 +491,85 @@ export default function AiTab() {
             <div className="flex items-center justify-between mb-1.5">
               <label className="block text-xs font-medium text-foreground">Model Name</label>
               {fetchingModels && (
-                <span className="text-[10px] text-primary animate-pulse flex items-center gap-1">
-                  <svg className="animate-spin h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                  </svg>
+                <span className="text-micro text-primary animate-pulse flex items-center gap-1">
+                  <Spinner size="sm" />
                   Fetching models...
                 </span>
               )}
-              {!fetchingModels && fetchedModels.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setIsCustomModel(!isCustomModel)}
-                  className="text-[10px] text-primary hover:underline font-medium"
-                >
-                  {isCustomModel ? 'Select from list' : '✏️ Enter custom name'}
-                </button>
-              )}
             </div>
 
-            {(!isCustomModel && fetchedModels.length > 0) ? (
-              <Select
+            <div className="space-y-1">
+              <ModelPicker
                 value={model}
-                onChange={(e) => setModel(e.target.value)}
-              >
-                <option value="" disabled>Select a model...</option>
-                {fetchedModels.map((modelName) => (
-                  <option key={modelName} value={modelName}>
-                    {modelName}
-                  </option>
-                ))}
-              </Select>
-            ) : (
-              <div className="space-y-1">
-                <input
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  className="w-full px-3 py-2 bg-background border border-input rounded-lg text-foreground text-sm font-mono focus:outline-none focus:ring-2 focus:ring-ring"
-                  placeholder="e.g. gpt-4o, llama3"
-                />
-                {modelsFetchError && (
-                  <p className="text-[10px] text-destructive font-medium">
-                    Could not fetch models: {modelsFetchError} (entering manually)
-                  </p>
-                )}
-                {fetchedModels.length === 0 && !fetchingModels && !modelsFetchError && endpoint.trim() && (
-                  <p className="text-[10px] text-muted-foreground">
-                    No models found or endpoint not queried. Enter model manually.
-                  </p>
-                )}
-              </div>
-            )}
+                onChange={setModel}
+                models={fetchedModels}
+                isOpenRouter={isOpenRouter}
+                defaultFreeOnly={optimizationMode === 'free'}
+                placeholder="e.g. openrouter/free, gpt-4o-mini, llama3"
+                ariaLabel="Primary AI model"
+              />
+              {modelsFetchError && (
+                <p className="text-micro text-destructive font-medium">
+                  Could not fetch models: {modelsFetchError} (entering manually)
+                </p>
+              )}
+              {fetchedModels.length === 0 && !fetchingModels && !modelsFetchError && endpoint.trim() && (
+                <p className="text-micro text-muted-foreground">
+                  No models found or endpoint not queried. Enter model manually.
+                </p>
+              )}
+            </div>
           </div>
 
           <div>
             <label className="block text-xs font-medium text-foreground mb-1.5">Fallback Models (OpenRouter only)</label>
+            {fallbackPreview.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {fallbackPreview.map((fb) => (
+                  <span
+                    key={fb}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-muted border border-border text-micro font-mono text-foreground"
+                  >
+                    <span className="truncate max-w-64">{fb}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove fallback model ${fb}`}
+                      onClick={() => removeFallbackModel(fb)}
+                      className="text-muted-foreground hover:text-foreground cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             <input
               value={fallbackText}
               onChange={(e) => setFallbackText(e.target.value)}
               className="w-full px-3 py-2 bg-background border border-input rounded-lg text-foreground text-sm font-mono focus:outline-none focus:ring-2 focus:ring-ring"
               placeholder="e.g. vendor/backup-model:free, vendor/other-model"
             />
-            <p className="text-[10px] text-muted-foreground mt-1">
-              Comma-separated, tried in order if the primary fails (max 3). Ignored by non-OpenRouter backends.
+            {isOpenRouter && fetchedModels.length > 0 && fallbackPreview.length < MAX_FALLBACK_MODELS && (
+              <div className="mt-2">
+                <ModelPicker
+                  value={fallbackPickerValue}
+                  onChange={setFallbackPickerValue}
+                  onBlur={(picked) => {
+                    if (picked.trim()) addFallbackModel(picked);
+                  }}
+                  models={fetchedModels.filter((m) => m !== model.trim() && !fallbackPreview.includes(m))}
+                  isOpenRouter
+                  defaultFreeOnly={optimizationMode === 'free'}
+                  placeholder="Pick a fallback model from list…"
+                  ariaLabel="Add fallback model"
+                />
+              </div>
+            )}
+            <p className="text-micro text-muted-foreground mt-1">
+              Comma-separated, tried in order if the primary fails (max {MAX_FALLBACK_MODELS}). Ignored by non-OpenRouter backends.
             </p>
             {isOpenRouter && fallbackPreview.length > 0 && model.trim() && (
-              <p className="text-[10px] text-muted-foreground mt-1 font-mono">
+              <p className="text-micro text-muted-foreground mt-1 font-mono">
                 Will send models: [{[model.trim(), ...fallbackPreview].join(', ')}]
               </p>
             )}
@@ -764,6 +848,11 @@ export default function AiTab() {
               className="w-24 px-3 py-2 bg-background border border-input rounded-lg text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring"
             />
             <p className="text-xs text-muted-foreground mt-1">Number of transactions to analyze per API call. Slow models (~20 tok/s) work best at 5–10 for frequent progress updates.</p>
+            {(optimizationMode === 'free' || isFreeModelId(model)) && (
+              <p className="text-micro text-muted-foreground mt-1">
+                Recommended for free models: 10 transactions/batch to avoid timeouts and rate limits.
+              </p>
+            )}
           </div>
 
           <div>
@@ -798,6 +887,9 @@ export default function AiTab() {
         adviceTokenProfile={adviceTokenProfile}
         setAdviceTokenProfile={setAdviceTokenProfile}
         primaryModel={model}
+        fetchedModels={fetchedModels}
+        isOpenRouter={isOpenRouter}
+        optimizationMode={optimizationMode}
         consentHost={consentHost}
         setConsentHost={setConsentHost}
         consentResetMessage={consentResetMessage}

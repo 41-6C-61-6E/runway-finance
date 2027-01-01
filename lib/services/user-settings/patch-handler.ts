@@ -138,6 +138,7 @@ export async function handleUserSettingsPatch(userId: string, body: any): Promis
 	const aiAdviceConsentHost = body.aiAdviceConsentHost !== undefined ? body.aiAdviceConsentHost : body.aiAskConsentHost;
 	const aiAdviceConsentAt = body.aiAdviceConsentAt !== undefined ? body.aiAdviceConsentAt : body.aiAskConsentAt;
 	const aiAdviceTokenProfile = body.aiAdviceTokenProfile !== undefined ? body.aiAdviceTokenProfile : body.aiAskTokenProfile;
+	const aiOptimizationMode = body.aiOptimizationMode;
 
   if (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency.toUpperCase()))) {
     return Response.json({ error: 'Invalid currency value: must be a 3-letter ISO currency code (e.g. USD, EUR)' }, { status: 400 });
@@ -346,6 +347,9 @@ export async function handleUserSettingsPatch(userId: string, body: any): Promis
 	}
 	if (aiAdviceTokenProfile !== undefined && !['local', 'modest', 'balanced', 'frontier'].includes(aiAdviceTokenProfile)) {
 		return Response.json({ error: 'Invalid aiAdviceTokenProfile value: must be "local", "modest", "balanced", or "frontier"' }, { status: 400 });
+	}
+	if (aiOptimizationMode !== undefined && !['free', 'frontier'].includes(aiOptimizationMode)) {
+		return Response.json({ error: 'Invalid aiOptimizationMode value: must be "free" or "frontier"' }, { status: 400 });
 	}
 
 	if (useMarketDataForSnapshots !== undefined && typeof useMarketDataForSnapshots !== 'boolean') {
@@ -583,6 +587,7 @@ export async function handleUserSettingsPatch(userId: string, body: any): Promis
 	if (aiAdviceConsentHost !== undefined) updates.aiAdviceConsentHost = aiAdviceConsentHost ? aiAdviceConsentHost.trim() : null;
 	if (aiAdviceConsentAt !== undefined) updates.aiAdviceConsentAt = aiAdviceConsentAt ? new Date(aiAdviceConsentAt) : null;
 	if (aiAdviceTokenProfile !== undefined) updates.aiAdviceTokenProfile = aiAdviceTokenProfile;
+	if (aiOptimizationMode !== undefined) updates.aiOptimizationMode = aiOptimizationMode;
 	if (useMarketDataForSnapshots !== undefined) updates.useMarketDataForSnapshots = useMarketDataForSnapshots;
 	if (apiKeys !== undefined) {
 		updates.apiKeys = dek ? await encryptField(JSON.stringify(apiKeys), dek) : JSON.stringify(apiKeys);
@@ -862,6 +867,7 @@ export async function handleUserSettingsPatch(userId: string, body: any): Promis
     aiAdviceConsentHost: resultSetting.aiAdviceConsentHost ?? null,
     aiAdviceConsentAt: resultSetting.aiAdviceConsentAt ?? null,
     aiAdviceTokenProfile: resultSetting.aiAdviceTokenProfile ?? DEFAULTS.aiAdviceTokenProfile,
+    aiOptimizationMode: resultSetting.aiOptimizationMode ?? DEFAULTS.aiOptimizationMode,
     aiAskEnabled: resultSetting.aiAdviceEnabled ?? DEFAULTS.aiAdviceEnabled,
     aiAskModel: resultSetting.aiAdviceModel ?? null,
     aiAskIncludeAccountNames: resultSetting.aiAdviceIncludeAccountNames ?? DEFAULTS.aiAdviceIncludeAccountNames,

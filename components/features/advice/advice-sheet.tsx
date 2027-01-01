@@ -127,6 +127,7 @@ export function AdviceSheet() {
             messages={messages}
             status={status}
             page={pageContext}
+            activeModel={adviceStatus?.model}
             onSendSuggestion={(q, p) => sendMessage(q, { page: pageContext, packs: p })}
             onRetry={retryLastMessage}
           />

@@ -2,36 +2,66 @@
  * Streaming response parsing and text cleaning helpers.
  */
 
+function isRecord(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object';
+}
+
+function extractTextField(val: unknown): string {
+  if (typeof val === 'string') {
+    return val;
+  }
+  if (Array.isArray(val)) {
+    let out = '';
+    for (const part of val) {
+      if (isRecord(part) && typeof part.text === 'string') {
+        out += part.text;
+      }
+    }
+    return out;
+  }
+  return '';
+}
+
 /**
  * Pull answer text out of one parsed SSE `data:` payload. Handles two
  * dialects:
- * - Chat Completions: `{choices:[{delta:{content}}]}`
+ * - Chat Completions: `{choices:[{delta:{content}}]}` (string or text-part array)
  * - Responses API (e.g. Open WebUI proxies): `event: response.created`
  *   snapshots shaped `{response:{...}}` plus `output_text.delta` events shaped
  *   `{delta:"..."}` or `{type:"response.output_text.delta",delta:"..."}`.
  * Returns incremental text plus any full-text snapshot (from a completed
  * event) for use as a fallback when no deltas arrived.
  */
-export function extractStreamChunk(chunk: any): { text: string; reasoning: boolean; completedText: string } {
-  if (!chunk || typeof chunk !== 'object') {
+export function extractStreamChunk(chunk: unknown): { text: string; reasoning: boolean; completedText: string } {
+  if (!isRecord(chunk)) {
     return { text: '', reasoning: false, completedText: '' };
   }
-  const delta = chunk.choices?.[0]?.delta;
-  if (typeof delta?.content === 'string' && delta.content) {
-    return { text: delta.content, reasoning: false, completedText: '' };
+  const choices = Array.isArray(chunk.choices) ? chunk.choices : undefined;
+  const firstChoice = choices && isRecord(choices[0]) ? choices[0] : undefined;
+  const delta = firstChoice && isRecord(firstChoice.delta) ? firstChoice.delta : undefined;
+  const deltaText = delta ? extractTextField(delta.content) : '';
+  if (deltaText) {
+    return { text: deltaText, reasoning: false, completedText: '' };
   }
   if (typeof chunk.delta === 'string' && chunk.delta) {
     return { text: chunk.delta, reasoning: false, completedText: '' };
   }
+  const message = firstChoice && isRecord(firstChoice.message) ? firstChoice.message : undefined;
+  const messageText = message ? extractTextField(message.content) : '';
+  if (messageText) {
+    return { text: messageText, reasoning: false, completedText: '' };
+  }
 
   let completedText = '';
-  const outputs = chunk.response?.output ?? chunk.output;
+  const responseObj = isRecord(chunk.response) ? chunk.response : undefined;
+  const outputs = responseObj?.output ?? chunk.output;
   if (Array.isArray(outputs)) {
     for (const item of outputs) {
-      const parts = item?.content;
+      if (!isRecord(item)) continue;
+      const parts = item.content;
       if (Array.isArray(parts)) {
         for (const part of parts) {
-          if (typeof part?.text === 'string') {
+          if (isRecord(part) && typeof part.text === 'string') {
             completedText += part.text;
           }
         }

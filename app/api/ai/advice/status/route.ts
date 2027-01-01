@@ -3,6 +3,7 @@ import { auth } from '@/lib/auth';
 import { getSessionDEK } from '@/lib/crypto-context';
 import { buildFinanceContext } from '@/lib/finance/context';
 import { resolveAiProvider } from '@/lib/ai/client';
+import { isFreeModelId } from '@/lib/ai/optimization';
 
 export async function GET() {
   const session = await auth();
@@ -45,7 +46,7 @@ export async function GET() {
   const model = ctx.settings.aiAdviceModel || (ctx.settings as any).aiAskModel || provider.model;
   const providerHost = provider.host;
   const isOpenRouter = provider.isOpenRouter;
-  const isFreeModel = isOpenRouter && model.toLowerCase().endsWith(':free');
+  const isFreeModel = isOpenRouter && isFreeModelId(model);
   const consentHost = ctx.settings.aiAdviceConsentHost ?? (ctx.settings as any).aiAskConsentHost;
   const consentRequired = consentHost !== providerHost;
   const includeAccountNames = Boolean(

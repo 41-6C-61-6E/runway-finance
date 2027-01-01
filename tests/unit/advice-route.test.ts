@@ -227,4 +227,40 @@ describe('POST /api/ai/advice Route', () => {
       expect(logMeta).not.toContain('You have a surplus.');
     }
   });
+
+  it('forwards event: meta and logs safely on stream failure', async () => {
+    const warnSpy = vi.spyOn(logger, 'warn');
+
+    vi.spyOn(orchestratorModule, 'runAdviceOrchestrator').mockImplementation(async function* () {
+      yield { type: 'status', phase: 'gathering' };
+      yield {
+        type: 'meta',
+        model: 'meta-llama/llama-3.3-70b-instruct:free',
+        servedModel: 'google/gemini-2.5-flash',
+      };
+      throw new aiClientModule.AiClientError('empty_response', 'AI provider returned an empty response');
+    });
+
+    const secretQuestion = 'TOP_SECRET_QUESTION_SHOULD_NOT_BE_LOGGED';
+    const req = new Request('http://localhost:3001/api/ai/advice', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messages: [{ role: 'user', content: secretQuestion }],
+      }),
+    });
+
+    const res = await POST(req);
+    const text = await readSSEStream(res);
+
+    expect(text).toContain('event: meta');
+    expect(text).toContain('"servedModel":"google/gemini-2.5-flash"');
+    expect(text).toContain('event: error');
+    expect(text).toContain('"code":"empty_response"');
+
+    expect(warnSpy).toHaveBeenCalled();
+    const warnMeta = JSON.stringify(warnSpy.mock.calls[0]?.[1] || {});
+    expect(warnMeta).toContain('google/gemini-2.5-flash');
+    expect(warnMeta).not.toContain(secretQuestion);
+  });
 });

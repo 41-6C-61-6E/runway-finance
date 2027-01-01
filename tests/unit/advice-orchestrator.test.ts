@@ -161,4 +161,124 @@ describe('Advice Orchestrator', () => {
     const tokenTexts = events.filter((e) => e.type === 'token').map((e) => e.text).join('');
     expect(tokenTexts).toBe('Answering with available snapshot data.');
   });
+
+  it('emits initial meta event and forwards live deduplicated servedModel updates', async () => {
+    mockStreamChat.mockImplementation(async function* () {
+      yield { type: 'meta', servedModel: 'meta-llama/llama-3.3-70b-instruct:free' };
+      yield { type: 'meta', servedModel: 'meta-llama/llama-3.3-70b-instruct:free' };
+      yield { type: 'text', text: 'Here is your financial summary.' };
+      yield { type: 'meta', servedModel: 'google/gemini-2.5-flash' };
+    });
+
+    const stream = runAdviceOrchestrator({
+      ctx: dummyCtx,
+      provider: dummyProvider,
+      messages: [{ role: 'user', content: 'Summarize my finances' }],
+    });
+
+    const events = await collectEvents(stream);
+    const metaEvents = events.filter((e) => e.type === 'meta');
+    expect(metaEvents).toEqual([
+      { type: 'meta', model: 'meta-llama/llama-3.3-70b-instruct:free' },
+      {
+        type: 'meta',
+        model: 'meta-llama/llama-3.3-70b-instruct:free',
+        servedModel: 'meta-llama/llama-3.3-70b-instruct:free',
+      },
+      {
+        type: 'meta',
+        model: 'meta-llama/llama-3.3-70b-instruct:free',
+        servedModel: 'google/gemini-2.5-flash',
+      },
+    ]);
+
+    const doneEvent = events.find((e) => e.type === 'done');
+    expect(doneEvent.servedModel).toBe('google/gemini-2.5-flash');
+  });
+
+  it('intercepts markdown-fenced @@NEED directives without leaking them', async () => {
+    let callIndex = 0;
+    mockStreamChat.mockImplementation(async function* () {
+      callIndex++;
+      if (callIndex === 1) {
+        yield { type: 'text', text: '```json\n@@NEED {"packs":[{"id":"category_spending"}]}\n```' };
+      } else {
+        yield { type: 'text', text: 'Here is your category spending breakdown.' };
+      }
+    });
+
+    const stream = runAdviceOrchestrator({
+      ctx: dummyCtx,
+      provider: dummyProvider,
+      messages: [{ role: 'user', content: 'Show dining totals' }],
+    });
+
+    const events = await collectEvents(stream);
+    expect(mockStreamChat).toHaveBeenCalledTimes(2);
+    const tokenTexts = events.filter((e) => e.type === 'token').map((e) => e.text).join('');
+    expect(tokenTexts).toBe('Here is your category spending breakdown.');
+    expect(tokenTexts).not.toContain('@@NEED');
+  });
+
+  it('omits pack_catalog in free mode when 3+ packs are loaded, keeps it in frontier mode', async () => {
+    const { getPack } = await import('@/lib/advice/packs');
+    const buildSpies = ['goals', 'budgets', 'investments'].map((id) =>
+      vi.spyOn(getPack(id)!, 'build').mockResolvedValue({ text: `Summary for ${id}` })
+    );
+
+    mockStreamChat.mockImplementation(async function* () {
+      yield { type: 'text', text: 'Direct answer with loaded packs.' };
+    });
+
+    try {
+      const freeCtx = {
+        ...dummyCtx,
+        settings: { aiOptimizationMode: 'free' } as any,
+      } as unknown as FinanceContext;
+
+      const frontierCtx = {
+        ...dummyCtx,
+        settings: { aiOptimizationMode: 'frontier' } as any,
+      } as unknown as FinanceContext;
+
+      const explicitPacks = [
+        { id: 'goals' },
+        { id: 'budgets' },
+        { id: 'investments' },
+      ];
+
+      await collectEvents(
+        runAdviceOrchestrator({
+          ctx: freeCtx,
+          provider: dummyProvider,
+          messages: [{ role: 'user', content: 'Overview please' }],
+          explicitPacks,
+        })
+      );
+      const freeSystem = mockStreamChat.mock.calls[0][0].messages.find((m: any) => m.role === 'system')?.content ?? '';
+      expect(freeSystem).not.toContain('</pack_catalog>');
+      expect(freeSystem).not.toContain('- id="cash_flow_monthly"');
+
+      mockStreamChat.mockClear();
+      mockStreamChat.mockImplementation(async function* () {
+        yield { type: 'text', text: 'Frontier answer with catalog.' };
+      });
+
+      await collectEvents(
+        runAdviceOrchestrator({
+          ctx: frontierCtx,
+          provider: dummyProvider,
+          messages: [{ role: 'user', content: 'Overview please' }],
+          explicitPacks,
+        })
+      );
+      const frontierSystem = mockStreamChat.mock.calls[0][0].messages.find((m: any) => m.role === 'system')?.content ?? '';
+      expect(frontierSystem).toContain('</pack_catalog>');
+      expect(frontierSystem).toContain('- id="cash_flow_monthly"');
+    } finally {
+      for (const spy of buildSpies) {
+        spy.mockRestore();
+      }
+    }
+  });
 });
