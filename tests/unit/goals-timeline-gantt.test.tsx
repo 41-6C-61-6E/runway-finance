@@ -308,20 +308,29 @@ describe('MilestonesProjections Hybrid Gantt & Account Cashflow', () => {
     expect(screen.getAllByText('Funded').length).toBeGreaterThan(0);
     expect(screen.getAllByText('10+ yrs').length).toBeGreaterThan(0);
 
-    // Multi-goal waterfall priority header is present
-    expect(screen.getAllByText(/Waterfall priority/i).length).toBeGreaterThan(0);
+    // Multi-goal waterfall priority header is present ONLY on multi-goal account
+    expect(screen.getAllByText(/Waterfall priority/i).length).toBe(1);
 
     // Unified Gantt bars & cross-row dependency arrows render
     expect(screen.getAllByTestId('gantt-bar').length).toBe(4);
     expect(screen.getAllByTestId('gantt-dependency-arrow').length).toBe(1);
     expect(screen.getAllByText(/After: Tacoma Camper Shell/i).length).toBeGreaterThan(0);
 
+    // Removed clutter above and below the Gantt chart
+    expect(screen.queryByText('Roadmap Goals')).toBeNull();
+    expect(screen.queryByText('Current Progress')).toBeNull();
+    expect(screen.queryByText('Final Completion')).toBeNull();
+    expect(screen.queryByText('Monthly Savings')).toBeNull();
+    expect(screen.queryByText('Spends on completion')).toBeNull();
+    expect(screen.queryByText('Stays earmarked')).toBeNull();
+    expect(screen.queryByText(/Some goals may not be fully funded/i)).toBeNull();
+
     // Future-funded goals must NEVER be labeled "Funded now" or claim all goals are currently funded
     expect(screen.queryByText('Funded now')).toBeNull();
     expect(screen.queryByText('All active goals are currently funded')).toBeNull();
   });
 
-  it('switches Gantt horizon presets (Auto, 1Y, 3Y, 5Y, 10Y) and updates inspector on row click', () => {
+  it('switches Gantt horizon presets (Auto, 1Y, 3Y, 5Y, 10Y) and renders single-row date axis', () => {
     renderTimeline();
 
     const horizonGroup = screen.getByLabelText('Gantt timeline horizon');
@@ -329,18 +338,16 @@ describe('MilestonesProjections Hybrid Gantt & Account Cashflow', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '1Y' }));
     expect(screen.getByRole('button', { name: '1Y' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('Today')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '10Y' }));
     expect(screen.getByRole('button', { name: '10Y' }).getAttribute('aria-pressed')).toBe('true');
-
-    // Click dependent goal row to verify dependency badge in inspector
-    fireEvent.click(screen.getByText('New Longboard'));
-    expect(screen.getByText('Spends on completion')).toBeTruthy();
-
-    // Click FIRE Bridge Fund row to inspect it
-    fireEvent.click(screen.getByText('FIRE Bridge Fund'));
-    expect(screen.getByText('7%/yr return')).toBeTruthy();
-    expect(screen.getByText('Stays earmarked')).toBeTruthy();
+    expect(screen.getByText('Today')).toBeTruthy();
+    expect(screen.getByText('2028')).toBeTruthy();
+    // Single-row axis: no separate duplicate year band label for 2026 alongside Today
+    expect(screen.queryByText('2026')).toBeNull();
+    // Long horizon uses clean 4-digit year labels instead of month+year ticks
+    expect(screen.queryByText(/Dec '28/)).toBeNull();
   });
 
   it('switches to Account Cashflow view and displays 4 KPI cards and milestone chips', () => {

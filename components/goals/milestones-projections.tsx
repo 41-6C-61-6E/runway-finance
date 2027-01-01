@@ -23,8 +23,6 @@ import {
   Minus,
   Plus,
   Target,
-  CheckCircle2,
-  AlertCircle,
   Check,
   ArrowDownRight,
   GitBranch,
@@ -242,10 +240,81 @@ function getPaceStatus(goal: GoalProjection, refDate = new Date()): {
   return { label: '10+ yrs', tone: 'warning', isBehindTarget: true, targetMonths };
 }
 
-const HEADER_H = 44;
-const GROUP_HEADER_H = 36;
-const GOAL_ROW_H = 56;
-const BAR_H = 26;
+const HEADER_H = 36;
+const GROUP_HEADER_H = 32;
+const GOAL_ROW_H = 50;
+const BAR_H = 20;
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+function formatCompactMonthYear(ym: string | null | undefined): string {
+  if (!ym) return '';
+  const yr = parseInt(ym.slice(0, 4), 10);
+  const mo = parseInt(ym.slice(5, 7), 10);
+  if (isNaN(yr) || isNaN(mo) || mo < 1 || mo > 12) return formatMonthYearUTC(ym, 'short');
+  return `${SHORT_MONTHS[mo - 1]} '${String(yr).slice(-2)}`;
+}
+
+function buildSmoothOrthogonalPath(points: Array<{ x: number; y: number }>, radius = 4): string {
+  if (points.length < 2) return '';
+  let d = `M ${round2(points[0].x)} ${round2(points[0].y)}`;
+  for (let i = 1; i < points.length - 1; i++) {
+    const prev = points[i - 1];
+    const curr = points[i];
+    const next = points[i + 1];
+    const dx1 = curr.x - prev.x;
+    const dy1 = curr.y - prev.y;
+    const dx2 = next.x - curr.x;
+    const dy2 = next.y - curr.y;
+    const len1 = Math.hypot(dx1, dy1);
+    const len2 = Math.hypot(dx2, dy2);
+    const r = Math.min(radius, len1 / 2, len2 / 2);
+    if (r < 0.5) {
+      d += ` L ${round2(curr.x)} ${round2(curr.y)}`;
+      continue;
+    }
+    const sx = curr.x - (dx1 / len1) * r;
+    const sy = curr.y - (dy1 / len1) * r;
+    const ex = curr.x + (dx2 / len2) * r;
+    const ey = curr.y + (dy2 / len2) * r;
+    d += ` L ${round2(sx)} ${round2(sy)} Q ${round2(curr.x)} ${round2(curr.y)} ${round2(ex)} ${round2(ey)}`;
+  }
+  const last = points[points.length - 1];
+  d += ` L ${round2(last.x)} ${round2(last.y)}`;
+  return d;
+}
+
+function getBarTooltipText(
+  goal: GoalProjection,
+  pctFunded: number,
+  startYear: number,
+  startMonth: number
+): string {
+  const parts: string[] = [
+    goal.goalName,
+    `${formatCurrency(goal.allocatedAmount)} / ${formatCurrency(goal.targetAmount)} (${pctFunded.toFixed(0)}%)`,
+  ];
+  if (goal.isFunded) {
+    parts.push('Status: Funded');
+  } else if (goal.fundingStartMonth !== null) {
+    const startLabel =
+      goal.fundingStartMonth === 0
+        ? 'Today'
+        : formatMonthYearUTC(addMonthsYM(startYear, startMonth, goal.fundingStartMonth));
+    const endLabel = goal.projectedFundDate ? formatMonthYearUTC(goal.projectedFundDate) : '10+ yrs';
+    parts.push(`Window: ${startLabel} → ${endLabel}`);
+  }
+  if (goal.targetDate) {
+    parts.push(`Target: ${formatMonthYearUTC(goal.targetDate.slice(0, 7))}`);
+  }
+  if (goal.type !== 'payoff' && goal.linkedAccountId) {
+    parts.push(goal.spendOnCompletion ? 'Spends on completion' : 'Stays earmarked');
+  }
+  if (goal.expectedAnnualReturn > 0) {
+    parts.push(`${goal.expectedAnnualReturn}%/yr return`);
+  }
+  return parts.join(' · ');
+}
 
 interface GanttGroup {
   key: string;
@@ -253,6 +322,7 @@ interface GanttGroup {
   sublabel: string | null;
   allFundedBy: string | null;
   isAccountGroup: boolean;
+  hasMultipleGoals: boolean;
   goals: GoalProjection[];
 }
 
@@ -269,6 +339,7 @@ type GanttRenderRow =
       key: string;
       groupKey: string;
       isAccountGroup: boolean;
+      hasMultipleGoals: boolean;
       priorityIndex: number;
       colorIndex: number;
       goal: GoalProjection;
@@ -331,7 +402,6 @@ function GoalTimelineGantt({
   const uid = useId().replace(/:/g, '');
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [trackWidth, setTrackWidth] = useState(520);
-  const [selectedGoalId, setSelectedGoalId] = useState<string | null>(null);
   const [hoveredGoalId, setHoveredGoalId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -355,24 +425,25 @@ function GoalTimelineGantt({
   const startYear = now.getUTCFullYear();
   const startMonth = now.getUTCMonth() + 1;
 
-  const { groups, allGoals, summary } = useMemo(() => {
+  const { groups, allGoals } = useMemo(() => {
     const rawGroups: GanttGroup[] = [];
     const shownAccounts =
       selectedAccountId === 'all'
         ? accounts
         : accounts.filter((a) => a.accountId === selectedAccountId);
 
-    let monthlyInflowSum = 0;
     for (const acct of shownAccounts) {
       const acctGoals = acct.goals.filter((g) => g.targetAmount > 0 || g.type === 'payoff');
       if (acctGoals.length > 0) {
-        monthlyInflowSum += acct.monthlyInflow;
+        const allAcctFunded = acctGoals.every((g) => g.isFunded);
+        const sublabel = acct.monthlyInflow <= 0 && allAcctFunded ? null : `${formatCurrency(acct.monthlyInflow)}/mo`;
         rawGroups.push({
           key: `acct_${acct.accountId}`,
           label: acct.accountName,
-          sublabel: `${formatCurrency(acct.monthlyInflow)}/mo`,
+          sublabel,
           allFundedBy: acct.allFundedBy,
           isAccountGroup: true,
+          hasMultipleGoals: acctGoals.length > 1,
           goals: acctGoals,
         });
       }
@@ -381,85 +452,25 @@ function GoalTimelineGantt({
     if (selectedAccountId === 'all') {
       const manual = unlinkedGoals.filter((g) => g.targetAmount > 0 || g.type === 'payoff');
       if (manual.length > 0) {
-        for (const mg of manual) {
-          monthlyInflowSum += mg.monthlyContribution;
-        }
         rawGroups.push({
           key: 'unlinked',
           label: 'Manual Goals',
           sublabel: null,
           allFundedBy: null,
           isAccountGroup: false,
+          hasMultipleGoals: manual.length > 1,
           goals: manual,
         });
       }
     }
 
-    const flatGoals = rawGroups.flatMap((grp) => grp.goals);
-    const totalTarget = flatGoals.reduce((s, g) => {
-      if (g.type === 'payoff') {
-        const payoffTarget = g.initialAmount > g.targetAmount ? g.initialAmount - g.targetAmount : g.initialAmount;
-        return s + Math.max(0, payoffTarget);
-      }
-      return s + g.targetAmount;
-    }, 0);
-    const totalCurrent = flatGoals.reduce((s, g) => {
-      if (g.type === 'payoff') {
-        const payoffTarget = g.initialAmount > g.targetAmount ? g.initialAmount - g.targetAmount : g.initialAmount;
-        return s + Math.max(0, Math.min(payoffTarget, g.initialAmount - g.allocatedAmount));
-      }
-      return s + Math.min(g.targetAmount, g.allocatedAmount);
-    }, 0);
-    const pct = totalTarget > 0 ? Math.min(100, (totalCurrent / totalTarget) * 100) : 0;
-    const fundedNowCount = flatGoals.filter((g) => g.isFunded).length;
-    const willFundCount = flatGoals.filter((g) => g.willFund).length;
-    const allWillFund = flatGoals.length > 0 && flatGoals.every((g) => g.willFund);
-    const allFundedNow = allWillFund && flatGoals.every((g) => g.isFunded);
-    let maxMonths: number | null = null;
-    let finalDate: string | null = null;
-    if (allWillFund) {
-      maxMonths = 0;
-      for (const g of flatGoals) {
-        if ((g.monthsToFund ?? 0) > maxMonths) {
-          maxMonths = g.monthsToFund ?? 0;
-        }
-        if (g.projectedFundDate && (!finalDate || g.projectedFundDate > finalDate)) {
-          finalDate = g.projectedFundDate;
-        }
-      }
-    }
-
     return {
       groups: rawGroups,
-      allGoals: flatGoals,
-      summary: {
-        totalCount: flatGoals.length,
-        accountCount: shownAccounts.length,
-        fundedNowCount,
-        willFundCount,
-        totalTarget,
-        totalCurrent,
-        pct,
-        allWillFund,
-        allFundedNow,
-        maxMonths,
-        finalDate,
-        monthlyInflow: round2(monthlyInflowSum),
-      },
+      allGoals: rawGroups.flatMap((grp) => grp.goals),
     };
   }, [accounts, unlinkedGoals, selectedAccountId]);
 
-  useEffect(() => {
-    if (allGoals.length === 0) {
-      setSelectedGoalId(null);
-      return;
-    }
-    if (!selectedGoalId || !allGoals.some((g) => g.goalId === selectedGoalId)) {
-      setSelectedGoalId(allGoals[0].goalId);
-    }
-  }, [allGoals, selectedGoalId]);
-
-  const { viewMonths, monthTicks, yearMarkers } = useMemo(() => {
+  const { viewMonths, rawAxisTicks } = useMemo(() => {
     let computedMonths = 36;
     if (horizon === '1y') computedMonths = 12;
     else if (horizon === '3y') computedMonths = 36;
@@ -486,37 +497,44 @@ function GoalTimelineGantt({
     }
 
     const isNarrow = trackWidth < 360;
-    const step = getTimelineStepMonths(computedMonths, isNarrow);
-    const mTicks: Array<{ month: number; label: string }> = [{ month: 0, label: 'Today' }];
-    for (let m = step; m < computedMonths; m += step) {
-      mTicks.push({
-        month: m,
-        label: formatMonthYearUTC(addMonthsYM(startYear, startMonth, m), 'short'),
-      });
-    }
-    const lastAdded = mTicks[mTicks.length - 1]?.month ?? 0;
-    if (computedMonths - lastAdded >= Math.max(1, Math.floor(step * 0.55))) {
-      mTicks.push({
-        month: computedMonths,
-        label: formatMonthYearUTC(addMonthsYM(startYear, startMonth, computedMonths), 'short'),
-      });
-    }
+    const ticks: Array<{ month: number; label: string }> = [{ month: 0, label: 'Today' }];
 
-    const yMarkers: Array<{ month: number; year: number }> = [];
-    const seenYears = new Set<number>();
-    yMarkers.push({ month: 0, year: startYear });
-    seenYears.add(startYear);
-    for (let m = 1; m <= computedMonths; m++) {
-      const ym = addMonthsYM(startYear, startMonth, m);
-      const yr = parseInt(ym.slice(0, 4), 10);
-      const mo = parseInt(ym.slice(5, 7), 10);
-      if (mo === 1 && !seenYears.has(yr)) {
-        seenYears.add(yr);
-        yMarkers.push({ month: m, year: yr });
+    if (computedMonths >= 48) {
+      const yearStep = computedMonths > 72 || isNarrow ? 2 : 1;
+      for (let m = 1; m <= computedMonths; m++) {
+        const ym = addMonthsYM(startYear, startMonth, m);
+        const yr = parseInt(ym.slice(0, 4), 10);
+        const mo = parseInt(ym.slice(5, 7), 10);
+        if (mo === 1 && yr % yearStep === 0) {
+          ticks.push({ month: m, label: String(yr) });
+        }
+      }
+    } else {
+      const step = getTimelineStepMonths(computedMonths, isNarrow);
+      let lastYear: number | null = null;
+      const addMonthTick = (m: number) => {
+        const ym = addMonthsYM(startYear, startMonth, m);
+        const yr = parseInt(ym.slice(0, 4), 10);
+        const mo = parseInt(ym.slice(5, 7), 10);
+        const showYear = lastYear === null || yr !== lastYear;
+        lastYear = yr;
+        const mon = SHORT_MONTHS[mo - 1] ?? '';
+        ticks.push({
+          month: m,
+          label: showYear ? `${mon} '${String(yr).slice(-2)}` : mon,
+        });
+      };
+
+      for (let m = step; m < computedMonths; m += step) {
+        addMonthTick(m);
+      }
+      const lastAdded = ticks[ticks.length - 1]?.month ?? 0;
+      if (computedMonths - lastAdded >= Math.max(1, Math.floor(step * 0.55))) {
+        addMonthTick(computedMonths);
       }
     }
 
-    return { viewMonths: computedMonths, monthTicks: mTicks, yearMarkers: yMarkers };
+    return { viewMonths: computedMonths, rawAxisTicks: ticks };
   }, [horizon, allGoals, now, startYear, startMonth, trackWidth]);
 
   const { rows, totalBodyHeight, goalById } = useMemo(() => {
@@ -546,6 +564,7 @@ function GoalTimelineGantt({
           key: goal.goalId,
           groupKey: grp.key,
           isAccountGroup: grp.isAccountGroup,
+          hasMultipleGoals: grp.hasMultipleGoals,
           priorityIndex: idx + 1,
           colorIndex: colorIdx,
           goal,
@@ -669,21 +688,31 @@ function GoalTimelineGantt({
     const x2 = currGeom.startX - 3;
     const y2 = currGeom.centerY;
     const isHighlighted =
-      selectedGoalId === g.goalId ||
-      selectedGoalId === g.dependsOnGoalId ||
-      hoveredGoalId === g.goalId ||
-      hoveredGoalId === g.dependsOnGoalId;
+      hoveredGoalId === g.goalId || hoveredGoalId === g.dependsOnGoalId;
 
-    let pathD: string;
+    let pathPoints: Array<{ x: number; y: number }>;
     if (currGeom.startX >= predGeom.endX + 16) {
       const turnX = round2(predGeom.endX + Math.min(14, (currGeom.startX - predGeom.endX) / 2));
-      pathD = `M ${x1} ${y1} L ${turnX} ${y1} L ${turnX} ${y2} L ${x2} ${y2}`;
+      pathPoints = [
+        { x: x1, y: y1 },
+        { x: turnX, y: y1 },
+        { x: turnX, y: y2 },
+        { x: x2, y: y2 },
+      ];
     } else {
       const exitX = round2(Math.min(trackWidth - 6, predGeom.endX + 9));
       const midY = round2((y1 + y2) / 2);
       const entryX = round2(Math.max(4, currGeom.startX - 11));
-      pathD = `M ${x1} ${y1} L ${exitX} ${y1} L ${exitX} ${midY} L ${entryX} ${midY} L ${entryX} ${y2} L ${x2} ${y2}`;
+      pathPoints = [
+        { x: x1, y: y1 },
+        { x: exitX, y: y1 },
+        { x: exitX, y: midY },
+        { x: entryX, y: midY },
+        { x: entryX, y: y2 },
+        { x: x2, y: y2 },
+      ];
     }
+    const pathD = buildSmoothOrthogonalPath(pathPoints, 4.5);
 
     dependencyEdges.push({
       key: `dep_${g.dependsOnGoalId}_${g.goalId}`,
@@ -694,82 +723,33 @@ function GoalTimelineGantt({
     });
   }
 
-  // Filter year markers so adjacent year labels never overlap
-  const visibleYearMarkers: Array<{ month: number; year: number; x: number }> = [];
-  let lastYearX = -100;
-  for (const ym of yearMarkers) {
-    const x = monthToX(ym.month);
-    if (x - lastYearX >= 44) {
-      visibleYearMarkers.push({ ...ym, x });
-      lastYearX = x;
+  // Pixel-spacing collision filter for single-row date axis
+  const minGapAfterToday = isMobile ? 46 : 52;
+  const minTickGap = isMobile ? 44 : 52;
+  const axisTicks: Array<{ month: number; label: string; x: number }> = [];
+  let lastTickX = todayX;
+  for (const tick of rawAxisTicks) {
+    const x = monthToX(tick.month);
+    if (tick.month === 0) {
+      axisTicks.push({ ...tick, x });
+      lastTickX = x;
+      continue;
+    }
+    if (x > trackWidth - padRight) continue;
+    const minRequired = axisTicks.length === 1 ? minGapAfterToday : minTickGap;
+    if (x - lastTickX >= minRequired) {
+      axisTicks.push({ ...tick, x });
+      lastTickX = x;
     }
   }
 
-  const activeGoal = allGoals.find((g) => g.goalId === selectedGoalId) ?? allGoals[0];
-  const activePace = getPaceStatus(activeGoal, now);
-  const activePct = calcGoalProgress(
-    activeGoal.targetAmount,
-    activeGoal.allocatedAmount,
-    activeGoal.type,
-    activeGoal.initialAmount
+  const hasAnyTargetPin = Array.from(goalGeometryById.values()).some((geom) => geom.hasTargetPin);
+  const hasAnyBehindTarget = Array.from(goalGeometryById.values()).some(
+    (geom) => geom.hasOverrun || geom.isBeyondView
   );
-  const activeDependsOnGoal = activeGoal.dependsOnGoalId
-    ? (goalById.get(activeGoal.dependsOnGoalId) ?? null)
-    : null;
 
   return (
     <div className="space-y-3">
-      {/* Timeline 4-KPI Summary Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-        <div className="rounded-lg border border-border/50 bg-muted/20 px-3 py-2">
-          <div className="text-micro text-muted-foreground">Roadmap Goals</div>
-          <div className="text-sm font-bold text-foreground tabular-nums">
-            {summary.totalCount} active
-          </div>
-          <div className="text-micro text-muted-foreground">
-            {summary.fundedNowCount > 0
-              ? `${summary.fundedNowCount} already funded`
-              : `${summary.willFundCount} projected to fund`}
-          </div>
-        </div>
-        <div className="rounded-lg border border-border/50 bg-muted/20 px-3 py-2">
-          <div className="text-micro text-muted-foreground">Current Progress</div>
-          <div className="text-sm font-bold text-foreground tabular-nums">
-            {summary.pct.toFixed(0)}%
-          </div>
-          <div className="text-micro text-muted-foreground truncate tabular-nums blur-number">
-            {formatCurrency(summary.totalCurrent)} / {formatCurrency(summary.totalTarget)}
-          </div>
-        </div>
-        <div className="rounded-lg border border-border/50 bg-muted/20 px-3 py-2">
-          <div className="text-micro text-muted-foreground">Final Completion</div>
-          <div className="text-sm font-bold text-foreground tabular-nums">
-            {summary.allFundedNow
-              ? 'Funded'
-              : summary.allWillFund && summary.finalDate
-                ? formatMonthYearUTC(summary.finalDate, 'short')
-                : '10+ yrs'}
-          </div>
-          <div className="text-micro text-muted-foreground">
-            {summary.allFundedNow
-              ? 'All funded today'
-              : summary.allWillFund && summary.maxMonths !== null
-                ? `${summary.maxMonths}mo from today`
-                : 'Extend savings or horizon'}
-          </div>
-        </div>
-        <div className="rounded-lg border border-border/50 bg-muted/20 px-3 py-2">
-          <div className="text-micro text-muted-foreground">Monthly Savings</div>
-          <div className="text-sm font-bold text-foreground tabular-nums blur-number">
-            +{formatCurrency(summary.monthlyInflow)}/mo
-          </div>
-          <div className="text-micro text-muted-foreground">
-            Across {Math.max(1, summary.accountCount)}{' '}
-            {summary.accountCount === 1 ? 'account' : 'accounts'}
-          </div>
-        </div>
-      </div>
-
       {/* Desktop: Unified Two-Pane Bar Gantt Chart | Mobile: Full-Width Stacked Gantt Cards */}
       {isMobile ? (
         <div className="rounded-xl border border-border/60 bg-card overflow-hidden">
@@ -782,14 +762,17 @@ function GoalTimelineGantt({
                 className="block w-full select-none"
                 aria-hidden="true"
               >
-                {monthTicks.map((tick, idx) => {
-                  const x = monthToX(tick.month);
+                {axisTicks.map((tick, idx) => {
                   const anchor =
-                    idx === 0 ? 'start' : idx === monthTicks.length - 1 ? 'end' : 'middle';
+                    idx === 0
+                      ? 'start'
+                      : idx === axisTicks.length - 1 && tick.x > trackWidth - padRight - 24
+                        ? 'end'
+                        : 'middle';
                   return (
                     <text
                       key={`mob_tick_${tick.month}`}
-                      x={x}
+                      x={tick.x}
                       y={16}
                       fontSize={10}
                       fontWeight={tick.month === 0 ? 700 : 500}
@@ -815,7 +798,7 @@ function GoalTimelineGantt({
                   </span>
                   {grp.sublabel && (
                     <span className="text-muted-foreground font-medium tabular-nums blur-number shrink-0">
-                      {grp.sublabel} · Waterfall priority
+                      {grp.hasMultipleGoals ? `${grp.sublabel} · Waterfall priority` : grp.sublabel}
                     </span>
                   )}
                 </div>
@@ -824,29 +807,22 @@ function GoalTimelineGantt({
               {grp.goals.map((g, idx) => {
                 const geom = goalGeometryById.get(g.goalId);
                 if (!geom) return null;
-                const isSelected = activeGoal.goalId === g.goalId;
                 const depGoal = g.dependsOnGoalId ? goalById.get(g.dependsOnGoalId) : null;
+                const matchedRow = rows.find((r) => r.kind === 'goal' && r.goal.goalId === g.goalId);
                 const dotClass = g.isFunded
                   ? 'bg-status-positive'
                   : CHART_BG_CLASSES[
-                      (rows.find((r) => r.kind === 'goal' && r.goal.goalId === g.goalId)?.kind ===
-                      'goal'
-                        ? (
-                            rows.find(
-                              (r) => r.kind === 'goal' && r.goal.goalId === g.goalId
-                            ) as Extract<GanttRenderRow, { kind: 'goal' }>
-                          ).colorIndex
-                        : idx) % CHART_BG_CLASSES.length
+                      (matchedRow && matchedRow.kind === 'goal' ? matchedRow.colorIndex : idx) %
+                        CHART_BG_CLASSES.length
                     ];
                 const completionLabel = g.isFunded
                   ? 'Funded'
                   : geom.isBeyondView
                     ? geom.pace.label
                     : g.projectedFundDate
-                      ? g.monthsToFund !== null && g.monthsToFund > 0
-                        ? `${formatMonthYearUTC(g.projectedFundDate, 'short')} · ${g.monthsToFund}mo`
-                        : formatMonthYearUTC(g.projectedFundDate, 'short')
+                      ? formatCompactMonthYear(g.projectedFundDate)
                       : geom.pace.label;
+                const tooltipText = getBarTooltipText(g, geom.pctFunded, startYear, startMonth);
                 const mobClipId = `${uid}-mob-${g.goalId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
                 const approxW = completionLabel.length * 6.2 + 8;
                 const canPlaceRight =
@@ -859,19 +835,14 @@ function GoalTimelineGantt({
                   geom.endX - (geom.startX + geom.progressW) >= approxW + 10;
 
                 return (
-                  <button
+                  <div
                     key={`mob_row_${g.goalId}`}
-                    type="button"
-                    onClick={() => setSelectedGoalId(g.goalId)}
-                    className={cn(
-                      'w-full px-3 py-2.5 border-b border-border/40 last:border-b-0 text-left space-y-1.5 transition-colors cursor-pointer',
-                      isSelected ? 'bg-primary/[0.06]' : 'hover:bg-muted/30'
-                    )}
+                    className="w-full px-3 py-2.5 border-b border-border/35 last:border-b-0 text-left space-y-1.5"
                   >
                     <div className="flex items-center justify-between gap-2 min-w-0">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className={cn('w-2 h-2 rounded-full shrink-0', dotClass)} />
-                        {grp.isAccountGroup && (
+                        {grp.isAccountGroup && grp.hasMultipleGoals && (
                           <span className="text-micro font-bold text-muted-foreground bg-muted px-1 rounded shrink-0">
                             #{idx + 1}
                           </span>
@@ -898,96 +869,82 @@ function GoalTimelineGantt({
 
                     <svg
                       width={trackWidth}
-                      height={28}
-                      viewBox={`0 0 ${trackWidth} 28`}
+                      height={26}
+                      viewBox={`0 0 ${trackWidth} 26`}
                       className="block w-full select-none"
                       role="img"
                       data-testid="gantt-bar"
                       aria-label={`${g.goalName}: ${completionLabel}`}
                     >
+                      <title>{tooltipText}</title>
                       <defs>
                         <clipPath id={mobClipId}>
-                          <rect x={geom.startX} y={5} width={geom.barW} height={18} rx={5} />
+                          <rect x={geom.startX} y={4} width={geom.barW} height={18} rx={5} />
                         </clipPath>
                       </defs>
-                      {monthTicks.map((tick) => {
-                        const x = monthToX(tick.month);
-                        return (
-                          <line
-                            key={`mob_grid_${g.goalId}_${tick.month}`}
-                            x1={x}
-                            y1={0}
-                            x2={x}
-                            y2={28}
-                            stroke={
-                              tick.month === 0 ? 'var(--color-primary)' : 'var(--color-border)'
-                            }
-                            strokeWidth={tick.month === 0 ? 1.5 : 1}
-                            strokeDasharray={tick.month === 0 ? undefined : '3 3'}
-                            opacity={0.5}
-                          />
-                        );
-                      })}
+                      {axisTicks.map((tick) => (
+                        <line
+                          key={`mob_grid_${g.goalId}_${tick.month}`}
+                          x1={tick.x}
+                          y1={0}
+                          x2={tick.x}
+                          y2={26}
+                          stroke={
+                            tick.month === 0 ? 'var(--color-primary)' : 'var(--color-border)'
+                          }
+                          strokeWidth={tick.month === 0 ? 1.5 : 1}
+                          opacity={tick.month === 0 ? 0.65 : 0.28}
+                        />
+                      ))}
                       {!g.isFunded && geom.startX > todayX + 4 && (
                         <line
                           x1={todayX}
-                          y1={14}
+                          y1={13}
                           x2={geom.startX}
-                          y2={14}
+                          y2={13}
                           stroke="var(--color-muted-foreground)"
                           strokeWidth={1.25}
                           strokeDasharray="3 3"
-                          opacity={0.65}
+                          opacity={0.55}
                         />
                       )}
                       {g.isFunded ? (
                         <g>
-                          <rect
-                            x={todayX + 2}
-                            y={3}
-                            width={74}
-                            height={22}
-                            rx={11}
-                            fill="var(--color-status-positive)"
-                            fillOpacity={0.14}
-                            stroke="var(--color-status-positive)"
-                            strokeOpacity={0.45}
-                          />
                           <circle
-                            cx={todayX + 14}
-                            cy={14}
-                            r={3.5}
+                            cx={todayX}
+                            cy={13}
+                            r={8}
                             fill="var(--color-status-positive)"
                           />
-                          <text
-                            x={todayX + 24}
-                            y={17.5}
-                            fontSize={10}
-                            fontWeight={700}
-                            fill="var(--color-status-positive)"
-                          >
-                            Funded
-                          </text>
+                          <path
+                            d={`M ${todayX - 3.5} 13 L ${todayX - 1} 15.5 L ${todayX + 3.8} 10.5`}
+                            fill="none"
+                            stroke="#ffffff"
+                            strokeWidth={1.75}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
                         </g>
                       ) : (
                         <g>
                           <rect
                             x={geom.startX}
-                            y={5}
+                            y={4}
                             width={geom.barW}
                             height={18}
                             rx={5}
                             fill={geom.isBeyondView ? 'var(--color-status-warning)' : geom.accentColor}
                             fillOpacity={geom.isBeyondView ? 0.1 : 0.16}
                             stroke={geom.isBeyondView ? 'var(--color-status-warning)' : geom.accentColor}
-                            strokeOpacity={geom.isBeyondView ? 0.45 : 0.6}
-                            strokeWidth={1.25}
+                            strokeOpacity={geom.isBeyondView ? 0.45 : 0.4}
+                            strokeWidth={1}
+                            strokeDasharray={geom.isBeyondView ? '4 3' : undefined}
                           />
                           <g clipPath={`url(#${mobClipId})`}>
                             {geom.progressW > 0 && (
                               <rect
                                 x={geom.startX}
-                                y={5}
+                                y={4}
                                 width={geom.progressW}
                                 height={18}
                                 fill={geom.accentColor}
@@ -997,7 +954,7 @@ function GoalTimelineGantt({
                             {geom.hasOverrun && (
                               <rect
                                 x={Math.max(geom.startX, geom.targetX)}
-                                y={5}
+                                y={4}
                                 width={Math.max(2, geom.endX - Math.max(geom.startX, geom.targetX))}
                                 height={18}
                                 fill="var(--color-status-warning)"
@@ -1005,10 +962,16 @@ function GoalTimelineGantt({
                               />
                             )}
                           </g>
-                          {!geom.isBeyondView && (
+                          {geom.isBeyondView ? (
+                            <polygon
+                              points={`${geom.endX - 9},9 ${geom.endX - 3},13 ${geom.endX - 9},17`}
+                              fill="var(--color-status-warning)"
+                              opacity={0.85}
+                            />
+                          ) : (
                             <circle
                               cx={geom.endX}
-                              cy={14}
+                              cy={13}
                               r={4}
                               fill={geom.dotColor}
                               stroke="var(--color-card)"
@@ -1018,7 +981,7 @@ function GoalTimelineGantt({
                           {canPlaceRight && (
                             <text
                               x={geom.endX + 8}
-                              y={17.5}
+                              y={16.5}
                               fontSize={10}
                               fontWeight={600}
                               fill="var(--color-foreground)"
@@ -1029,7 +992,7 @@ function GoalTimelineGantt({
                           {canPlaceInside && (
                             <text
                               x={geom.endX - 8}
-                              y={17.5}
+                              y={16.5}
                               fontSize={10}
                               fontWeight={600}
                               fill="var(--color-foreground)"
@@ -1046,7 +1009,7 @@ function GoalTimelineGantt({
                             x1={geom.targetX}
                             y1={2}
                             x2={geom.targetX}
-                            y2={26}
+                            y2={24}
                             stroke="var(--color-foreground)"
                             strokeWidth={1.25}
                             strokeDasharray="2 2"
@@ -1061,7 +1024,7 @@ function GoalTimelineGantt({
                         </g>
                       )}
                     </svg>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -1070,13 +1033,13 @@ function GoalTimelineGantt({
       ) : (
         <div className="rounded-xl border border-border/60 bg-card overflow-x-auto">
           <div className="min-w-[660px]">
-            {/* Aligned Column Header */}
+            {/* Aligned Single-Row Column Header */}
             <div className="flex border-b border-border/60 bg-muted/25">
-              <div className="w-[248px] lg:w-[292px] shrink-0 h-11 px-3 border-r border-border/60 flex items-center justify-between text-micro font-semibold uppercase tracking-wider text-muted-foreground">
-                <span>Priority &amp; Goal</span>
+              <div className="w-[248px] lg:w-[292px] shrink-0 h-9 px-3 border-r border-border/60 flex items-center justify-between text-micro font-semibold uppercase tracking-wider text-muted-foreground">
+                <span>Goal</span>
                 <span>Status</span>
               </div>
-              <div ref={trackRef} className="flex-1 min-w-0 h-11">
+              <div ref={trackRef} className="flex-1 min-w-0 h-9">
                 <svg
                   width={trackWidth}
                   height={HEADER_H}
@@ -1084,56 +1047,40 @@ function GoalTimelineGantt({
                   className="block w-full select-none"
                   aria-hidden="true"
                 >
-                  {/* Year Band Labels */}
-                  {visibleYearMarkers.map((ym) => (
-                    <text
-                      key={`yr_${ym.year}`}
-                      x={ym.x}
-                      y={15}
-                      fontSize={10}
-                      fontWeight={700}
-                      fill="var(--color-foreground)"
-                      textAnchor={ym.x > trackWidth - 36 ? 'end' : 'start'}
-                    >
-                      {ym.year}
-                    </text>
-                  ))}
-
-                  {/* Month Axis Ticks */}
-                  {monthTicks.map((tick, idx) => {
-                    const x = monthToX(tick.month);
+                  {axisTicks.map((tick, idx) => {
                     const anchor =
-                      idx === 0 ? 'start' : idx === monthTicks.length - 1 ? 'end' : 'middle';
+                      idx === 0
+                        ? 'start'
+                        : idx === axisTicks.length - 1 && tick.x > trackWidth - padRight - 24
+                          ? 'end'
+                          : 'middle';
                     if (tick.month === 0) {
                       return (
                         <g key="tick_today">
-                          <rect
-                            x={x}
-                            y={22}
-                            width={42}
-                            height={16}
-                            rx={4}
-                            fill="var(--color-primary)"
-                            fillOpacity={0.14}
-                          />
                           <text
-                            x={x + 21}
-                            y={33}
+                            x={tick.x}
+                            y={22}
                             fontSize={10}
                             fontWeight={700}
                             fill="var(--color-primary)"
-                            textAnchor="middle"
+                            textAnchor="start"
                           >
-                            Today
+                            {tick.label}
                           </text>
+                          <circle
+                            cx={todayX}
+                            cy={HEADER_H - 2}
+                            r={2.5}
+                            fill="var(--color-primary)"
+                          />
                         </g>
                       );
                     }
                     return (
                       <text
                         key={`tick_${tick.month}`}
-                        x={x}
-                        y={34}
+                        x={tick.x}
+                        y={22}
                         fontSize={10}
                         fontWeight={500}
                         fill="var(--color-muted-foreground)"
@@ -1149,14 +1096,14 @@ function GoalTimelineGantt({
 
             {/* Synchronized Left Goal List + Right Continuous Dependency SVG Canvas */}
             <div className="flex">
-              {/* Left Priority & Progress Pane */}
+              {/* Left Goal & Progress Pane */}
               <div className="w-[248px] lg:w-[292px] shrink-0 border-r border-border/60 bg-card">
                 {rows.map((row) => {
                   if (row.kind === 'group') {
                     return (
                       <div
                         key={row.key}
-                        className="h-9 box-border px-3 border-b border-border/50 bg-muted/35 flex items-center justify-between gap-2"
+                        className="h-8 box-border px-3 border-b border-border/50 bg-muted/35 flex items-center justify-between gap-2"
                       >
                         <span
                           className="text-micro font-bold uppercase tracking-wider text-foreground truncate"
@@ -1170,7 +1117,7 @@ function GoalTimelineGantt({
 
                   const g = row.goal;
                   const geom = goalGeometryById.get(g.goalId);
-                  const isSelected = activeGoal.goalId === g.goalId;
+                  const isHovered = hoveredGoalId === g.goalId;
                   const pct = geom?.pctFunded ?? 0;
                   const pace = geom?.pace ?? getPaceStatus(g, now);
                   const depGoal = g.dependsOnGoalId ? goalById.get(g.dependsOnGoalId) : null;
@@ -1179,15 +1126,13 @@ function GoalTimelineGantt({
                     : CHART_BG_CLASSES[row.colorIndex % CHART_BG_CLASSES.length];
 
                   return (
-                    <button
+                    <div
                       key={row.key}
-                      type="button"
-                      onClick={() => setSelectedGoalId(g.goalId)}
                       onMouseEnter={() => setHoveredGoalId(g.goalId)}
                       onMouseLeave={() => setHoveredGoalId(null)}
                       className={cn(
-                        'w-full h-14 box-border px-3 border-b border-border/40 flex flex-col justify-center gap-0.5 text-left text-xs transition-colors cursor-pointer',
-                        isSelected ? 'bg-primary/[0.06]' : 'hover:bg-muted/30'
+                        'w-full h-[50px] box-border px-3 border-b border-border/35 flex flex-col justify-center gap-0.5 text-left text-xs transition-colors',
+                        isHovered && 'bg-muted/25'
                       )}
                     >
                       <div className="flex items-center justify-between gap-1.5 min-w-0">
@@ -1196,7 +1141,7 @@ function GoalTimelineGantt({
                             className={cn('w-2 h-2 rounded-full shrink-0', dotClass)}
                             aria-hidden="true"
                           />
-                          {row.isAccountGroup && (
+                          {row.isAccountGroup && row.hasMultipleGoals && (
                             <span className="text-micro font-bold text-muted-foreground bg-muted px-1 rounded shrink-0">
                               #{row.priorityIndex}
                             </span>
@@ -1226,7 +1171,7 @@ function GoalTimelineGantt({
                           </span>
                         )}
                       </div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -1271,22 +1216,24 @@ function GoalTimelineGantt({
                       const barY = row.centerY - BAR_H / 2;
                       return (
                         <clipPath key={`clip_${row.goal.goalId}`} id={`${uid}-clip-${row.goal.goalId.replace(/[^a-zA-Z0-9_-]/g, '_')}`}>
-                          <rect x={geom.startX} y={barY} width={geom.barW} height={BAR_H} rx={6} />
+                          <rect x={geom.startX} y={barY} width={geom.barW} height={BAR_H} rx={5} />
                         </clipPath>
                       );
                     })}
                   </defs>
 
-                  {/* Layer 1: Group Bands, Row Striping & Horizontal Dividers */}
+                  {/* Layer 1: Group Bands & Horizontal Dividers */}
                   {rows.map((row) => {
                     if (row.kind === 'group') {
-                      const summaryText = row.group.goals.every((g) => g.isFunded)
-                        ? 'Funded today'
-                        : row.group.allFundedBy
-                          ? `All funded ${formatMonthYearUTC(row.group.allFundedBy, 'short')}`
-                          : row.group.isAccountGroup
-                            ? 'Long-term horizon'
-                            : '';
+                      const summaryText = row.group.hasMultipleGoals
+                        ? row.group.goals.every((g) => g.isFunded)
+                          ? 'Funded today'
+                          : row.group.allFundedBy
+                            ? `All funded ${formatCompactMonthYear(row.group.allFundedBy)}`
+                            : row.group.isAccountGroup
+                              ? 'Long-term horizon'
+                              : ''
+                        : '';
                       return (
                         <g key={`band_${row.key}`}>
                           <rect
@@ -1300,18 +1247,20 @@ function GoalTimelineGantt({
                           {row.group.sublabel && (
                             <text
                               x={todayX + 4}
-                              y={row.yTop + 22}
+                              y={row.yTop + 20}
                               fontSize={10}
                               fontWeight={500}
                               fill="var(--color-muted-foreground)"
                             >
-                              {row.group.sublabel} · Waterfall priority
+                              {row.group.hasMultipleGoals
+                                ? `${row.group.sublabel} · Waterfall priority`
+                                : row.group.sublabel}
                             </text>
                           )}
                           {summaryText && (
                             <text
                               x={trackWidth - padRight}
-                              y={row.yTop + 22}
+                              y={row.yTop + 20}
                               fontSize={10}
                               fontWeight={600}
                               fill="var(--color-muted-foreground)"
@@ -1333,31 +1282,26 @@ function GoalTimelineGantt({
                       );
                     }
 
-                    const isSelected = activeGoal.goalId === row.goal.goalId;
                     const isHovered = hoveredGoalId === row.goal.goalId;
                     return (
                       <g key={`band_${row.key}`}>
-                        <rect
-                          x={0}
-                          y={row.yTop}
-                          width={trackWidth}
-                          height={row.height}
-                          fill={
-                            isSelected
-                              ? 'var(--color-primary)'
-                              : isHovered || row.rowIndex % 2 === 1
-                                ? 'var(--color-muted)'
-                                : 'transparent'
-                          }
-                          fillOpacity={isSelected ? 0.06 : isHovered ? 0.25 : 0.14}
-                        />
+                        {isHovered && (
+                          <rect
+                            x={0}
+                            y={row.yTop}
+                            width={trackWidth}
+                            height={row.height}
+                            fill="var(--color-muted)"
+                            fillOpacity={0.25}
+                          />
+                        )}
                         <line
                           x1={0}
                           y1={row.yTop + row.height}
                           x2={trackWidth}
                           y2={row.yTop + row.height}
                           stroke="var(--color-border)"
-                          strokeOpacity={0.4}
+                          strokeOpacity={0.35}
                           strokeWidth={1}
                         />
                       </g>
@@ -1365,22 +1309,18 @@ function GoalTimelineGantt({
                   })}
 
                   {/* Layer 2: Continuous Vertical Gridlines & Today Reference Line */}
-                  {monthTicks.map((tick) => {
-                    const x = monthToX(tick.month);
-                    return (
-                      <line
-                        key={`vline_${tick.month}`}
-                        x1={x}
-                        y1={0}
-                        x2={x}
-                        y2={totalBodyHeight}
-                        stroke={tick.month === 0 ? 'var(--color-primary)' : 'var(--color-border)'}
-                        strokeWidth={tick.month === 0 ? 1.5 : 1}
-                        strokeDasharray={tick.month === 0 ? undefined : '3 3'}
-                        opacity={tick.month === 0 ? 0.65 : 0.45}
-                      />
-                    );
-                  })}
+                  {axisTicks.map((tick) => (
+                    <line
+                      key={`vline_${tick.month}`}
+                      x1={tick.x}
+                      y1={0}
+                      x2={tick.x}
+                      y2={totalBodyHeight}
+                      stroke={tick.month === 0 ? 'var(--color-primary)' : 'var(--color-border)'}
+                      strokeWidth={tick.month === 0 ? 1.5 : 1}
+                      opacity={tick.month === 0 ? 0.65 : 0.28}
+                    />
+                  ))}
 
                   {/* Layer 3: Cross-Row Finish-to-Start Dependency Arrows */}
                   {dependencyEdges.map((edge) => (
@@ -1393,7 +1333,7 @@ function GoalTimelineGantt({
                         edge.isHighlighted ? 'var(--color-primary)' : 'var(--color-muted-foreground)'
                       }
                       strokeWidth={edge.isHighlighted ? 1.75 : 1.35}
-                      opacity={edge.isHighlighted ? 0.95 : 0.65}
+                      opacity={edge.isHighlighted ? 0.95 : 0.45}
                       markerEnd={
                         edge.isHighlighted
                           ? `url(#${uid}-dep-arrow-active)`
@@ -1416,10 +1356,9 @@ function GoalTimelineGantt({
                       : geom.isBeyondView
                         ? geom.pace.label
                         : g.projectedFundDate
-                          ? g.monthsToFund !== null && g.monthsToFund > 0
-                            ? `${formatMonthYearUTC(g.projectedFundDate, 'short')} · ${g.monthsToFund}mo`
-                            : formatMonthYearUTC(g.projectedFundDate, 'short')
+                          ? formatCompactMonthYear(g.projectedFundDate)
                           : geom.pace.label;
+                    const tooltipText = getBarTooltipText(g, geom.pctFunded, startYear, startMonth);
 
                     const approxLabelW = completionLabel.length * 6.2 + 8;
                     const canPlaceRight = !g.isFunded && !geom.isBeyondView && geom.endX + approxLabelW + 18 <= trackWidth - 4;
@@ -1437,43 +1376,29 @@ function GoalTimelineGantt({
                         key={`bar_${g.goalId}`}
                         data-testid="gantt-bar"
                         aria-label={`${g.goalName}: ${completionLabel}`}
-                        onClick={() => setSelectedGoalId(g.goalId)}
                         onMouseEnter={() => setHoveredGoalId(g.goalId)}
                         onMouseLeave={() => setHoveredGoalId(null)}
-                        className="cursor-pointer"
                       >
+                        <title>{tooltipText}</title>
                         {/* Full-row transparent hit target */}
                         <rect x={0} y={row.yTop} width={trackWidth} height={row.height} fill="transparent" />
 
                         {g.isFunded ? (
                           <g>
-                            <rect
-                              x={todayX + 2}
-                              y={row.centerY - 12}
-                              width={74}
-                              height={24}
-                              rx={12}
-                              fill="var(--color-status-positive)"
-                              fillOpacity={0.14}
-                              stroke="var(--color-status-positive)"
-                              strokeOpacity={0.45}
-                              strokeWidth={1}
-                            />
                             <circle
-                              cx={todayX + 14}
+                              cx={todayX}
                               cy={row.centerY}
-                              r={3.5}
+                              r={8}
                               fill="var(--color-status-positive)"
                             />
-                            <text
-                              x={todayX + 24}
-                              y={row.centerY + 3.5}
-                              fontSize={10}
-                              fontWeight={700}
-                              fill="var(--color-status-positive)"
-                            >
-                              Funded
-                            </text>
+                            <path
+                              d={`M ${todayX - 3.5} ${row.centerY} L ${todayX - 1} ${row.centerY + 2.5} L ${todayX + 3.8} ${row.centerY - 2.5}`}
+                              fill="none"
+                              stroke="#ffffff"
+                              strokeWidth={1.75}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
                           </g>
                         ) : (
                           <g>
@@ -1483,12 +1408,12 @@ function GoalTimelineGantt({
                               y={barY}
                               width={geom.barW}
                               height={BAR_H}
-                              rx={6}
+                              rx={5}
                               fill={geom.isBeyondView ? 'var(--color-status-warning)' : geom.accentColor}
                               fillOpacity={geom.isBeyondView ? 0.1 : 0.16}
                               stroke={geom.isBeyondView ? 'var(--color-status-warning)' : geom.accentColor}
-                              strokeOpacity={geom.isBeyondView ? 0.45 : 0.6}
-                              strokeWidth={1.25}
+                              strokeOpacity={geom.isBeyondView ? 0.45 : 0.4}
+                              strokeWidth={1}
                               strokeDasharray={geom.isBeyondView ? '4 3' : undefined}
                             />
 
@@ -1527,25 +1452,11 @@ function GoalTimelineGantt({
                                 strokeWidth={1.75}
                               />
                             ) : (
-                              <g>
-                                <polygon
-                                  points={`${geom.endX - 9},${row.centerY - 4} ${geom.endX - 3},${row.centerY} ${geom.endX - 9},${row.centerY + 4}`}
-                                  fill="var(--color-status-warning)"
-                                  opacity={0.85}
-                                />
-                                {(geom.barW >= 68 || geom.startX >= 64) && (
-                                  <text
-                                    x={geom.barW >= 68 ? geom.endX - 14 : geom.startX - 8}
-                                    y={row.centerY + 3.5}
-                                    fontSize={10}
-                                    fontWeight={600}
-                                    fill="var(--color-status-warning)"
-                                    textAnchor="end"
-                                  >
-                                    {completionLabel}
-                                  </text>
-                                )}
-                              </g>
+                              <polygon
+                                points={`${geom.endX - 9},${row.centerY - 4} ${geom.endX - 3},${row.centerY} ${geom.endX - 9},${row.centerY + 4}`}
+                                fill="var(--color-status-warning)"
+                                opacity={0.85}
+                              />
                             )}
 
                             {/* Non-overlapping Completion Label */}
@@ -1592,16 +1503,16 @@ function GoalTimelineGantt({
                           <g>
                             <line
                               x1={geom.targetX}
-                              y1={row.yTop + 6}
+                              y1={row.yTop + 5}
                               x2={geom.targetX}
-                              y2={row.yTop + row.height - 6}
+                              y2={row.yTop + row.height - 5}
                               stroke="var(--color-foreground)"
                               strokeWidth={1.25}
                               strokeDasharray="3 2"
                               opacity={0.7}
                             />
                             <polygon
-                              points={`${geom.targetX},${row.yTop + 3} ${geom.targetX + 4},${row.yTop + 7} ${geom.targetX},${row.yTop + 11} ${geom.targetX - 4},${row.yTop + 7}`}
+                              points={`${geom.targetX},${row.yTop + 2} ${geom.targetX + 4},${row.yTop + 6} ${geom.targetX},${row.yTop + 10} ${geom.targetX - 4},${row.yTop + 6}`}
                               fill="var(--color-card)"
                               stroke="var(--color-foreground)"
                               strokeWidth={1.25}
@@ -1613,7 +1524,7 @@ function GoalTimelineGantt({
                         {geom.isOverdue && (
                           <circle
                             cx={todayX}
-                            cy={row.yTop + 10}
+                            cy={row.yTop + 9}
                             r={3.5}
                             fill="var(--color-destructive)"
                           />
@@ -1628,114 +1539,35 @@ function GoalTimelineGantt({
         </div>
       )}
 
-      {/* Compact Gantt Legend */}
+      {/* Contextual Gantt Legend */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-micro text-muted-foreground">
         <div className="flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-sm bg-chart-1 inline-block" />
-          <span>Funded share</span>
+          <span>Funded</span>
         </div>
         <div className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-sm bg-primary/20 border border-primary/50 inline-block" />
-          <span>Saving window</span>
+          <span className="w-2.5 h-2.5 rounded-sm bg-primary/20 border border-primary/40 inline-block" />
+          <span>Projected</span>
         </div>
+        {hasAnyTargetPin && (
+          <div className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rotate-45 border border-foreground bg-card inline-block" />
+            <span>Target</span>
+          </div>
+        )}
+        {hasAnyBehindTarget && (
+          <div className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-amber-500/40 border border-amber-500/70 inline-block" />
+            <span>Behind target</span>
+          </div>
+        )}
         {dependencyEdges.length > 0 && (
           <div className="flex items-center gap-1.5">
             <GitBranch className="w-3 h-3 text-muted-foreground" />
-            <span>Dependency sequence</span>
+            <span>Dependency</span>
           </div>
         )}
-        <div className="flex items-center gap-1.5">
-          <span className="w-2 h-2 rotate-45 border border-foreground bg-card inline-block" />
-          <span>Target deadline</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" />
-          <span>Behind / Spend</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-status-positive inline-block" />
-          <span>Earmarked</span>
-        </div>
       </div>
-
-      {/* Selected Goal Inspector */}
-      {activeGoal && (
-        <div className="rounded-lg border border-border/50 bg-muted/25 px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-          <div className="space-y-1 min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-semibold text-foreground truncate">{activeGoal.goalName}</span>
-              <span className="text-micro px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
-                {activeGoal.accountName ?? 'Manual'}
-              </span>
-              {activeDependsOnGoal && (
-                <span className="inline-flex items-center gap-1 text-micro px-1.5 py-0.5 rounded bg-primary/10 text-primary font-medium border border-primary/20">
-                  <CornerDownRight className="w-3 h-3 shrink-0" />
-                  <span>After: {activeDependsOnGoal.goalName}</span>
-                </span>
-              )}
-              <span className={getPacePillClass(activePace.tone)}>
-                {activePace.label}
-              </span>
-            </div>
-            <div className="text-micro text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-0.5">
-              <span>
-                Progress: <strong className="text-foreground">{activePct.toFixed(0)}%</strong> (
-                <span className="blur-number">
-                  {formatCurrency(activeGoal.allocatedAmount)} / {formatCurrency(activeGoal.targetAmount)}
-                </span>
-                )
-              </span>
-              {activeGoal.fundingStartMonth !== null && !activeGoal.isFunded && (
-                <span>
-                  Window:{' '}
-                  <strong className="text-foreground">
-                    {activeGoal.fundingStartMonth === 0
-                      ? 'Today'
-                      : formatMonthYearUTC(
-                          addMonthsYM(startYear, startMonth, activeGoal.fundingStartMonth)
-                        )}
-                  </strong>{' '}
-                  →{' '}
-                  <strong className="text-foreground">
-                    {activeGoal.projectedFundDate
-                      ? formatMonthYearUTC(activeGoal.projectedFundDate)
-                      : '10+ yrs'}
-                  </strong>
-                  {activeGoal.monthsToFund !== null && activeGoal.monthsToFund > 0 && (
-                    <span className="text-muted-foreground">
-                      {' '}
-                      (
-                      {Math.max(1, activeGoal.monthsToFund - (activeGoal.fundingStartMonth ?? 0))}
-                      mo build)
-                    </span>
-                  )}
-                </span>
-              )}
-              {activeGoal.targetDate && (
-                <span>
-                  Target:{' '}
-                  <strong className="text-foreground">
-                    {formatMonthYearUTC(activeGoal.targetDate.slice(0, 7))}
-                  </strong>
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 text-micro text-muted-foreground shrink-0">
-            {activeGoal.type !== 'payoff' && activeGoal.linkedAccountId && (
-              <span className="px-2 py-0.5 rounded bg-background border border-border/60">
-                {activeGoal.spendOnCompletion ? 'Spends on completion' : 'Stays earmarked'}
-              </span>
-            )}
-            {activeGoal.expectedAnnualReturn > 0 && (
-              <span className="px-2 py-0.5 rounded bg-background border border-border/60">
-                {activeGoal.expectedAnnualReturn}%/yr return
-              </span>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -1805,21 +1637,6 @@ export function MilestonesProjections() {
     });
     setSavedInflow(accountId, null);
   };
-
-  const timelineGoals = useMemo(() => {
-    if (!data) return [];
-    const list: GoalProjection[] = [];
-    if (selectedAccountId === 'all') {
-      for (const acct of data.accounts) {
-        list.push(...acct.goals);
-      }
-      list.push(...(data.unlinkedGoals ?? []));
-    } else {
-      const acct = data.accounts.find((a) => a.accountId === selectedAccountId);
-      if (acct) list.push(...acct.goals);
-    }
-    return list.filter((g) => g.targetAmount > 0 || g.type === 'payoff');
-  }, [data, selectedAccountId]);
 
   const activeCashflowAccount = useMemo(() => {
     if (!data || data.accounts.length === 0) return null;
@@ -1982,17 +1799,6 @@ export function MilestonesProjections() {
       </Card>
     );
   }
-
-  const allShownFunded = timelineGoals.length > 0 && timelineGoals.every((g) => g.willFund);
-  const allShownFundedNow = allShownFunded && timelineGoals.every((g) => g.isFunded);
-  const overallFundedBy = allShownFunded
-    ? timelineGoals.reduce<string | null>((latest, g) => {
-        if (!g.projectedFundDate) return latest;
-        if (!latest || g.projectedFundDate > latest) return g.projectedFundDate;
-        return latest;
-      }, null)
-    : null;
-  const someWontFund = timelineGoals.some((g) => !g.willFund);
 
   return (
     <Card>
@@ -2505,31 +2311,6 @@ export function MilestonesProjections() {
                   </div>
                 );
               })}
-            </div>
-          )}
-
-          {/* Projections Summary Alerts */}
-          {timelineGoals.length > 0 && (
-            <div className="space-y-2">
-              {allShownFunded && (
-                <div className="flex items-center gap-2 p-2.5 rounded-lg bg-chart-1/10 border border-chart-1/20">
-                  <CheckCircle2 className="w-4 h-4 text-chart-1 shrink-0" />
-                  <span className="text-xs text-chart-1 font-medium">
-                    {allShownFundedNow
-                      ? 'All active goals are currently funded'
-                      : `All goals projected to be funded by ${formatMonthYearUTC(overallFundedBy, 'long')} at this savings rate`}
-                  </span>
-                </div>
-              )}
-
-              {someWontFund && (
-                <div className="flex items-center gap-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20">
-                  <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
-                  <span className="text-xs text-amber-500 font-medium">
-                    Some goals may not be fully funded within 10 years at the current savings rate
-                  </span>
-                </div>
-              )}
             </div>
           )}
         </CardContent>
