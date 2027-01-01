@@ -136,5 +136,25 @@ describe('Security & Auth Wrappers (require-auth.ts)', () => {
         dek: testDek,
       }));
     });
+
+    it('delegates handler errors to handleApiError instead of returning encryption_error', async () => {
+      const { auth } = await import('@/lib/auth');
+      const { getSessionDEK } = await import('@/lib/crypto-context');
+      const testDek = new Uint8Array(32).fill(0x55);
+
+      vi.mocked(auth).mockResolvedValue({ user: { id: 'user_1' } } as any);
+      vi.mocked(getSessionDEK).mockResolvedValue(testDek);
+
+      const pgErr = Object.assign(new Error('invalid input syntax for type numeric'), { code: '22P02' });
+      const handler = vi.fn().mockRejectedValue(pgErr);
+      const wrapped = withAuthAndDek(handler);
+
+      const res = await wrapped(new Request('http://localhost/api/test'));
+      expect(res.status).toBe(400);
+      const json = await res.json();
+      expect(json.error).toBe('invalid_value');
+      expect(json.error).not.toBe('encryption_error');
+      expect(handler).toHaveBeenCalledTimes(1);
+    });
   });
 });

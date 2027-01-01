@@ -634,6 +634,41 @@ async function runSelfHealingChecks(client: any): Promise<void> {
       ALTER TABLE plan_settings ADD COLUMN IF NOT EXISTS avoid_irmaa_cliffs BOOLEAN NOT NULL DEFAULT false;
     `);
 
+    // 16. Ensure encrypted goal allocation columns are TEXT (migration 0111)
+    const goalTextCols: Array<{
+      table: string;
+      column: string;
+      defaultVal: string | null;
+      notNull: boolean;
+    }> = [
+      { table: 'financial_goals', column: 'allocated_amount', defaultVal: "'0'", notNull: true },
+      { table: 'goal_allocation_history', column: 'account_balance', defaultVal: null, notNull: false },
+      { table: 'goal_allocation_history', column: 'allocated_amount', defaultVal: "'0'", notNull: false },
+      { table: 'goal_allocation_history', column: 'desired_amount', defaultVal: "'0'", notNull: false },
+      { table: 'goal_allocation_history', column: 'percentage', defaultVal: "'100'", notNull: false },
+      { table: 'goal_allocation_history', column: 'remaining_on_account', defaultVal: "'0'", notNull: false },
+    ];
+    for (const col of goalTextCols) {
+      const colTypeCheck = await client.query(
+        `SELECT data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2`,
+        [col.table, col.column]
+      );
+      if (colTypeCheck.rows.length > 0 && colTypeCheck.rows[0].data_type !== 'text') {
+        logger.info(`[migrate] [self-heal] Converting ${col.table}.${col.column} from ${colTypeCheck.rows[0].data_type} to text...`);
+        if (col.defaultVal !== null) {
+          await client.query(`ALTER TABLE "${col.table}" ALTER COLUMN "${col.column}" DROP DEFAULT`);
+        }
+        await client.query(`ALTER TABLE "${col.table}" ALTER COLUMN "${col.column}" TYPE text USING "${col.column}"::text`);
+        if (col.notNull) {
+          await client.query(`UPDATE "${col.table}" SET "${col.column}" = '0' WHERE "${col.column}" IS NULL`);
+          await client.query(`ALTER TABLE "${col.table}" ALTER COLUMN "${col.column}" SET NOT NULL`);
+        }
+        if (col.defaultVal !== null) {
+          await client.query(`ALTER TABLE "${col.table}" ALTER COLUMN "${col.column}" SET DEFAULT ${col.defaultVal}`);
+        }
+      }
+    }
+
     // Mark unapplied migrations as applied if their artifacts already exist.
     // Runs after all self-heal steps above so late self-healed columns (e.g. 0108, 0109)
     // are recognized and recorded without blocking subsequent startup migrations.
@@ -659,6 +694,7 @@ async function runSelfHealingChecks(client: any): Promise<void> {
         { tag: '0104_add_equity_grants', check: `SELECT table_name FROM information_schema.tables WHERE table_name = 'equity_grants'` },
         { tag: '0108_living_captain_midlands', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'transactions' AND column_name = 'date_overridden'` },
         { tag: '0109_boring_virginia_dare', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'plan_settings' AND column_name = 'enable_roth_conversions'` },
+        { tag: '0110_nappy_selene', check: `SELECT column_name FROM information_schema.columns WHERE table_name = 'user_settings' AND column_name = 'ai_optimization_mode'` },
       ];
       for (const { tag, check } of migrationArtifacts) {
         if (appliedTagsMap.has(tag)) continue;

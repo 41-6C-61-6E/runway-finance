@@ -90,9 +90,9 @@ export function withAuthAndDek(
   handler: (req: Request, ctx: AuthDekContext) => Promise<Response | NextResponse>
 ) {
   return withAuth(async (req: Request, ctx: AuthContext) => {
+    let dek: Uint8Array;
     try {
-      const dek = await getSessionDEK();
-      return await handler(req, { ...ctx, dek });
+      dek = await getSessionDEK();
     } catch (error) {
       logger.error('API route error fetching DEK', { error: error instanceof Error ? error.message : String(error) });
       return NextResponse.json(
@@ -100,5 +100,6 @@ export function withAuthAndDek(
         { status: 500 }
       );
     }
+    return await handler(req, { ...ctx, dek });
   });
 }

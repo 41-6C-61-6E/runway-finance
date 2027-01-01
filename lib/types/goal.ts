@@ -57,6 +57,9 @@ export interface GoalProjection {
   dependsOnGoalId?: string | null;
   isFunded: boolean;
   willFund: boolean;
+  status?: string;
+  createdAt?: string | null;
+  achievedDate?: string | null;
 }
 
 export interface ProjectionFundingDetail {
@@ -100,6 +103,7 @@ export interface AccountProjection {
 export interface ProjectionsResult {
   accounts: AccountProjection[];
   unlinkedGoals: GoalProjection[];
+  completedGoals?: GoalProjection[];
   totalMonthlyInflow: number;
   lookbackMonths: number;
   projectionMonths: number;

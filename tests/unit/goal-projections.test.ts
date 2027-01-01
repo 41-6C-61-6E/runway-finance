@@ -716,5 +716,134 @@ describe('Goal Projections Service (goal-projections.ts)', () => {
       expect(par2.fundingStartMonth).toBe(0);
       expect(par2.dependsOnGoalId).toBeNull();
     });
+
+    it('returns completedGoals with resolved achieved dates without affecting active projections', async () => {
+      mockGoals.push(
+        {
+          id: 'g_done_past_target',
+          userId: 'user_1',
+          name: 'Past Target Completed',
+          type: 'savings',
+          linkedAccountId: 'acc_1',
+          targetAmount: '2500',
+          currentAmount: '2500',
+          allocatedAmount: '0',
+          targetDate: '2026-03-15',
+          createdAt: '2025-11-01T00:00:00Z',
+          updatedAt: '2026-07-15T12:00:00Z',
+          percentage: '100',
+          reserve: '0',
+          sortOrder: 1,
+          status: 'completed',
+        },
+        {
+          id: 'g_done_early',
+          userId: 'user_1',
+          name: 'Early Completed',
+          type: 'savings',
+          linkedAccountId: null,
+          targetAmount: '1000',
+          currentAmount: '1000',
+          allocatedAmount: '0',
+          targetDate: '2026-06-01',
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-04-10T00:00:00Z',
+          percentage: '100',
+          reserve: '0',
+          sortOrder: 2,
+          status: 'completed',
+        },
+        {
+          id: 'g_active',
+          userId: 'user_1',
+          name: 'Active Goal',
+          type: 'savings',
+          linkedAccountId: 'acc_1',
+          targetAmount: '3000',
+          currentAmount: '1000',
+          targetDate: '2026-12-01',
+          createdAt: '2026-05-01T00:00:00Z',
+          percentage: '100',
+          reserve: '0',
+          sortOrder: 3,
+          status: 'active',
+        }
+      );
+
+      mockAccounts.push({
+        id: 'acc_1',
+        userId: 'user_1',
+        name: 'Quiver Savings',
+        type: 'savings',
+        balance: '1000.00',
+      });
+
+      const res = await computeGoalProjections('user_1', {
+        monthlyInflow: 500,
+        projectionMonths: 24,
+      });
+
+      // Active waterfall projection is untouched by completed goals
+      expect(res.totalMonthlyInflow).toBe(500);
+      expect(res.accounts.length).toBe(1);
+      expect(res.accounts[0].goals.length).toBe(1);
+      expect(res.accounts[0].goals[0].goalId).toBe('g_active');
+      expect(res.accounts[0].goals[0].monthsToFund).toBe(4);
+      expect(res.accounts[0].goals[0].createdAt).toBe('2026-05-01');
+      expect(res.accounts[0].points[0].goalAllocations['g_done_past_target']).toBeUndefined();
+
+      // Completed goals are populated with resolved achievedDate, accountName, 100% allocatedAmount, and negative monthsToFund
+      expect(res.completedGoals?.length).toBe(2);
+      const pastTarget = res.completedGoals!.find((g) => g.goalId === 'g_done_past_target')!;
+      expect(pastTarget.status).toBe('completed');
+      expect(pastTarget.accountName).toBe('Quiver Savings');
+      expect(pastTarget.allocatedAmount).toBe(2500);
+      expect(pastTarget.achievedDate).toBe('2026-03');
+      expect(pastTarget.projectedFundDate).toBe('2026-03');
+      expect(pastTarget.monthsToFund).toBe(-4);
+      expect(pastTarget.fundingStartMonth).toBe(-8);
+      expect(pastTarget.isFunded).toBe(true);
+      expect(pastTarget.willFund).toBe(true);
+
+      const early = res.completedGoals!.find((g) => g.goalId === 'g_done_early')!;
+      expect(early.accountName).toBeNull();
+      expect(early.achievedDate).toBe('2026-04');
+      expect(early.monthsToFund).toBe(-3);
+      expect(early.fundingStartMonth).toBe(-6);
+    });
+
+    it('sets achievedDate in the past for active funded goals with a past targetDate', async () => {
+      mockGoals.push({
+        id: 'g_ef',
+        userId: 'user_1',
+        name: 'Emergency Reserve',
+        type: 'savings',
+        linkedAccountId: 'acc_ef',
+        targetAmount: '10000',
+        targetDate: '2025-12-31',
+        percentage: '100',
+        reserve: '0',
+        sortOrder: 1,
+        status: 'active',
+      });
+
+      mockAccounts.push({
+        id: 'acc_ef',
+        userId: 'user_1',
+        name: 'Emergency HYSA',
+        type: 'savings',
+        balance: '10000.00',
+      });
+
+      const res = await computeGoalProjections('user_1', {
+        monthlyInflow: 0,
+        projectionMonths: 12,
+      });
+
+      const g = res.accounts[0].goals[0];
+      expect(g.isFunded).toBe(true);
+      expect(g.achievedDate).toBe('2025-12');
+      expect(g.status).toBe('active');
+    });
   });
 });
