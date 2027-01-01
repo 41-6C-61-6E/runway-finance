@@ -778,6 +778,13 @@
       "when": 1798761378131,
       "tag": "0110_nappy_selene",
       "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1798764611825,
+      "tag": "0111_goal_allocation_text_columns",
+      "breakpoints": true
     }
   ]
 }

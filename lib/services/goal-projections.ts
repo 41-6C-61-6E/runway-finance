@@ -3,7 +3,12 @@ import { financialGoals, accounts, accountSnapshots, goalAllocationHistory } fro
 import { and, eq, asc, gte, inArray } from 'drizzle-orm';
 import { getSessionDEK } from '@/lib/crypto-context';
 import { decryptField, decryptRows } from '@/lib/crypto';
-import { addMonthsYM, calcDynamicProjectionMonths, getEffectiveSpendOnCompletion } from '@/lib/utils/goals';
+import {
+  addMonthsYM,
+  calcDynamicProjectionMonths,
+  getEffectiveSpendOnCompletion,
+  getMonthsUntilDate,
+} from '@/lib/utils/goals';
 import { isLiabilityAccount } from '@/lib/utils/account-scope';
 import type {
   AccountProjection,
@@ -25,6 +30,45 @@ export type {
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+function toUTCDateString(val: string | Date | null | undefined): string | null {
+  if (!val) return null;
+  if (val instanceof Date) {
+    return isNaN(val.getTime()) ? null : val.toISOString().split('T')[0];
+  }
+  const str = String(val).trim();
+  if (!str) return null;
+  const datePart = str.split('T')[0];
+  if (/^\d{4}-\d{2}-\d{2}$/.test(datePart)) {
+    return datePart;
+  }
+  const parsed = new Date(str);
+  return isNaN(parsed.getTime()) ? null : parsed.toISOString().split('T')[0];
+}
+
+function toUTCYearMonth(val: string | Date | null | undefined): string | null {
+  const dateStr = toUTCDateString(val);
+  if (dateStr) return dateStr.slice(0, 7);
+  if (typeof val === 'string' && /^\d{4}-\d{2}$/.test(val.trim())) {
+    return val.trim();
+  }
+  return null;
+}
+
+function resolveCompletedAchievedYM(
+  targetDate: string | Date | null | undefined,
+  updatedAt: string | Date | null | undefined,
+  todayYM: string
+): string {
+  const rawTargetYM = toUTCYearMonth(targetDate);
+  const rawUpdatedYM = toUTCYearMonth(updatedAt);
+  const validTargetYM = rawTargetYM && rawTargetYM <= todayYM ? rawTargetYM : null;
+  const validUpdatedYM = rawUpdatedYM && rawUpdatedYM <= todayYM ? rawUpdatedYM : null;
+  if (validTargetYM && validUpdatedYM) {
+    return validTargetYM <= validUpdatedYM ? validTargetYM : validUpdatedYM;
+  }
+  return validTargetYM ?? validUpdatedYM ?? todayYM;
 }
 
 function median(values: number[]): number {
@@ -170,6 +214,7 @@ interface InternalGoalDef {
   reserve: number;
   sortOrder: number;
   targetDate: string | null;
+  createdAt: string | null;
   spendOnCompletion: boolean;
   expectedAnnualReturn: number;
   monthlyContribution: number;
@@ -199,6 +244,7 @@ export async function computeGoalProjections(
 
   const decryptedGoals = await decryptRows('financial_goals', goals, resolvedDek);
   const activeGoals = decryptedGoals.filter((g) => g.status === 'active');
+  const completedRaw = decryptedGoals.filter((g) => g.status === 'completed');
   const projectionMonths = overrides?.projectionMonths ?? calcDynamicProjectionMonths(activeGoals);
 
   const goalsByAccount = new Map<string, typeof activeGoals>();
@@ -217,12 +263,19 @@ export async function computeGoalProjections(
   const now = new Date();
   const startYear = now.getUTCFullYear();
   const startMonth = now.getUTCMonth() + 1;
+  const todayYM = addMonthsYM(startYear, startMonth, 0);
 
-  // Batch fetch all referenced accounts
-  const accountIds = Array.from(goalsByAccount.keys());
+  // Batch fetch all referenced accounts (active and completed so completed goals resolve accountName)
+  const activeAccountIds = Array.from(goalsByAccount.keys());
+  const allAccountIds = Array.from(
+    new Set([
+      ...activeAccountIds,
+      ...completedRaw.map((g) => g.linkedAccountId).filter((id): id is string => Boolean(id)),
+    ])
+  );
   const accountMap = new Map<string, { id: string; name: string; balance: number; type: string; interestRate: number }>();
 
-  if (accountIds.length > 0) {
+  if (allAccountIds.length > 0) {
     const rawAccounts = await getDb()
       .select({
         id: accounts.id,
@@ -234,11 +287,12 @@ export async function computeGoalProjections(
       .from(accounts)
       .where(and(
         eq(accounts.userId, userId),
-        inArray(accounts.id, accountIds)
+        inArray(accounts.id, allAccountIds)
       ));
 
+    const allAccountIdSet = new Set(allAccountIds);
     for (const acc of rawAccounts) {
-      if (!goalsByAccount.has(acc.id)) continue;
+      if (!allAccountIdSet.has(acc.id)) continue;
       const balance = parseFloat(await decryptField(acc.balance, resolvedDek)) || 0;
       const name = await decryptField(acc.name, resolvedDek);
       let interestRate = 0;
@@ -309,6 +363,7 @@ export async function computeGoalProjections(
         reserve: Math.max(0, parseFloat(g.reserve) || 0),
         sortOrder: g.sortOrder ?? 0,
         targetDate: g.targetDate ? String(g.targetDate).split('T')[0] : null,
+        createdAt: toUTCDateString(g.createdAt),
         spendOnCompletion: getEffectiveSpendOnCompletion({
           type: g.type,
           spendOnCompletion: g.spendOnCompletion,
@@ -698,6 +753,12 @@ export async function computeGoalProjections(
 
       const fundDate =
         fundMonth !== undefined ? addMonthsYM(startYear, startMonth, fundMonth) : null;
+      const targetYM = toUTCYearMonth(g.targetDate);
+      const achievedDate = isFunded
+        ? targetYM && targetYM < todayYM
+          ? targetYM
+          : todayYM
+        : null;
 
       return {
         goalId: g.goalId,
@@ -721,6 +782,9 @@ export async function computeGoalProjections(
         dependsOnGoalId: goalDependsOn.get(g.goalId) ?? null,
         isFunded,
         willFund: fundMonth !== undefined,
+        status: 'active',
+        createdAt: g.createdAt,
+        achievedDate,
       };
     });
 
@@ -834,6 +898,13 @@ export async function computeGoalProjections(
 
     const fundingStartMonth =
       isFunded || willFund || currentAmount > 0 || monthlyContribution > 0 ? 0 : null;
+    const targetDateStr = g.targetDate ? String(g.targetDate).split('T')[0] : null;
+    const targetYM = toUTCYearMonth(targetDateStr);
+    const achievedDate = isFunded
+      ? targetYM && targetYM < todayYM
+        ? targetYM
+        : todayYM
+      : null;
 
     return {
       goalId: g.id,
@@ -847,7 +918,7 @@ export async function computeGoalProjections(
       percentage: 100,
       reserve: 0,
       sortOrder: g.sortOrder ?? 0,
-      targetDate: g.targetDate ? String(g.targetDate).split('T')[0] : null,
+      targetDate: targetDateStr,
       spendOnCompletion,
       expectedAnnualReturn,
       monthlyContribution,
@@ -857,12 +928,69 @@ export async function computeGoalProjections(
       dependsOnGoalId: null,
       isFunded,
       willFund,
+      status: 'active',
+      createdAt: toUTCDateString(g.createdAt),
+      achievedDate,
+    };
+  });
+
+  // Build historical entries for completed goals without affecting active waterfall projections
+  const completedGoals: GoalProjection[] = completedRaw.map((g) => {
+    const targetAmount = Math.max(0, parseFloat(g.targetAmount) || 0);
+    const initialAmount = Math.max(0, parseFloat(g.initialAmount ?? '0') || 0);
+    const currentAmount = Math.max(0, parseFloat(g.currentAmount) || 0);
+    const persistedAllocated = Math.max(0, parseFloat(g.allocatedAmount ?? '0') || 0);
+    const allocatedAmount =
+      g.type === 'payoff'
+        ? targetAmount
+        : Math.max(persistedAllocated, currentAmount, targetAmount);
+    const targetDateStr = g.targetDate ? String(g.targetDate).split('T')[0] : null;
+    const createdAt = toUTCDateString(g.createdAt);
+    const achievedDate = resolveCompletedAchievedYM(g.targetDate, g.updatedAt, todayYM);
+    const monthsToFund = Math.min(0, getMonthsUntilDate(achievedDate, now) ?? 0);
+    const createdMonths = createdAt ? getMonthsUntilDate(createdAt, now) : null;
+    const fundingStartMonth =
+      createdMonths !== null && createdMonths < monthsToFund ? createdMonths : monthsToFund;
+    const spendOnCompletion = getEffectiveSpendOnCompletion({
+      type: g.type,
+      spendOnCompletion: g.spendOnCompletion,
+    });
+
+    return {
+      goalId: g.id,
+      goalName: g.name,
+      type: g.type,
+      linkedAccountId: g.linkedAccountId ?? null,
+      accountName: g.linkedAccountId ? (accountMap.get(g.linkedAccountId)?.name ?? null) : null,
+      targetAmount,
+      allocatedAmount,
+      initialAmount,
+      percentage:
+        g.percentage !== undefined && g.percentage !== null && g.percentage !== ''
+          ? Math.max(0, Math.min(100, parseFloat(g.percentage) || 0))
+          : 100,
+      reserve: Math.max(0, parseFloat(g.reserve) || 0),
+      sortOrder: g.sortOrder ?? 0,
+      targetDate: targetDateStr,
+      spendOnCompletion,
+      expectedAnnualReturn: Math.max(0, parseFloat(g.expectedAnnualReturn ?? '0') || 0),
+      monthlyContribution: Math.max(0, parseFloat(g.monthlyContribution ?? '0') || 0),
+      projectedFundDate: achievedDate,
+      fundingStartMonth,
+      monthsToFund,
+      dependsOnGoalId: null,
+      isFunded: true,
+      willFund: true,
+      status: 'completed',
+      createdAt,
+      achievedDate,
     };
   });
 
   return {
     accounts: accountProjections,
     unlinkedGoals,
+    completedGoals,
     totalMonthlyInflow,
     lookbackMonths,
     projectionMonths,

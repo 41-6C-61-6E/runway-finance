@@ -239,5 +239,53 @@ describe('API Route: /api/financial-goals', () => {
       expect(lastUpdatedSet.expectedAnnualReturn).toBe('7.5');
       expect(lastUpdatedSet.monthlyContribution).toBe('500.00');
     });
+
+    it('marks a linked goal completed and persists allocatedAmount and currentAmount', async () => {
+      const { getGoalAllocation } = await import('@/lib/services/goal-allocation');
+      vi.mocked(getGoalAllocation).mockResolvedValueOnce({
+        goalId: 'goal_linked',
+        goalName: 'Tacoma Camper Shell',
+        type: 'savings',
+        linkedAccountId: 'acc_quiver',
+        accountName: 'Quiver Savings',
+        accountBalance: 12500,
+        percentage: 100,
+        reserve: 0,
+        targetAmount: 15000,
+        desiredAllocation: 12500,
+        allocatedAmount: 12500,
+        remainingOnAccount: 0,
+        isUnderfunded: false,
+        sortOrder: 1,
+        status: 'active',
+      });
+
+      mockGoals.push({
+        id: 'goal_linked',
+        userId: 'test-user-id',
+        name: 'Tacoma Camper Shell',
+        type: 'savings',
+        targetAmount: '15000.00',
+        currentAmount: '10000.00',
+        allocatedAmount: '10000.00',
+        linkedAccountId: 'acc_quiver',
+        status: 'active',
+      });
+
+      const req = new NextRequest('http://localhost:3000/api/financial-goals', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'goal_linked',
+          status: 'completed',
+        }),
+      });
+
+      const res = await PATCH(req);
+      expect(res.status).toBe(200);
+      expect(lastUpdatedSet.status).toBe('completed');
+      expect(lastUpdatedSet.allocatedAmount).toBe('12500.00');
+      expect(lastUpdatedSet.currentAmount).toBe('12500.00');
+    });
   });
 });

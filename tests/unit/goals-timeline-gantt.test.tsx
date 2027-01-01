@@ -238,6 +238,33 @@ const mockProjectionResult: ProjectionsResult = {
     },
   ],
   unlinkedGoals: [],
+  completedGoals: [
+    {
+      goalId: 'g_surf_quiver',
+      goalName: 'Custom Surfboard Quiver',
+      type: 'savings',
+      linkedAccountId: 'acc_quiver',
+      accountName: 'Quiver Savings',
+      targetAmount: 2500,
+      allocatedAmount: 2500,
+      initialAmount: 0,
+      percentage: 100,
+      reserve: 0,
+      sortOrder: 0,
+      targetDate: '2026-06-01',
+      spendOnCompletion: true,
+      expectedAnnualReturn: 0,
+      monthlyContribution: 0,
+      projectedFundDate: '2026-06',
+      fundingStartMonth: -6,
+      monthsToFund: -6,
+      dependsOnGoalId: null,
+      isFunded: true,
+      willFund: true,
+      status: 'completed',
+      achievedDate: '2026-06',
+    },
+  ],
 };
 
 vi.mock('@/lib/queries/goals', () => ({
@@ -296,23 +323,29 @@ describe('MilestonesProjections Hybrid Gantt & Account Cashflow', () => {
   it('renders clean hybrid Gantt rows, status pills, and waterfall group headers', () => {
     renderTimeline();
 
-    // Goal titles & status pills
+    // Goal titles & status pills (completed + active)
+    expect(screen.getAllByText('Custom Surfboard Quiver').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Tacoma Camper Shell').length).toBeGreaterThan(0);
     expect(screen.getAllByText('New Longboard').length).toBeGreaterThan(0);
     expect(screen.getAllByText('6-Month Emergency Reserve').length).toBeGreaterThan(0);
     expect(screen.getAllByText('FIRE Bridge Fund').length).toBeGreaterThan(0);
 
-    // Status pills: 4mo early, 1mo behind, Funded, 10+ yrs
+    // Status pills: Achieved, 4mo early, 1mo behind, Funded, 10+ yrs
+    expect(screen.getAllByText('Achieved').length).toBeGreaterThan(0);
     expect(screen.getAllByText('4mo early').length).toBeGreaterThan(0);
     expect(screen.getAllByText('1mo behind').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Funded').length).toBeGreaterThan(0);
     expect(screen.getAllByText('10+ yrs').length).toBeGreaterThan(0);
 
-    // Multi-goal waterfall priority header is present ONLY on multi-goal account
+    // Past dates and Today render on the single-row axis
+    expect(screen.getByText('Today')).toBeTruthy();
+    expect(screen.getAllByText("Jun '26").length).toBeGreaterThan(0);
+
+    // Multi-goal waterfall priority header is present ONLY on multi-active-goal account
     expect(screen.getAllByText(/Waterfall priority/i).length).toBe(1);
 
-    // Unified Gantt bars & cross-row dependency arrows render
-    expect(screen.getAllByTestId('gantt-bar').length).toBe(4);
+    // Unified Gantt bars (1 completed + 4 active) & cross-row dependency arrows render
+    expect(screen.getAllByTestId('gantt-bar').length).toBe(5);
     expect(screen.getAllByTestId('gantt-dependency-arrow').length).toBe(1);
     expect(screen.getAllByText(/After: Tacoma Camper Shell/i).length).toBeGreaterThan(0);
 
@@ -339,6 +372,7 @@ describe('MilestonesProjections Hybrid Gantt & Account Cashflow', () => {
     fireEvent.click(screen.getByRole('button', { name: '1Y' }));
     expect(screen.getByRole('button', { name: '1Y' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByText('Today')).toBeTruthy();
+    expect(screen.getAllByText("Dec '25").length).toBeGreaterThan(0);
 
     fireEvent.click(screen.getByRole('button', { name: '10Y' }));
     expect(screen.getByRole('button', { name: '10Y' }).getAttribute('aria-pressed')).toBe('true');
