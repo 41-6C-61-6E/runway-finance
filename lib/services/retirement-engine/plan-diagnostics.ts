@@ -51,6 +51,9 @@ export interface StrategyComparisonItem {
 export interface PlanAuditReport {
   score: number;
   grade: 'A+' | 'A' | 'A-' | 'B+' | 'B' | 'C' | 'D' | 'F';
+  peakWithdrawalRate: number;
+  statusLabel: string;
+  statusDescription: string;
   diagnostics: PlanDiagnostic[];
   strategyComparison: StrategyComparisonItem[];
   activeStrategyId: StrategyComparisonItem['id'];
@@ -146,7 +149,12 @@ export function compareWithdrawalStrategies(basePlan: EnginePlan): StrategyCompa
         (y.drawdownsByType?.taxable || 0) +
         (y.drawdownsByType?.roth || 0) +
         (y.drawdownsByType?.cash || 0) +
-        (y.drawdownsByType?.hsa || 0);
+        (y.drawdownsByType?.hsa || 0) +
+        (y.taxDrawdownsByType?.traditional || 0) +
+        (y.taxDrawdownsByType?.taxable || 0) +
+        (y.taxDrawdownsByType?.roth || 0) +
+        (y.taxDrawdownsByType?.cash || 0) +
+        (y.taxDrawdownsByType?.hsa || 0);
       totalRealizedIncome += (y.grossIncome || 0) + drawdowns;
     }
 
@@ -343,6 +351,24 @@ export function runPlanDiagnostics(
     });
   }
 
+  // Shadowed Social Security event notice when Profile PIA takes precedence
+  const shadowedSsEvents = enginePlan.events.filter((e) => {
+    if (e.category !== 'income' || e.type !== 'social_security') return false;
+    return e.owner === 'spouse'
+      ? (enginePlan.spouseSsMonthlyAmount || 0) > 0
+      : (enginePlan.primarySsMonthlyAmount || 0) > 0;
+  });
+  if (shadowedSsEvents.length > 0) {
+    diagnostics.push({
+      id: 'shadowed-ss-event',
+      severity: 'info',
+      category: 'data_integrity',
+      title: `${shadowedSsEvents.length} Manual Social Security Event${shadowedSsEvents.length > 1 ? 's' : ''} Suppressed`,
+      description: `${shadowedSsEvents.map((e) => `"${e.name}"`).join(', ')} ${shadowedSsEvents.length > 1 ? 'are' : 'is'} ignored by the engine because your Profile Social Security PIA estimate takes precedence.`,
+      recommendation: 'Remove duplicate manual Social Security events under Settings -> Details to keep your plan uncluttered.',
+    });
+  }
+
   // Missing Social Security benefit notice
   const hasSsEvent = enginePlan.events.some((e) => e.type === 'social_security');
   const hasWorkingIncome = (enginePlan.primarySalary || 0) > 0 || currentAge < 67;
@@ -358,6 +384,18 @@ export function runPlanDiagnostics(
   }
 
   // ── 2. Longevity & Shortfall Checks ─────────────────────────────────────────
+  const retiredRates = simOutput.yearlyResults
+    .filter((y) => y.primaryAge >= enginePlan.retirementAge)
+    .map((y) => {
+      const discDeficit = y.discretionaryDeficitWithdrawn ?? y.deficitWithdrawn ?? 0;
+      const nw = y.netWorth || 0;
+      if (discDeficit > 0 && nw + discDeficit > 0) {
+        return Math.round(((discDeficit / (nw + discDeficit)) * 100) * 10) / 10;
+      }
+      return 0;
+    });
+  const peakWithdrawalRate = Math.max(0, ...retiredRates);
+
   const totalShortfallReal = simOutput.yearlyResults.reduce(
     (s, y, idx) => s + (y.shortfall || 0) / disc(idx),
     0
@@ -372,15 +410,37 @@ export function runPlanDiagnostics(
       description: `Under current assumptions, assets reach $0 at age ${simOutput.depletionAge ?? enginePlan.lifeExpectancyAge} with ${totalShortfallReal > 0 ? `$${Math.round(totalShortfallReal).toLocaleString()} in real unfunded shortfalls` : 'zero legacy'}.`,
       recommendation: 'Delay retirement age by 1–3 years, reduce discretionary retirement spending, or increase pre-retirement savings rate.',
     });
-  } else if (totalShortfallReal > 1000 && enginePlan.settings?.allowPenaltyWithdrawals === false) {
-    diagnostics.push({
-      id: 'unfunded-shortfall-blocked-penalty',
-      severity: 'warning',
-      category: 'longevity',
-      title: 'Early-Retirement Cashflow Shortfall (Penalties Blocked)',
-      description: `Strict penalty avoidance ("Block Penalized Early Withdrawals") leaves $${Math.round(totalShortfallReal).toLocaleString()} in real unfunded expenses before age 59.5.`,
-      recommendation: 'Build a larger taxable/Roth-conversion bridge or enable Rule 72(t) SEPP / early drawdown flexibility.',
-    });
+  } else {
+    if (peakWithdrawalRate > 5.5) {
+      diagnostics.push({
+        id: 'elevated-withdrawal-rate',
+        severity: 'warning',
+        category: 'longevity',
+        title: `Elevated Peak Withdrawal Rate (${peakWithdrawalRate.toFixed(1)}%)`,
+        description: `Peak discretionary portfolio withdrawal rate reaches ${peakWithdrawalRate.toFixed(1)}%, exceeding the 5.5% threshold and increasing sequence-of-returns risk.`,
+        recommendation: 'Delay retirement by 1–2 years, increase pre-retirement savings, or trim early-retirement spending to bring peak drawdown closer to 4%.',
+      });
+    } else if (peakWithdrawalRate > 3.8) {
+      diagnostics.push({
+        id: 'moderate-withdrawal-rate',
+        severity: 'opportunity',
+        category: 'longevity',
+        title: `Peak Withdrawal Rate (${peakWithdrawalRate.toFixed(1)}%) Above 3.8% Buffer`,
+        description: `Peak discretionary drawdown reaches ${peakWithdrawalRate.toFixed(1)}%. While generally sustainable near the 4% rule, reducing it below 3.8% adds extra sequence-of-returns cushion.`,
+        recommendation: 'Consider modest savings increases or flexible spending guardrails during early retirement bridge years.',
+      });
+    }
+
+    if (totalShortfallReal > 1000 && enginePlan.settings?.allowPenaltyWithdrawals === false) {
+      diagnostics.push({
+        id: 'unfunded-shortfall-blocked-penalty',
+        severity: 'warning',
+        category: 'longevity',
+        title: 'Early-Retirement Cashflow Shortfall (Penalties Blocked)',
+        description: `Strict penalty avoidance ("Block Penalized Early Withdrawals") leaves $${Math.round(totalShortfallReal).toLocaleString()} in real unfunded expenses before age 59.5.`,
+        recommendation: 'Build a larger taxable/Roth-conversion bridge or enable Rule 72(t) SEPP / early drawdown flexibility.',
+      });
+    }
   }
 
   // ── 3. Strategy Comparison & Optimization ─────────────────────────────────
@@ -429,20 +489,24 @@ export function runPlanDiagnostics(
     });
   }
 
-  // Bridge adequacy metrics for early retirees (< 59.5)
+  // Bridge adequacy metrics for early retirees (< 59.5) — count only penalty-free Roth basis, not earnings
   const yearsBefore59_5 = Math.max(0, 59.5 - enginePlan.retirementAge);
   const targetIdxAtRetire = Math.max(
     0,
     simOutput.yearlyResults.findIndex((y) => y.primaryAge >= enginePlan.retirementAge)
   );
-  const retireYr = simOutput.yearlyResults[targetIdxAtRetire];
-  const retireDf = disc(targetIdxAtRetire);
-  const penaltyFreeAtRetirementReal = retireYr
-    ? ((retireYr.portfolioBreakdown.cash || 0) +
-        (retireYr.portfolioBreakdown.taxable || 0) +
-        (retireYr.portfolioBreakdown.taxFree || 0)) /
-      retireDf
+  const bridgeIdx = targetIdxAtRetire > 0 ? targetIdxAtRetire - 1 : 0;
+  const bridgeYr = simOutput.yearlyResults[bridgeIdx];
+  const bridgeDf = disc(bridgeIdx);
+  const penaltyFreeAtRetirementNominal = bridgeYr
+    ? (bridgeYr.accountBalances || []).reduce((sum, acc) => {
+        const cat = acc.category || getAccountCategory(acc.type);
+        if (cat === 'cash' || cat === 'taxable') return sum + Math.max(0, acc.balance);
+        if (cat === 'taxFree') return sum + Math.min(Math.max(0, acc.balance), Math.max(0, acc.costBasis || 0));
+        return sum;
+      }, 0)
     : 0;
+  const penaltyFreeAtRetirementReal = penaltyFreeAtRetirementNominal / bridgeDf;
   const yearsCovered =
     totalAnnualExpensesReal > 0 ? penaltyFreeAtRetirementReal / totalAnnualExpensesReal : yearsBefore59_5;
   const requiredBridgeYears = Math.min(5, Math.ceil(yearsBefore59_5));
@@ -456,6 +520,40 @@ export function runPlanDiagnostics(
       description: `Retiring at age ${enginePlan.retirementAge} leaves ${yearsBefore59_5.toFixed(1)} years before 59.5. A 5-year Roth Conversion Ladder requires at least ${requiredBridgeYears} years of penalty-free cash, taxable brokerage, or Roth basis.`,
       recommendation: 'Direct surplus savings to a Taxable Brokerage or Roth IRA, or prepare a Rule 72(t) SEPP distribution schedule.',
     });
+  }
+
+  // Former-employer 401(k) rollover opportunity when retiring under Rule of 55 (ages 55–59.4)
+  if (enginePlan.retirementAge >= 55 && enginePlan.retirementAge < 59.5) {
+    const employerPlans = enginePlan.accounts.filter((a) => {
+      const t = (a.type || '').toLowerCase();
+      return (t.includes('401k') || t.includes('403b')) && a.balance > 0;
+    });
+    const hasActivePlan = employerPlans.some(
+      (a) =>
+        a.ruleOf55Eligible === true ||
+        (a.ruleOf55Eligible !== false &&
+          Boolean(a.contributionMode && a.contributionMode !== 'none') &&
+          (a.contributionMode === 'maximize' || Number(a.contributionValue || 0) > 0))
+    );
+    const frozenPriorPlans = employerPlans.filter((a) => {
+      if (a.ruleOf55Eligible === true) return false;
+      if (a.ruleOf55Eligible === false) return true;
+      return !(
+        Boolean(a.contributionMode && a.contributionMode !== 'none') &&
+        (a.contributionMode === 'maximize' || Number(a.contributionValue || 0) > 0)
+      );
+    });
+    const frozenBal = frozenPriorPlans.reduce((s, a) => s + a.balance, 0);
+    if (hasActivePlan && frozenPriorPlans.length > 0 && frozenBal > 10000) {
+      diagnostics.push({
+        id: 'rule-of-55-rollover-opportunity',
+        severity: 'opportunity',
+        category: 'early_penalties',
+        title: `Roll Over $${Math.round(frozenBal).toLocaleString()} in Former 401(k)s for Rule of 55`,
+        description: `Frozen prior-employer plans (${frozenPriorPlans.map((a) => a.name).join(', ')}) do not qualify for Rule of 55 penalty-free withdrawals under IRC § 72(t).`,
+        recommendation: 'If your active employer 401(k) accepts incoming rollovers, consolidating prior 401(k) balances before separating at age 55+ unlocks penalty-free access.',
+      });
+    }
   }
 
   // Optimal withdrawal strategy recommendation
@@ -548,7 +646,12 @@ export function runPlanDiagnostics(
     0
   );
   if (totalIrmaaReal >= 1500) {
-    const firstIrmaa = simOutput.yearlyResults.find((y) => y.irmaaNotice && y.irmaaNotice.tier > 0);
+    const firstIrmaa = simOutput.yearlyResults.find(
+      (y) =>
+        y.irmaaNotice &&
+        y.irmaaNotice.tier > 0 &&
+        (y.primaryAge >= 63 || (y.spouseAge !== undefined && y.spouseAge >= 63))
+    );
     const guardOff = !enginePlan.settings?.avoidIrmaaCliffs;
     diagnostics.push({
       id: 'irmaa-cliff-breach',
@@ -677,6 +780,19 @@ export function runPlanDiagnostics(
     });
   }
 
+  // Unallocated working-year cash flow notice
+  const yr0Unallocated = simOutput.yearlyResults[0]?.unallocatedCashFlow ?? 0;
+  if (isWorkingNow && !enginePlan.settings?.sweepAccumulationSurplus && yr0Unallocated > 10000) {
+    diagnostics.push({
+      id: 'unallocated-working-surplus',
+      severity: 'info',
+      category: 'contributions',
+      title: `$${Math.round(yr0Unallocated).toLocaleString()}/yr Unallocated Working-Year Cash Flow`,
+      description: 'Accumulation years only invest explicitly configured per-account contributions; leftover free cash flow is not swept into investments.',
+      recommendation: 'Add or increase account contributions under Settings -> Details, or enable "Sweep Unallocated Working-Year Cash Surplus" under Settings -> Rates.',
+    });
+  }
+
   // High-interest debt check
   const highAprDebts = enginePlan.liabilities.filter((l) => l.balance > 0 && l.interestRate >= 7.5);
   if (highAprDebts.length > 0) {
@@ -736,9 +852,31 @@ export function runPlanDiagnostics(
   else if (score >= 55) grade = 'C';
   else grade = 'D';
 
+  let statusLabel: string;
+  let statusDescription: string;
+  if (!simOutput.success || simOutput.depletionAge !== undefined) {
+    statusLabel = 'High Risk / Depletes';
+    statusDescription = `Portfolio depletes at age ${simOutput.depletionAge ?? enginePlan.retirementAge} (${score}/100)`;
+  } else if (grade === 'A+' || grade === 'A') {
+    statusLabel = 'Optimal Health';
+    statusDescription = `${score}/100 readiness • Peak drawdown ${peakWithdrawalRate.toFixed(1)}% with strong legacy buffer`;
+  } else if (grade === 'A-' || grade === 'B+' || grade === 'B') {
+    statusLabel = 'Sustainable Plan';
+    statusDescription = `${score}/100 readiness • Peak drawdown ${peakWithdrawalRate.toFixed(1)}% • ${diagnostics.length} audit ${diagnostics.length === 1 ? 'note' : 'notes'}`;
+  } else if (grade === 'C') {
+    statusLabel = 'Elevated Risk';
+    statusDescription = `${score}/100 readiness • Peak drawdown ${peakWithdrawalRate.toFixed(1)}% with audit warnings`;
+  } else {
+    statusLabel = 'Needs Attention';
+    statusDescription = `${score}/100 readiness • Resolve critical audit items to strengthen plan`;
+  }
+
   return {
     score,
     grade,
+    peakWithdrawalRate,
+    statusLabel,
+    statusDescription,
     diagnostics,
     strategyComparison,
     activeStrategyId,

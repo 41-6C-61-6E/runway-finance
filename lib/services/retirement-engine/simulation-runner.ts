@@ -171,6 +171,35 @@ export function runRetirementSimulation(
     liabilitiesState[liab.id] = { ...liab };
   }
 
+  // Track whether each owner has an actively-contributed 401(k)/403(b) so Rule of 55
+  // auto-infers only the active employer plan instead of frozen former-employer 401(k)s.
+  const hasActive401kByOwner: Record<string, boolean> = {};
+  for (const acc of eligibleAccounts) {
+    const t = (acc.type || '').toLowerCase();
+    if (!(t.includes('401k') || t.includes('403b'))) continue;
+    const isActivelyContributed =
+      Boolean(acc.contributionMode && acc.contributionMode !== 'none') &&
+      (acc.contributionMode === 'maximize' || Number(acc.contributionValue || 0) > 0);
+    if (isActivelyContributed) {
+      hasActive401kByOwner[acc.owner || 'primary'] = true;
+    }
+  }
+
+  const isAccountRuleOf55Eligible = (acc: EngineAccount): boolean => {
+    const t = (acc.type || '').toLowerCase();
+    if (!(t.includes('401k') || t.includes('403b'))) return false;
+    if (acc.ruleOf55Eligible === true) return true;
+    if (acc.ruleOf55Eligible === false) return false;
+    const owner = acc.owner || 'primary';
+    if (hasActive401kByOwner[owner]) {
+      return (
+        Boolean(acc.contributionMode && acc.contributionMode !== 'none') &&
+        (acc.contributionMode === 'maximize' || Number(acc.contributionValue || 0) > 0)
+      );
+    }
+    return true;
+  };
+
   const yearlyResults: YearlySimulationResult[] = [];
   let depletionAge: number | undefined;
 
@@ -469,6 +498,8 @@ export function runRetirementSimulation(
 
     // 3. Pre-Tax Savings Contributions (Traditional 401k, Traditional IRA, HSA)
     let surplusSaved = 0;
+    let employeeContribsThisYear = 0;
+    let unallocatedCashFlow = 0;
     let totalPreTaxContrib = 0;
     let hsaPreTaxContrib = 0;
     const sortedFlows = [...plan.flows].sort((a, b) => a.rank - b.rank);
@@ -549,6 +580,7 @@ export function runRetirementSimulation(
               totalHsaContrib += alloc;
             }
             surplusSaved += alloc;
+            employeeContribsThisYear += alloc;
 
             // Company match (pre-tax employer match goes to Traditional 401(k))
             if (origAcc.companyMatchRate != null && origAcc.companyMatchLimit != null) {
@@ -624,6 +656,7 @@ export function runRetirementSimulation(
               totalHsaContrib += alloc;
             }
             surplusSaved += alloc;
+            employeeContribsThisYear += alloc;
 
             if (flow.matchRate != null && flow.matchLimit != null) {
               const matchableContrib = Math.min(alloc, salaryBase * (flow.matchLimit / 100));
@@ -746,6 +779,7 @@ export function runRetirementSimulation(
     let shortfall = 0;
     const accountDrawdowns: AccountDrawdownDetail[] = [];
     const drawdownsByType = { cash: 0, taxable: 0, traditional: 0, roth: 0, hsa: 0 };
+    const taxDrawdownsByType = { cash: 0, taxable: 0, traditional: 0, roth: 0, hsa: 0 };
     const earlyWithdrawalWarnings: string[] = [];
     const earlyPenaltyDetails: { age: number; accountId: string; accountName: string; accountType: string; amount: number; penalty: number }[] = [];
     let rothConversionAmount = 0;
@@ -774,7 +808,7 @@ export function runRetirementSimulation(
         return acc.balance;
       }
       if (cat === 'taxDeferred') {
-        const isRuleOf55 = is401k && accOwnerAge >= ruleOf55PenAge && accOwnerRetirementAge >= ruleOf55PenAge;
+        const isRuleOf55 = isAccountRuleOf55Eligible(acc) && accOwnerAge >= ruleOf55PenAge && accOwnerRetirementAge >= ruleOf55PenAge;
         return (accOwnerAge >= ira401kPenAge || isRuleOf55) ? acc.balance : 0;
       }
       if (cat === 'taxFree') {
@@ -834,7 +868,7 @@ export function runRetirementSimulation(
 
       // Early Withdrawal Penalty check for Traditional accounts before ira401kPenAge
       if (cat === 'taxDeferred') {
-        const isRuleOf55 = is401k && accOwnerAge >= ruleOf55PenAge && accOwnerRetirementAge >= ruleOf55PenAge;
+        const isRuleOf55 = isAccountRuleOf55Eligible(acc) && accOwnerAge >= ruleOf55PenAge && accOwnerRetirementAge >= ruleOf55PenAge;
         if (accOwnerAge < ira401kPenAge && !isRuleOf55) {
           const penalty = actual * ira401kPenRate;
           earlyPenaltyTax += penalty;
@@ -1103,6 +1137,7 @@ export function runRetirementSimulation(
             }
             surplus -= alloc;
             surplusSaved += alloc;
+            employeeContribsThisYear += alloc;
 
             if (origAcc.companyMatchRate != null && origAcc.companyMatchLimit != null) {
               const matchLimitPct = origAcc.companyMatchLimit <= 1 ? origAcc.companyMatchLimit * 100 : origAcc.companyMatchLimit;
@@ -1180,8 +1215,24 @@ export function runRetirementSimulation(
             }
             surplus -= alloc;
             surplusSaved += alloc;
+            employeeContribsThisYear += alloc;
           }
         }
+      }
+
+      // Track unallocated working-year cash flow; sweep only when opted in via settings.sweepAccumulationSurplus
+      const rawUnallocated = Math.max(0, grossIncome - totalExpenses - taxesPaid - employeeContribsThisYear);
+      if (plan.settings?.sweepAccumulationSurplus === true && rawUnallocated > 0) {
+        const destAcc = getSurplusDestinationAccount();
+        destAcc.balance += rawUnallocated;
+        const destCat = getAccountCategory(destAcc.type);
+        if (destCat === 'taxable' || destCat === 'taxFree') {
+          destAcc.costBasis = (destAcc.costBasis || 0) + rawUnallocated;
+        }
+        surplusSaved += rawUnallocated;
+        unallocatedCashFlow = 0;
+      } else {
+        unallocatedCashFlow = rawUnallocated;
       }
 
       // Enforce mandatory RMDs in mixed-couple or past-RMD-age accumulation years and sweep proceeds without touching portfolio expenses
@@ -1779,6 +1830,11 @@ export function runRetirementSimulation(
           acc.costBasis = Math.max(0, acc.costBasis * (1 - w / acc.balance));
         }
         acc.balance = Math.max(0, acc.balance - w);
+        if (cat === 'cash') taxDrawdownsByType.cash += w;
+        else if (cat === 'taxable') taxDrawdownsByType.taxable += w;
+        else if (cat === 'taxDeferred') taxDrawdownsByType.traditional += w;
+        else if (cat === 'taxFree') taxDrawdownsByType.roth += w;
+        else if (cat === 'hsa') taxDrawdownsByType.hsa += w;
         remTaxDelta -= w;
         nonDivTaxesPaidSoFar += w;
       }
@@ -1805,36 +1861,44 @@ export function runRetirementSimulation(
     effectiveTaxRate = totalTaxBase > 0 ? ((taxesPaid + totalDivTax + earlyPenaltyTax) / totalTaxBase) * 100 : 0;
 
     // 5d. Compute MAGI & Queue IRMAA Surcharges for Year Y+2 (inflation-indexed with ruleScale)
-    // WS-02-F14: Check Medicare eligibility per spouse for IRMAA in payment year
+    // WS-02-F14: Only evaluate IRMAA when at least one spouse will be Medicare-eligible (65+) in Year Y+2 (i.e. lookback age >= 63)
     let irmaaTier = 0;
     let irmaaNotice: { tier: number; surcharge: number; magi: number; threshold: number } | undefined;
+    let medicareCountInPayYear = 0;
+    if (primaryAge + 2 >= 65) medicareCountInPayYear++;
+    if (
+      effectiveIsMfj &&
+      spouseAge !== undefined &&
+      spouseAge + 2 >= 65 &&
+      (!plan.spouseLifeExpectancyAge || spouseAge + 2 <= plan.spouseLifeExpectancyAge)
+    ) {
+      medicareCountInPayYear++;
+    }
     const irmaaList = rules.irmaaThresholds || [];
-    for (let idx = irmaaList.length - 1; idx >= 0; idx--) {
-      const tierObj = irmaaList[idx];
-      const baseLimit = effectiveIsMfj ? tierObj.magiJoint : tierObj.magiSingle;
-      const limit = baseLimit * ruleScale;
-      if (magi >= limit && limit > 0) {
-        irmaaTier = idx;
-        let medicareCountInPayYear = 0;
-        if (primaryAge + 2 >= 65) medicareCountInPayYear++;
-        if (effectiveIsMfj && spouseAge !== undefined && (spouseAge + 2 >= 65) && (!plan.spouseLifeExpectancyAge || (spouseAge + 2) <= plan.spouseLifeExpectancyAge)) {
-          medicareCountInPayYear++;
+    if (medicareCountInPayYear > 0) {
+      for (let idx = irmaaList.length - 1; idx >= 0; idx--) {
+        const tierObj = irmaaList[idx];
+        const baseLimit = effectiveIsMfj ? tierObj.magiJoint : tierObj.magiSingle;
+        const limit = baseLimit * ruleScale;
+        if (magi >= limit && limit > 0) {
+          irmaaTier = idx;
+          const annualSurcharge = (tierObj.partBMonthly + tierObj.partDMonthly) * 12 * medicareCountInPayYear * ruleScale;
+          irmaaSurchargeQueue[simYear + 2] = annualSurcharge;
+          irmaaNotice = {
+            tier: irmaaTier,
+            surcharge: annualSurcharge,
+            magi,
+            threshold: limit,
+          };
+          milestonesReached.push(`IRMAA Tier ${irmaaTier} Threshold Breached (MAGI $${Math.round(magi).toLocaleString()})`);
+          break;
         }
-        const annualSurcharge = (tierObj.partBMonthly + tierObj.partDMonthly) * 12 * (medicareCountInPayYear > 0 ? medicareCountInPayYear : 1) * ruleScale;
-        irmaaSurchargeQueue[simYear + 2] = annualSurcharge;
-        irmaaNotice = {
-          tier: irmaaTier,
-          surcharge: annualSurcharge,
-          magi,
-          threshold: limit,
-        };
-        milestonesReached.push(`IRMAA Tier ${irmaaTier} Threshold Breached (MAGI $${Math.round(magi).toLocaleString()})`);
-        break;
       }
     }
 
     // 5e. Compute ACA Healthcare Subsidy for Early Retirement (Age < HSA Penalty Age / 65)
     let acaSubsidy = 0;
+    const enforceAcaCliff = plan.settings?.enforceAcaCliff !== false;
     const hsaExemptAge = rules.earlyPenaltyRules?.hsaPenaltyAge ?? 65;
     if (isRetired && primaryAge < hsaExemptAge) {
       const acaRules = rules.acaRules || DEFAULT_2026_RULES.acaRules;
@@ -1843,7 +1907,7 @@ export function runRetirementSimulation(
       const fplPercent = (magi / fplHousehold) * 100;
 
       const subsTable = [...(rules.acaSubsidyTable || [])].sort((a, b) => a.fplPercent - b.fplPercent);
-      if (fplPercent >= 100 && subsTable.length > 0) {
+      if (fplPercent >= 100 && (!enforceAcaCliff || fplPercent <= 400) && subsTable.length > 0) {
         let premiumCapPct = subsTable[subsTable.length - 1].premiumCapPercent;
         if (fplPercent <= subsTable[0].fplPercent) {
           premiumCapPct = subsTable[0].premiumCapPercent;
@@ -2036,6 +2100,8 @@ export function runRetirementSimulation(
       accountBalances,
       accountDrawdowns,
       drawdownsByType,
+      taxDrawdownsByType,
+      unallocatedCashFlow,
       rothConversionAmount,
       rothBracketHeadroom,
       magi,

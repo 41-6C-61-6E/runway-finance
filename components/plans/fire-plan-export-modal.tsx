@@ -9,7 +9,7 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import { formatCurrency, formatDate, formatPlainPercent } from '@/lib/utils/format';
-import { buildEnginePlan } from '@/lib/utils/build-engine-plan';
+import { buildEnginePlan, type BuildEnginePlanOptions } from '@/lib/utils/build-engine-plan';
 import { getAccountCategory, runPlanDiagnostics, runRetirementSimulation } from '@/lib/services/retirement-engine';
 import { runMonteCarloSimulation } from '@/lib/services/monte-carlo';
 import { isFireEligibleAccount } from '@/lib/utils/account-scope';
@@ -47,6 +47,7 @@ export interface FirePlanExportModalProps {
   onOpenChange: (open: boolean) => void;
   plan: any;
   accounts: any[];
+  engineOptions?: BuildEnginePlanOptions;
 }
 
 export function FirePlanExportModal({
@@ -54,6 +55,7 @@ export function FirePlanExportModal({
   onOpenChange,
   plan,
   accounts,
+  engineOptions,
 }: FirePlanExportModalProps) {
   const [activeFormat, setActiveFormat] = useState<'pdf' | 'llm' | 'json'>('pdf');
   const [includeFullYearlyTable, setIncludeFullYearlyTable] = useState(true);
@@ -61,11 +63,13 @@ export function FirePlanExportModal({
   const [copiedJson, setCopiedJson] = useState(false);
   const printRef = useRef<HTMLDivElement>(null);
 
+  const hasWhatIfOverrides = Boolean(engineOptions && Object.keys(engineOptions).length > 0);
+
   // Compute engine plan and simulation results
   const enginePlan = useMemo(() => {
     if (!plan) return null;
-    return buildEnginePlan(plan);
-  }, [plan]);
+    return buildEnginePlan(plan, engineOptions);
+  }, [plan, engineOptions]);
 
   const simResults = useMemo(() => {
     if (!enginePlan) return null;
@@ -77,50 +81,7 @@ export function FirePlanExportModal({
     }
   }, [enginePlan]);
 
-  const mcResults = useMemo(() => {
-    if (!enginePlan) return null;
-    try {
-      return runMonteCarloSimulation(enginePlan, { numberOfTrials: 250, seed: 42 });
-    } catch {
-      return null;
-    }
-  }, [enginePlan]);
-
-  // Key stats
-  const currentYear = new Date().getFullYear();
-  const currentAge = plan?.primaryBirthYear ? currentYear - Number(plan.primaryBirthYear) : 40;
-  const retirementAge = Number(plan?.retirementAge) || 60;
-  const yearsToRetire = Math.max(0, retirementAge - currentAge);
-  const retirementYear = currentYear + yearsToRetire;
-
-  const initialNetWorth = simResults?.yearlyResults?.[0]?.netWorth ?? 0;
-  const retirementExpenses = useMemo(() => {
-    const evts = Array.isArray(plan?.events) ? plan.events : [];
-    const expEvts = evts.filter((e: any) => e.category === 'expense');
-    if (expEvts.length > 0) {
-      return expEvts.reduce(
-        (sum: number, e: any) => sum + (parseFloat(e.amount) || 0) * (e.frequency === 'monthly' ? 12 : 1),
-        0
-      );
-    }
-    return Number(plan?.annualRetirementExpenses) || 80000;
-  }, [plan?.events, plan?.annualRetirementExpenses]);
-  const fiMult = Number(plan?.fiTargetMultiplier) || 25;
-  const swr = 100 / fiMult;
-  const targetFireNumber = retirementExpenses * fiMult;
-  const projectedAtRetirement = simResults?.yearlyResults?.find((y) => y.primaryAge === retirementAge)?.netWorth ?? 0;
-  const infRateDecimal = (Number(plan?.settings?.fixedInflationRate ?? plan?.fixedInflationRate ?? 3.0) || 0) / 100;
-  const crossoverAge = simResults?.yearlyResults?.find((y, idx) => {
-    const realNw = (y.netWorth || 0) / Math.pow(1 + infRateDecimal, idx);
-    return realNw >= targetFireNumber;
-  })?.primaryAge ?? null;
-  const mcSuccessRate = mcResults ? Math.round(mcResults.successRate) : null;
-
-  const assumedInflation = Number(plan?.settings?.fixedInflationRate ?? plan?.fixedInflationRate ?? 3.0);
-  const effectiveWithdrawalMethod = plan?.settings?.withdrawalMethod || plan?.withdrawalMethod;
-  const effectiveRothEnabled = Boolean(plan?.settings?.enableRothConversions ?? plan?.enableRothConversions);
-  const effectiveRothCeiling = plan?.settings?.rothConversionTargetCeiling || plan?.rothConversionTargetCeiling || 'top_of_12';
-  const weightedExpectedReturn = useMemo(() => {
+  const computedWeightedReturn = useMemo(() => {
     const accs = (Array.isArray(plan?.accounts) ? plan.accounts : []).filter(
       (a: any) => a.isIncluded !== false && isFireEligibleAccount(a) && getAccountCategory(a.type) !== 'cash'
     );
@@ -134,6 +95,64 @@ export function FirePlanExportModal({
     }, 0);
     return Math.round((weighted / totalBal) * 10) / 10;
   }, [plan?.accounts, plan?.expectedGrowthRate]);
+
+  const weightedExpectedReturn = engineOptions?.expectedGrowthRate ?? computedWeightedReturn;
+  const assumedInflation =
+    engineOptions?.fixedInflationRate ??
+    Number(plan?.settings?.fixedInflationRate ?? plan?.fixedInflationRate ?? 3.0);
+
+  const mcResults = useMemo(() => {
+    if (!enginePlan) return null;
+    try {
+      return runMonteCarloSimulation(enginePlan, {
+        numberOfTrials: 1000,
+        seed: 42,
+        meanAnnualReturn: weightedExpectedReturn / 100,
+        fixedInflationRate: assumedInflation,
+      });
+    } catch {
+      return null;
+    }
+  }, [enginePlan, weightedExpectedReturn, assumedInflation]);
+
+  // Key stats
+  const currentYear = new Date().getFullYear();
+  const currentAge = plan?.primaryBirthYear ? currentYear - Number(plan.primaryBirthYear) : 40;
+  const retirementAge = engineOptions?.retirementAge ?? (Number(plan?.retirementAge) || 60);
+  const yearsToRetire = Math.max(0, retirementAge - currentAge);
+  const retirementYear = currentYear + yearsToRetire;
+
+  // Start-of-year (current) portfolio net worth instead of EOY Year 1 projection
+  const initialNetWorth = enginePlan
+    ? enginePlan.accounts.reduce((s, a) => s + (Number(a.balance) || 0), 0) -
+      enginePlan.liabilities.reduce((s, l) => s + (Number(l.balance) || 0), 0)
+    : 0;
+  const retirementExpenses = useMemo(() => {
+    const expenseMod = engineOptions?.expenseModifier ?? 0;
+    const evts = Array.isArray(plan?.events) ? plan.events : [];
+    const expEvts = evts.filter((e: any) => e.category === 'expense');
+    const base = expEvts.length > 0
+      ? expEvts.reduce(
+          (sum: number, e: any) => sum + (parseFloat(e.amount) || 0) * (e.frequency === 'monthly' ? 12 : 1),
+          0
+        )
+      : Number(plan?.annualRetirementExpenses) || 80000;
+    return base * (1 + expenseMod / 100);
+  }, [plan?.events, plan?.annualRetirementExpenses, engineOptions?.expenseModifier]);
+  const fiMult = Number(plan?.fiTargetMultiplier) || 25;
+  const swr = 100 / fiMult;
+  const targetFireNumber = retirementExpenses * fiMult;
+  const projectedAtRetirement = simResults?.yearlyResults?.find((y) => y.primaryAge === retirementAge)?.netWorth ?? 0;
+  const infRateDecimal = (Number(assumedInflation) || 0) / 100;
+  const crossoverAge = simResults?.yearlyResults?.find((y, idx) => {
+    const realNw = (y.netWorth || 0) / Math.pow(1 + infRateDecimal, idx);
+    return realNw >= targetFireNumber;
+  })?.primaryAge ?? null;
+  const mcSuccessRate = mcResults ? Math.round(mcResults.successRate) : null;
+
+  const effectiveWithdrawalMethod = plan?.settings?.withdrawalMethod || plan?.withdrawalMethod;
+  const effectiveRothEnabled = Boolean(plan?.settings?.enableRothConversions ?? plan?.enableRothConversions);
+  const effectiveRothCeiling = plan?.settings?.rothConversionTargetCeiling || plan?.rothConversionTargetCeiling || 'top_of_12';
 
   // Format withdrawal method label
   const formatWithdrawalMethod = (method: string | undefined) => {
@@ -279,6 +298,11 @@ export function FirePlanExportModal({
                       Baseline
                     </span>
                   )}
+                  {hasWhatIfOverrides && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-primary/10 text-primary border border-primary/25">
+                      What-If Scenario
+                    </span>
+                  )}
                 </div>
                 <DialogDescription className="text-xs text-muted-foreground mt-0.5 line-clamp-1">
                   Executive PDF summary, AI advisor prompt audit, and quantitative data.
@@ -341,18 +365,32 @@ export function FirePlanExportModal({
               <div className="p-4 sm:p-5 bg-gradient-to-b from-card to-muted/20 border border-border/80 rounded-2xl shadow-xs space-y-4 print:border-gray-300 print:bg-white print:p-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-border/70 gap-2 print:border-gray-300">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-[10px] font-bold tracking-wider text-primary uppercase print:text-black">Executive FIRE Brief</span>
                       <span className="text-xs text-muted-foreground">•</span>
                       <span className="text-xs text-muted-foreground">{formatFilingStatus(plan?.filingStatus, Boolean(plan?.hasSpouse))}</span>
+                      {hasWhatIfOverrides && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary border border-primary/25 print:text-black print:border-gray-400">
+                          What-If Scenario
+                        </span>
+                      )}
                     </div>
                     <h2 className="text-lg sm:text-xl font-bold text-foreground mt-0.5 tracking-tight print:text-black">
                       {plan?.name || 'Retirement & FIRE Strategy'}
                     </h2>
                   </div>
-                  <div className="text-left sm:text-right text-xs text-muted-foreground print:text-gray-600">
-                    <span className="block font-medium">As of {formatDate(new Date(), 'mdy')}</span>
-                    <span className="text-[11px]">Planning horizon: Age {plan?.lifeExpectancyAge || 100}</span>
+                  <div className="flex items-center gap-3 sm:gap-4">
+                    {auditReport && (
+                      <div className="flex flex-col items-center justify-center shrink-0 min-w-14 px-2.5 py-1.5 rounded-xl bg-card border border-border/80 shadow-xs print:border-gray-400 print:bg-white">
+                        <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider print:text-gray-600">Grade</span>
+                        <span className="text-lg font-black text-primary font-mono leading-tight print:text-black">{auditReport.grade}</span>
+                        <span className="text-[10px] font-mono text-muted-foreground leading-tight print:text-gray-600">{auditReport.score}/100</span>
+                      </div>
+                    )}
+                    <div className="text-left sm:text-right text-xs text-muted-foreground print:text-gray-600">
+                      <span className="block font-medium">As of {formatDate(new Date(), 'mdy')}</span>
+                      <span className="text-[11px]">Planning horizon: Age {plan?.lifeExpectancyAge || 100}</span>
+                    </div>
                   </div>
                 </div>
 

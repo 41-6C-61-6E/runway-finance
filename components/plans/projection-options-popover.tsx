@@ -15,6 +15,8 @@ interface ProjectionOptionsPopoverProps {
   onChangeMcModel?: (model: MonteCarloOptions['model']) => void;
   mcEquityAllocation?: number;
   onChangeMcEquityAllocation?: (pct: number) => void;
+  mcTrials?: number;
+  onChangeMcTrials?: (n: number) => void;
   onReseedMc?: () => void;
 }
 
@@ -27,6 +29,8 @@ export function ProjectionOptionsPopover({
   onChangeMcModel,
   mcEquityAllocation = 80,
   onChangeMcEquityAllocation,
+  mcTrials = 500,
+  onChangeMcTrials,
   onReseedMc,
 }: ProjectionOptionsPopoverProps) {
   const [open, setOpen] = useState(false);
@@ -130,7 +134,7 @@ export function ProjectionOptionsPopover({
           <p className="text-[10px] text-muted-foreground px-0.5">
             {viewMode === 'deterministic'
               ? 'Deterministic: Projects net worth using constant expected annual return rates.'
-              : 'Monte Carlo: Runs 250 market trials to model sequence-of-returns risk.'}
+              : `Monte Carlo: Runs ${mcTrials} market trials to model sequence-of-returns risk.`}
           </p>
         </div>
 
@@ -174,6 +178,30 @@ export function ProjectionOptionsPopover({
                 ))}
               </div>
             </div>
+
+            {onChangeMcTrials && (
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider block">
+                  Simulation Trials
+                </label>
+                <div className="grid grid-cols-3 gap-1 bg-muted/50 p-1 rounded-xl border border-border">
+                  {[250, 500, 1000].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => onChangeMcTrials(n)}
+                      className={`py-1 rounded-lg text-[11px] font-bold font-mono transition-all cursor-pointer text-center ${
+                        mcTrials === n
+                          ? 'bg-primary text-primary-foreground shadow-2xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {onChangeMcEquityAllocation && (
               <div className="space-y-1.5">

@@ -80,6 +80,17 @@ export function PlanDiagnosticsCard({ auditReport, onApplyUpdate }: PlanDiagnost
         description="Automated sanity checks for tax traps, early penalties, contribution limits & data errors"
         actions={
           <div className="flex items-center gap-1.5 flex-wrap">
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold font-mono border ${
+                auditReport.grade === 'D' || auditReport.grade === 'F'
+                  ? 'bg-rose-500/15 text-rose-500 border-rose-500/30'
+                  : auditReport.grade === 'C'
+                  ? 'bg-amber-500/15 text-amber-500 border-amber-500/30'
+                  : 'bg-primary/10 text-primary border-primary/25'
+              }`}
+            >
+              Grade {auditReport.grade} · {auditReport.score}/100
+            </span>
             {criticalCount > 0 && (
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/15 text-rose-500 border border-rose-500/30">
                 {criticalCount} Critical

@@ -72,6 +72,7 @@ export const planAccounts = pgTable('plan_accounts', {
   contributionSalarySource: text('contribution_salary_source'), // 'primary' | 'spouse' — derived from owner if null
   companyMatchRate: text('company_match_rate'), // e.g., '1.0' for 100% match
   companyMatchLimit: text('company_match_limit'), // Max % of salary the match applies to
+  ruleOf55Eligible: boolean('rule_of_55_eligible'), // null = auto-infer, true = current employer plan, false = prior employer
   isSurplusDestination: boolean('is_surplus_destination').notNull().default(false),
   conversionVintages: jsonb('conversion_vintages'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -201,6 +202,8 @@ export const planSettings = pgTable('plan_settings', {
   enableRothConversions: boolean('enable_roth_conversions').notNull().default(false),
   rothConversionTargetCeiling: text('roth_conversion_target_ceiling').notNull().default('22'),
   avoidIrmaaCliffs: boolean('avoid_irmaa_cliffs').notNull().default(false),
+  enforceAcaCliff: boolean('enforce_aca_cliff').notNull().default(true),
+  sweepAccumulationSurplus: boolean('sweep_accumulation_surplus').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

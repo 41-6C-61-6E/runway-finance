@@ -41,6 +41,7 @@ interface Milestone {
 
 interface PlanHealth {
   score: string;
+  numericScore?: number;
   status: string;
   badge: string;
   desc: string;
@@ -145,9 +146,14 @@ export function FireProjectionsSidePanel({
                 {planHealth.desc}
               </p>
             </div>
-            <div className="flex flex-col items-center justify-center shrink-0 w-14 h-14 rounded-2xl bg-card border border-border shadow-xs">
-              <span className="text-xs text-muted-foreground font-semibold">Grade</span>
-              <span className="text-xl font-black text-primary font-mono">{planHealth.score}</span>
+            <div className="flex flex-col items-center justify-center shrink-0 min-w-14 px-2 py-1.5 rounded-2xl bg-card border border-border shadow-xs">
+              <span className="text-[10px] text-muted-foreground font-semibold">Grade</span>
+              <span className="text-xl font-black text-primary font-mono leading-tight">{planHealth.score}</span>
+              {planHealth.numericScore !== undefined && (
+                <span className="text-[10px] text-muted-foreground font-mono leading-tight">
+                  {planHealth.numericScore}/100
+                </span>
+              )}
             </div>
           </div>
 

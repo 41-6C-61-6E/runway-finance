@@ -45,6 +45,9 @@ export interface MonteCarloOutput {
   bestCaseLegacy: number;
   medianDepletionAge?: number;
   isRealDollars: boolean;
+  model: MonteCarloOptions['model'];
+  equityAllocation: number;
+  assumedMeanNominalReturn: number;
   percentiles: {
     years: number[];
     p10: number[];
@@ -59,7 +62,7 @@ export function runMonteCarloSimulation(
   basePlan: EnginePlan,
   options: Partial<MonteCarloOptions> = {}
 ): MonteCarloOutput {
-  const trialsCount = options.numberOfTrials ?? 250;
+  const trialsCount = options.numberOfTrials ?? 1000;
   const model = options.model ?? 'historical_bootstrap';
   const meanReturn = options.meanAnnualReturn ?? 0.07;
   const stdDev = options.returnStdDev ?? 0.12;
@@ -76,8 +79,6 @@ export function runMonteCarloSimulation(
   const totalYears = Math.max(1, (basePlan.lifeExpectancyAge || 100) - (currentYear - primaryBirthYear));
 
   for (let t = 0; t < trialsCount; t++) {
-    const trialPlan: EnginePlan = JSON.parse(JSON.stringify(basePlan));
-
     // Generate yearly return sequence for this trial
     const yearlyMarketData: Array<{ growth: number; dividend: number }> = [];
     const yearlyInflationData: number[] = [];
@@ -144,11 +145,14 @@ export function runMonteCarloSimulation(
       }
     }
 
-    // WS-02-F17: Pass historical inflation sequence to engine settings
-    trialPlan.settings = {
-      ...trialPlan.settings,
-      fixedInflationRate: trialPlan.settings?.fixedInflationRate ?? 3.0,
-      yearlyInflationRates: yearlyInflationData,
+    // WS-02-F17: Pass historical inflation sequence via shallow settings clone (runRetirementSimulation clones mutable account/liability state)
+    const trialPlan: EnginePlan = {
+      ...basePlan,
+      settings: {
+        ...basePlan.settings,
+        fixedInflationRate: basePlan.settings?.fixedInflationRate ?? 3.0,
+        yearlyInflationRates: yearlyInflationData,
+      },
     };
 
     const yearGrowthFn = (yearOffset: number, acc: EngineAccount) => {
@@ -226,6 +230,16 @@ export function runMonteCarloSimulation(
     p90.push(pctAt(yearValues, 0.90));
   }
 
+  const assumedMeanNominalReturn =
+    model === 'historical_bootstrap' || model === 'historical_sequence'
+      ? (HISTORICAL_RETURNS_DATA.reduce(
+          (sum, h) => sum + (equityRatio * h.stocksGrowth + bondRatio * h.bondsGrowth),
+          0
+        ) /
+          Math.max(1, HISTORICAL_RETURNS_DATA.length)) *
+        100
+      : meanReturn * 100;
+
   return {
     successRate,
     totalTrials: trialsCount,
@@ -237,6 +251,9 @@ export function runMonteCarloSimulation(
     bestCaseLegacy,
     medianDepletionAge,
     isRealDollars: adjustForInflation,
+    model,
+    equityAllocation: equityPct,
+    assumedMeanNominalReturn,
     percentiles: {
       years,
       p10,

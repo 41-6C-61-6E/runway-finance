@@ -574,6 +574,31 @@ export function PlanAccountsSection({
                                   </div>
                                 </div>
                               </div>
+                              <label className="flex items-center gap-2 cursor-pointer pt-2 mt-2 border-t border-border/40">
+                                <input
+                                  type="checkbox"
+                                  checked={
+                                    acc.ruleOf55Eligible != null
+                                      ? Boolean(acc.ruleOf55Eligible)
+                                      : contribMode !== 'none' && (contribMode === 'maximize' || Number(acc.contributionValue || 0) > 0)
+                                  }
+                                  onChange={(e) => handleUpdateContribution(accId, { ruleOf55Eligible: e.target.checked })}
+                                  className="w-4 h-4 text-primary focus:ring-primary rounded accent-primary cursor-pointer"
+                                />
+                                <span className="text-xs font-semibold text-foreground flex items-center gap-1">
+                                  Rule of 55 Eligible (Current Employer Plan)
+                                  <TooltipProvider>
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <HelpCircle className="w-3 h-3 text-muted-foreground/70 hover:text-foreground transition-colors cursor-pointer" />
+                                      </TooltipTrigger>
+                                      <TooltipContent className="max-w-xs text-xs leading-relaxed">
+                                        Under IRC §72(t), penalty-free withdrawals at ages 55–59½ apply only to the employer 401(k)/403(b) you separate from in or after the year you turn 55 — not frozen prior-employer plans.
+                                      </TooltipContent>
+                                    </Tooltip>
+                                  </TooltipProvider>
+                                </span>
+                              </label>
                             </div>
                           )}
 

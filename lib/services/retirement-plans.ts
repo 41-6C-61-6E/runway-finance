@@ -247,6 +247,7 @@ export async function loadEnginePlan(
         contributionSalarySource: (a.contributionSalarySource as any) || undefined,
         companyMatchRate: a.companyMatchRate != null && a.companyMatchRate !== '' ? parseNumOr(a.companyMatchRate, 0) : undefined,
         companyMatchLimit: a.companyMatchLimit != null && a.companyMatchLimit !== '' ? parseNumOr(a.companyMatchLimit, 0) : undefined,
+        ruleOf55Eligible: (a as any).ruleOf55Eligible != null ? Boolean((a as any).ruleOf55Eligible) : undefined,
         isSurplusDestination: Boolean(a.isSurplusDestination),
       };
     }),
@@ -319,6 +320,8 @@ export async function loadEnginePlan(
       rothConversionTargetCeiling: normalizeRothCeiling(sAny?.rothConversionTargetCeiling),
       avoidIrmaaCliffs: sAny?.avoidIrmaaCliffs !== false,
       allowPenaltyWithdrawals: sAny?.allowPenaltyWithdrawals !== false,
+      enforceAcaCliff: sAny?.enforceAcaCliff !== false,
+      sweepAccumulationSurplus: Boolean(sAny?.sweepAccumulationSurplus),
     },
     rules: activeRules as any,
   };

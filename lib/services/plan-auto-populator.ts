@@ -61,6 +61,8 @@ export function buildDefaultPlanSettingsValues(planId: string, userId: string) {
     enableRothConversions: false,
     rothConversionTargetCeiling: 'top_of_12',
     avoidIrmaaCliffs: true,
+    enforceAcaCliff: true,
+    sweepAccumulationSurplus: false,
   };
 }
 
@@ -535,7 +537,6 @@ export async function populatePlanWithUserFinances(
   if (existingFlows.length === 0) {
     const k401Acc = createdPlanAccs.find((a) => a.type.includes('401k')) || createdPlanAccs[0];
     const rothAcc = createdPlanAccs.find((a) => a.type.includes('roth')) || createdPlanAccs[0];
-    const taxableAcc = createdPlanAccs.find((a) => a.type === 'taxable') || createdPlanAccs[0];
 
     const autoFlows = [
       {
@@ -555,13 +556,6 @@ export async function populatePlanWithUserFinances(
         rank: 2,
         targetAccountId: rothAcc.id,
         ruleType: 'maximize',
-      },
-      {
-        name: 'Save Leftover Cash to Taxable Brokerage',
-        type: 'invest',
-        rank: 3,
-        targetAccountId: taxableAcc.id,
-        ruleType: 'save_leftover',
       },
     ];
 

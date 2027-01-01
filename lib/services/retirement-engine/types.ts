@@ -18,6 +18,7 @@ export interface EngineAccount {
   contributionSalarySource?: 'primary' | 'spouse';
   companyMatchRate?: number; // e.g., 1.0 = 100% match
   companyMatchLimit?: number; // Max % of salary the match applies to
+  ruleOf55Eligible?: boolean; // undefined = auto-infer, true = current employer plan, false = prior employer
   isSurplusDestination?: boolean;
 }
 
@@ -123,6 +124,8 @@ export interface EnginePlan {
     rothConversionTargetCeiling?: 'top_of_10' | 'top_of_12' | 'top_of_22' | 'top_of_24' | 'top_of_32' | 'irmaa_tier1';
     avoidIrmaaCliffs?: boolean;
     allowPenaltyWithdrawals?: boolean;
+    enforceAcaCliff?: boolean;
+    sweepAccumulationSurplus?: boolean;
     // ── T-2: 'statutory' reads per-year published rule rows (2024/2025) when
     // available; 'inflationEscalated' (default) inflates the base-year rules —
     // the legacy behavior, bit-identical for existing plans.
@@ -166,6 +169,33 @@ export function getAccountCategory(type: string): 'taxable' | 'taxDeferred' | 't
     return 'taxable';
   }
   return 'cash';
+}
+
+export function splitAccountBalanceByBucket(acc: {
+  type: string;
+  balance: number;
+  rothPercentage?: number | null;
+}): {
+  category: 'taxable' | 'taxDeferred' | 'taxFree' | 'hsa' | 'cash';
+  primaryAmount: number;
+  rothAmount: number;
+} {
+  const category = getAccountCategory(acc.type);
+  const bal = Number.isFinite(acc.balance) ? acc.balance : 0;
+  const rothPct = acc.rothPercentage ?? 0;
+  if (category === 'taxDeferred' && rothPct > 0 && rothPct <= 100) {
+    const rothAmount = bal * (rothPct / 100);
+    return {
+      category,
+      primaryAmount: bal - rothAmount,
+      rothAmount,
+    };
+  }
+  return {
+    category,
+    primaryAmount: bal,
+    rothAmount: 0,
+  };
 }
 
 export interface AccountDrawdownDetail {
@@ -238,6 +268,14 @@ export interface YearlySimulationResult {
     roth: number;
     hsa: number;
   };
+  taxDrawdownsByType?: {
+    cash: number;
+    taxable: number;
+    traditional: number;
+    roth: number;
+    hsa: number;
+  };
+  unallocatedCashFlow?: number;
   rothConversionAmount: number;
   rothBracketHeadroom?: number;
   magi: number;

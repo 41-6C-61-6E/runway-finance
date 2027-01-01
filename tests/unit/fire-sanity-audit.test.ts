@@ -724,4 +724,478 @@ describe('Fiduciary Pre-59.5 Penalty Minimization & Plan Diagnostics', () => {
     expect(report.strategyComparison.length).toBe(5);
     expect(report.score).toBeLessThan(85);
   });
+
+  it('runPlanDiagnostics unifies peakWithdrawalRate thresholds and status labels with depletion', () => {
+    const currentYear = new Date().getFullYear();
+    const makePlan = (balance: number, annualExpense: number): EnginePlan => ({
+      id: `wr-test-${balance}-${annualExpense}`,
+      name: 'WR Test Plan',
+      hasSpouse: false,
+      primaryBirthYear: currentYear - 60,
+      primaryBirthMonth: 1,
+      filingStatus: 'single',
+      retirementAge: 60,
+      lifeExpectancyAge: 90,
+      primarySalary: 0,
+      withdrawalMethod: 'textbook',
+      accounts: [
+        {
+          id: 'acc_roth',
+          name: 'Roth IRA',
+          type: 'roth_ira',
+          owner: 'primary',
+          balance,
+          costBasis: balance,
+          expectedGrowthRate: 7.0,
+          dividendYield: 0,
+          reinvestDividends: true,
+        },
+      ],
+      liabilities: [],
+      events: [
+        {
+          id: 'ev_exp',
+          name: 'Living',
+          category: 'expense',
+          type: 'living_expense',
+          owner: 'primary',
+          amount: annualExpense,
+          frequency: 'yearly',
+          growthRate: 0,
+          adjustForInflation: true,
+          startTriggerType: 'now',
+          endTriggerType: 'end_of_plan',
+        },
+        {
+          id: 'ev_hc',
+          name: 'Healthcare',
+          category: 'expense',
+          type: 'healthcare',
+          owner: 'primary',
+          amount: 10000,
+          frequency: 'yearly',
+          growthRate: 0,
+          adjustForInflation: true,
+          startTriggerType: 'now',
+          endTriggerType: 'end_of_plan',
+        },
+      ],
+      flows: [],
+      settings: {
+        ...baseSettings,
+        fixedInflationRate: 3.0,
+        enableRothConversions: false,
+      },
+      rules: DEFAULT_2026_RULES,
+    });
+
+    // Low WR (<= 3.8%): $2M balance, $50k total expenses (~2.5% WR)
+    const lowPlan = makePlan(2_000_000, 40_000);
+    const lowReport = runPlanDiagnostics(lowPlan, runRetirementSimulation(lowPlan));
+    expect(lowReport.peakWithdrawalRate).toBeLessThanOrEqual(3.8);
+    expect(lowReport.diagnostics.map((d) => d.id)).not.toContain('moderate-withdrawal-rate');
+    expect(lowReport.diagnostics.map((d) => d.id)).not.toContain('elevated-withdrawal-rate');
+    expect(lowReport.statusLabel).toBe('Optimal Health');
+    expect(lowReport.statusDescription).toContain(`${lowReport.score}/100`);
+
+    // Moderate WR (3.8% < WR <= 5.5%): $1.5M balance, $65k total expenses (~4.3% start) with modest SS at 65 so peak stays <= 5.5%
+    const modPlan = makePlan(1_500_000, 55_000);
+    modPlan.primarySsMonthlyAmount = 1500;
+    modPlan.primarySsStartAge = 65;
+    const modReport = runPlanDiagnostics(modPlan, runRetirementSimulation(modPlan));
+    expect(modReport.peakWithdrawalRate).toBeGreaterThan(3.8);
+    expect(modReport.peakWithdrawalRate).toBeLessThanOrEqual(5.5);
+    expect(modReport.diagnostics.map((d) => d.id)).toContain('moderate-withdrawal-rate');
+    expect(modReport.diagnostics.map((d) => d.id)).not.toContain('elevated-withdrawal-rate');
+
+    // Elevated WR (> 5.5%, non-depleting): $1.5M balance, $90k total expenses (~6% start, survives @ 7% real-ish or high SS)
+    const elevPlan = makePlan(1_800_000, 100_000);
+    elevPlan.primarySsMonthlyAmount = 4000;
+    elevPlan.primarySsStartAge = 65;
+    const elevSim = runRetirementSimulation(elevPlan);
+    const elevReport = runPlanDiagnostics(elevPlan, elevSim);
+    expect(elevSim.success).toBe(true);
+    expect(elevReport.peakWithdrawalRate).toBeGreaterThan(5.5);
+    expect(elevReport.diagnostics.map((d) => d.id)).toContain('elevated-withdrawal-rate');
+    expect(elevReport.diagnostics.map((d) => d.id)).not.toContain('moderate-withdrawal-rate');
+
+    // Depleting plan: no withdrawal-rate warning/opportunity emitted, grade is D or F
+    const deplPlan = makePlan(300_000, 80_000);
+    const deplSim = runRetirementSimulation(deplPlan);
+    const deplReport = runPlanDiagnostics(deplPlan, deplSim);
+    expect(deplSim.success).toBe(false);
+    expect(deplReport.diagnostics.map((d) => d.id)).not.toContain('elevated-withdrawal-rate');
+    expect(deplReport.diagnostics.map((d) => d.id)).not.toContain('moderate-withdrawal-rate');
+    expect(['D', 'F']).toContain(deplReport.grade);
+    expect(deplReport.statusLabel).toBe('High Risk / Depletes');
+  });
+
+  it('Item #1: scopes Rule of 55 to active/eligible 401(k) and flags frozen former 401(k) rollover opportunity', () => {
+    const currentYear = new Date().getFullYear();
+    const plan: EnginePlan = {
+      id: 'rule55-scoped',
+      name: 'Scoped Rule of 55',
+      hasSpouse: false,
+      primaryBirthYear: currentYear - 55,
+      primaryBirthMonth: 1,
+      filingStatus: 'single',
+      retirementAge: 55,
+      lifeExpectancyAge: 62,
+      primarySalary: 0,
+      withdrawalMethod: 'textbook',
+      accounts: [
+        {
+          id: 'former_401k',
+          name: 'Former Employer 401k',
+          type: 'traditional_401k',
+          owner: 'primary',
+          balance: 100000,
+          costBasis: 100000,
+          expectedGrowthRate: 0,
+          dividendYield: 0,
+          reinvestDividends: true,
+          contributionMode: 'none',
+          ruleOf55Eligible: false,
+        },
+        {
+          id: 'active_401k',
+          name: 'Active Employer 401k',
+          type: 'traditional_401k',
+          owner: 'primary',
+          balance: 100000,
+          costBasis: 100000,
+          expectedGrowthRate: 0,
+          dividendYield: 0,
+          reinvestDividends: true,
+          contributionMode: 'percentage',
+          contributionValue: 5,
+          ruleOf55Eligible: true,
+        },
+      ],
+      liabilities: [],
+      events: [
+        {
+          id: 'ev_exp',
+          name: 'Living',
+          category: 'expense',
+          type: 'living_expense',
+          owner: 'primary',
+          amount: 120000,
+          frequency: 'yearly',
+          growthRate: 0,
+          adjustForInflation: false,
+          startTriggerType: 'now',
+          endTriggerType: 'end_of_plan',
+        },
+      ],
+      flows: [],
+      settings: { ...baseSettings, allowPenaltyWithdrawals: true },
+      rules: DEFAULT_2026_RULES,
+    };
+
+    const sim = runRetirementSimulation(plan);
+    const yr0 = sim.yearlyResults[0];
+    // Pass 1 draws $100k penalty-free from active_401k; Pass 2 pulls $20k from former_401k with 10% penalty ($2k)
+    expect(yr0.earlyPenaltyTax).toBeCloseTo(2000, 0);
+    const diag = runPlanDiagnostics(plan, sim);
+    expect(diag.diagnostics.map((d) => d.id)).toContain('rule-of-55-rollover-opportunity');
+  });
+
+  it('Item #2: tracks unallocatedCashFlow and respects sweepAccumulationSurplus toggle', () => {
+    const currentYear = new Date().getFullYear();
+    const baseWorkingPlan = (sweep: boolean): EnginePlan => ({
+      id: `surplus-test-${sweep}`,
+      name: 'Surplus Test',
+      hasSpouse: false,
+      primaryBirthYear: currentYear - 40,
+      primaryBirthMonth: 1,
+      filingStatus: 'single',
+      retirementAge: 60,
+      lifeExpectancyAge: 80,
+      primarySalary: 200000,
+      primarySalaryYear: currentYear,
+      primarySalaryRaisePct: 0,
+      withdrawalMethod: 'textbook',
+      accounts: [
+        {
+          id: 'taxable',
+          name: 'Brokerage',
+          type: 'taxable',
+          owner: 'primary',
+          balance: 50000,
+          costBasis: 50000,
+          expectedGrowthRate: 0,
+          dividendYield: 0,
+          reinvestDividends: true,
+          contributionMode: 'fixed_amount',
+          contributionValue: 10000,
+          isSurplusDestination: true,
+        },
+      ],
+      liabilities: [],
+      events: [
+        {
+          id: 'ev_exp',
+          name: 'Living',
+          category: 'expense',
+          type: 'living_expense',
+          owner: 'primary',
+          amount: 80000,
+          frequency: 'yearly',
+          growthRate: 0,
+          adjustForInflation: false,
+          startTriggerType: 'now',
+          endTriggerType: 'end_of_plan',
+        },
+      ],
+      flows: [],
+      settings: { ...baseSettings, sweepAccumulationSurplus: sweep },
+      rules: DEFAULT_2026_RULES,
+    });
+
+    const noSweepPlan = baseWorkingPlan(false);
+    const noSweepSim = runRetirementSimulation(noSweepPlan);
+    expect(noSweepSim.yearlyResults[0].unallocatedCashFlow).toBeGreaterThan(40000);
+    expect(noSweepSim.yearlyResults[0].netWorth).toBeCloseTo(60000, 0);
+    const noSweepDiag = runPlanDiagnostics(noSweepPlan, noSweepSim);
+    expect(noSweepDiag.diagnostics.map((d) => d.id)).toContain('unallocated-working-surplus');
+
+    const sweepPlan = baseWorkingPlan(true);
+    const sweepSim = runRetirementSimulation(sweepPlan);
+    expect(sweepSim.yearlyResults[0].unallocatedCashFlow).toBe(0);
+    expect(sweepSim.yearlyResults[0].netWorth).toBeCloseTo(60000 + (noSweepSim.yearlyResults[0].unallocatedCashFlow ?? 0), 0);
+  });
+
+  it('Item #3: counts only Roth cost basis (not earnings) in pre-59.5 bridgeSummary', () => {
+    const currentYear = new Date().getFullYear();
+    const plan: EnginePlan = {
+      id: 'bridge-basis-only',
+      name: 'Bridge Basis Test',
+      hasSpouse: false,
+      primaryBirthYear: currentYear - 50,
+      primaryBirthMonth: 1,
+      filingStatus: 'single',
+      retirementAge: 50,
+      lifeExpectancyAge: 75,
+      primarySalary: 0,
+      withdrawalMethod: 'textbook',
+      accounts: [
+        {
+          id: 'roth_big',
+          name: 'Roth IRA',
+          type: 'roth_ira',
+          owner: 'primary',
+          balance: 400000,
+          costBasis: 100000,
+          expectedGrowthRate: 0,
+          dividendYield: 0,
+          reinvestDividends: true,
+        },
+      ],
+      liabilities: [],
+      events: [
+        {
+          id: 'ev_exp',
+          name: 'Living',
+          category: 'expense',
+          type: 'living_expense',
+          owner: 'primary',
+          amount: 40000,
+          frequency: 'yearly',
+          growthRate: 0,
+          adjustForInflation: false,
+          startTriggerType: 'now',
+          endTriggerType: 'end_of_plan',
+        },
+      ],
+      flows: [],
+      settings: { ...baseSettings, fixedInflationRate: 0 },
+      rules: DEFAULT_2026_RULES,
+    };
+
+    const sim = runRetirementSimulation(plan);
+    const report = runPlanDiagnostics(plan, sim);
+    // After $40k year-1 withdrawal from $100k basis, remaining basis is $60k (well below $400k balance)
+    expect(report.bridgeSummary.penaltyFreeAtRetirementReal).toBeLessThanOrEqual(100000);
+    expect(report.bridgeSummary.penaltyFreeAtRetirementReal).toBeCloseTo(60000, 0);
+  });
+
+  it('Item #4: enforces ACA 400% FPL cliff by default and allows opt-out override', () => {
+    const currentYear = new Date().getFullYear();
+    const makeAcaCliffPlan = (tradWithdraw: number, enforceAcaCliff: boolean): EnginePlan => ({
+      id: `aca-cliff-${tradWithdraw}-${enforceAcaCliff}`,
+      name: 'ACA Cliff Test',
+      hasSpouse: false,
+      primaryBirthYear: currentYear - 58,
+      primaryBirthMonth: 1,
+      filingStatus: 'single',
+      retirementAge: 58,
+      lifeExpectancyAge: 66,
+      primarySalary: 0,
+      withdrawalMethod: 'textbook',
+      accounts: [
+        {
+          id: 'trad',
+          name: 'Trad IRA',
+          type: 'traditional_ira',
+          owner: 'primary',
+          balance: 1000000,
+          costBasis: 0,
+          expectedGrowthRate: 0,
+          dividendYield: 0,
+          reinvestDividends: true,
+        },
+      ],
+      liabilities: [],
+      events: [
+        {
+          id: 'ev_exp',
+          name: 'Living',
+          category: 'expense',
+          type: 'living_expense',
+          owner: 'primary',
+          amount: tradWithdraw,
+          frequency: 'yearly',
+          growthRate: 0,
+          adjustForInflation: false,
+          startTriggerType: 'now',
+          endTriggerType: 'end_of_plan',
+        },
+      ],
+      flows: [],
+      settings: { ...baseSettings, fixedInflationRate: 0, enforceAcaCliff },
+      rules: DEFAULT_2026_RULES,
+    });
+
+    // Single FPL = $15,960 -> 400% FPL = $63,840; $50k draw (~$54k MAGI) is < 400% -> subsidy > 0
+    const underSim = runRetirementSimulation(makeAcaCliffPlan(50000, true));
+    expect(underSim.yearlyResults[0].acaSubsidy).toBeGreaterThan(0);
+
+    // $75k draw (~$82k MAGI) is > 400% FPL -> $0 under default cliff, > 0 when cliff disabled
+    const overCliffOn = runRetirementSimulation(makeAcaCliffPlan(75000, true));
+    expect(overCliffOn.yearlyResults[0].acaSubsidy).toBe(0);
+
+    const overCliffOff = runRetirementSimulation(makeAcaCliffPlan(75000, false));
+    expect(overCliffOff.yearlyResults[0].acaSubsidy).toBeGreaterThan(0);
+  });
+
+  it('Item #8: records tax gross-up in taxDrawdownsByType and reconciles with MAGI and balance delta', () => {
+    const currentYear = new Date().getFullYear();
+    const plan: EnginePlan = {
+      id: 'tax-grossup-telemetry',
+      name: 'Tax Gross-Up Test',
+      hasSpouse: false,
+      primaryBirthYear: currentYear - 62,
+      primaryBirthMonth: 1,
+      filingStatus: 'single',
+      retirementAge: 62,
+      lifeExpectancyAge: 65,
+      primarySalary: 0,
+      withdrawalMethod: 'textbook',
+      accounts: [
+        {
+          id: 'trad',
+          name: 'Trad IRA',
+          type: 'traditional_ira',
+          owner: 'primary',
+          balance: 1000000,
+          costBasis: 0,
+          expectedGrowthRate: 0,
+          dividendYield: 0,
+          reinvestDividends: true,
+        },
+      ],
+      liabilities: [],
+      events: [
+        {
+          id: 'ev_exp',
+          name: 'Living',
+          category: 'expense',
+          type: 'living_expense',
+          owner: 'primary',
+          amount: 150000,
+          frequency: 'yearly',
+          growthRate: 0,
+          adjustForInflation: false,
+          startTriggerType: 'now',
+          endTriggerType: 'end_of_plan',
+        },
+      ],
+      flows: [],
+      settings: { ...baseSettings, fixedInflationRate: 0 },
+      rules: DEFAULT_2026_RULES,
+    };
+
+    const sim = runRetirementSimulation(plan);
+    const yr0 = sim.yearlyResults[0];
+    const grossTradDraw = yr0.drawdownsByType.traditional + (yr0.taxDrawdownsByType?.traditional ?? 0);
+    expect(yr0.taxDrawdownsByType?.traditional).toBeGreaterThan(0);
+    expect(grossTradDraw).toBeCloseTo(yr0.magi, 0);
+    expect(1000000 - grossTradDraw).toBeCloseTo(yr0.portfolioBreakdown.taxDeferred, 0);
+  });
+
+  it('Item #9: suppresses IRMAA tier/notice/milestone before Medicare lookback age 63', () => {
+    const currentYear = new Date().getFullYear();
+    const plan: EnginePlan = {
+      id: 'irmaa-age-guard',
+      name: 'IRMAA Age Guard Test',
+      hasSpouse: false,
+      primaryBirthYear: currentYear - 39,
+      primaryBirthMonth: 1,
+      filingStatus: 'single',
+      retirementAge: 65,
+      lifeExpectancyAge: 70,
+      primarySalary: 400000,
+      primarySalaryYear: currentYear,
+      primarySalaryRaisePct: 0,
+      withdrawalMethod: 'textbook',
+      accounts: [
+        {
+          id: 'trad',
+          name: 'Trad 401k',
+          type: 'traditional_401k',
+          owner: 'primary',
+          balance: 500000,
+          costBasis: 500000,
+          expectedGrowthRate: 5,
+          dividendYield: 0,
+          reinvestDividends: true,
+        },
+      ],
+      liabilities: [],
+      events: [
+        {
+          id: 'ev_exp',
+          name: 'Living',
+          category: 'expense',
+          type: 'living_expense',
+          owner: 'primary',
+          amount: 100000,
+          frequency: 'yearly',
+          growthRate: 0,
+          adjustForInflation: false,
+          startTriggerType: 'now',
+          endTriggerType: 'end_of_plan',
+        },
+      ],
+      flows: [],
+      settings: { ...baseSettings, fixedInflationRate: 0 },
+      rules: DEFAULT_2026_RULES,
+    };
+
+    const sim = runRetirementSimulation(plan);
+    const age39 = sim.yearlyResults.find((y) => y.primaryAge === 39)!;
+    const age63 = sim.yearlyResults.find((y) => y.primaryAge === 63)!;
+    expect(age39.irmaaTier).toBe(0);
+    expect(age39.irmaaNotice).toBeUndefined();
+    expect(age39.milestonesReached.some((m) => m.includes('IRMAA'))).toBe(false);
+    expect(age63.irmaaTier).toBeGreaterThan(0);
+    expect(age63.irmaaNotice).toBeDefined();
+
+    const diag = runPlanDiagnostics(plan, sim);
+    const irmaaDiag = diag.diagnostics.find((d) => d.id === 'irmaa-cliff-breach');
+    if (irmaaDiag) {
+      expect(irmaaDiag.description).toContain('lookback age 63');
+    }
+  });
 });

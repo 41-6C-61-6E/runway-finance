@@ -8,7 +8,7 @@ import { runRetirementSimulation, EnginePlan, getAccountCategory, runPlanDiagnos
 import { runMonteCarloSimulation, MonteCarloOptions } from '@/lib/services/monte-carlo';
 import { DEFAULT_2026_RULES } from '@/lib/constants/retirement-defaults';
 import { isFireEligibleAccount } from '@/lib/utils/account-scope';
-import { buildEnginePlan } from '@/lib/utils/build-engine-plan';
+import { buildEnginePlan, type BuildEnginePlanOptions } from '@/lib/utils/build-engine-plan';
 import { CollapsibleFilterPanel } from '@/components/ui/collapsible-filter-panel';
 import { CollapsibleCardHeader } from '@/components/ui/collapsible-card-header';
 import { SectionHeading } from '@/components/ui/section-heading';
@@ -96,6 +96,7 @@ interface ProjectionTabProps {
   onToggleDollarMode?: (mode: 'real' | 'nominal') => void;
   viewMode?: 'deterministic' | 'monte_carlo';
   onToggleViewMode?: (mode: 'deterministic' | 'monte_carlo') => void;
+  onWhatIfOptionsChange?: (options: BuildEnginePlanOptions) => void;
   desktopHeader?: React.ReactNode;
   subHeader?: React.ReactNode;
 }
@@ -108,6 +109,7 @@ export function ProjectionTab({
   onToggleDollarMode,
   viewMode: propViewMode,
   onToggleViewMode,
+  onWhatIfOptionsChange,
   desktopHeader,
   subHeader,
 }: ProjectionTabProps) {
@@ -143,6 +145,7 @@ export function ProjectionTab({
   // Monte Carlo options state (persistent across renders; deterministic seed avoids jitter on Dollar Mode toggle)
   const [mcModel, setMcModel] = useState<MonteCarloOptions['model']>('historical_bootstrap');
   const [mcEquityAllocation, setMcEquityAllocation] = useState(80);
+  const [mcTrials, setMcTrials] = useState<number>(500);
   const [mcSeed, setMcSeed] = useState(42);
 
   // UX Toggles: Dollar Mode, View Mode
@@ -233,17 +236,43 @@ export function ProjectionTab({
   const deferredInflationRate = useDeferredValue(localInflationRate);
   const deferredExpenseModifier = useDeferredValue(localExpenseModifier);
 
+  const defaultReturnRate = useMemo(() => computeDefaultReturnRate(plan), [plan]);
+  const defaultInflationRate = useMemo(() => {
+    const parsed = parseFloat(plan?.settings?.fixedInflationRate);
+    return Number.isFinite(parsed) ? parsed : 3.0;
+  }, [plan?.settings?.fixedInflationRate]);
+
+  const activeWhatIfOptions = useMemo<BuildEnginePlanOptions>(() => {
+    const opts: BuildEnginePlanOptions = {};
+    const savedRetAge = Number(plan?.retirementAge) || 60;
+    const savedSpouseRetAge = Number(plan?.spouseRetirementAge) || 60;
+    if (deferredRetirementAge !== savedRetAge) opts.retirementAge = deferredRetirementAge;
+    if (deferredSpouseRetirementAge !== savedSpouseRetAge) opts.spouseRetirementAge = deferredSpouseRetirementAge;
+    if (Math.abs(deferredReturnRate - defaultReturnRate) > 0.001) opts.expectedGrowthRate = deferredReturnRate;
+    if (Math.abs(deferredInflationRate - defaultInflationRate) > 0.001) opts.fixedInflationRate = deferredInflationRate;
+    if (deferredExpenseModifier !== 0) opts.expenseModifier = deferredExpenseModifier;
+    return opts;
+  }, [
+    plan?.retirementAge,
+    plan?.spouseRetirementAge,
+    deferredRetirementAge,
+    deferredSpouseRetirementAge,
+    deferredReturnRate,
+    defaultReturnRate,
+    deferredInflationRate,
+    defaultInflationRate,
+    deferredExpenseModifier,
+  ]);
+
+  useEffect(() => {
+    onWhatIfOptionsChange?.(activeWhatIfOptions);
+  }, [activeWhatIfOptions, onWhatIfOptionsChange]);
+
   // Construct EnginePlan object dynamically reacting to sliders without blocking UI
   const enginePlanObj = useMemo(() => {
     if (!plan) return null;
-    return buildEnginePlan(plan, {
-      retirementAge: deferredRetirementAge,
-      spouseRetirementAge: deferredSpouseRetirementAge,
-      expectedGrowthRate: deferredReturnRate,
-      fixedInflationRate: deferredInflationRate,
-      expenseModifier: deferredExpenseModifier,
-    });
-  }, [plan, deferredRetirementAge, deferredSpouseRetirementAge, deferredReturnRate, deferredInflationRate, deferredExpenseModifier]);
+    return buildEnginePlan(plan, activeWhatIfOptions);
+  }, [plan, activeWhatIfOptions]);
 
   const simulation = useMemo(() => {
     if (!enginePlanObj) return null;
@@ -254,7 +283,7 @@ export function ProjectionTab({
   const monteCarloOutput = useMemo(() => {
     if (viewMode !== 'monte_carlo' || !enginePlanObj) return null;
     return runMonteCarloSimulation(enginePlanObj, {
-      numberOfTrials: 250,
+      numberOfTrials: mcTrials,
       model: mcModel,
       equityAllocation: mcEquityAllocation,
       meanAnnualReturn: deferredReturnRate / 100,
@@ -262,7 +291,7 @@ export function ProjectionTab({
       adjustForInflation: dollarMode === 'real',
       fixedInflationRate: deferredInflationRate,
     });
-  }, [viewMode, enginePlanObj, dollarMode, deferredInflationRate, mcModel, mcEquityAllocation, deferredReturnRate, mcSeed]);
+  }, [viewMode, enginePlanObj, dollarMode, deferredInflationRate, mcModel, mcEquityAllocation, mcTrials, deferredReturnRate, mcSeed]);
 
   const yearlySimResults = useMemo(() => simulation?.yearlyResults || [], [simulation]);
 
@@ -372,11 +401,11 @@ export function ProjectionTab({
       return yearlySimResults.map((y: any, idx: number) => {
         const discountFactor = dollarMode === 'real' ? Math.pow(1 + (deferredInflationRate / 100), idx) : 1;
 
-        const cashD = Math.round((y.drawdownsByType?.cash || 0) / discountFactor);
-        const taxD = Math.round((y.drawdownsByType?.taxable || 0) / discountFactor);
-        const tradD = Math.round((y.drawdownsByType?.traditional || 0) / discountFactor);
-        const rothD = Math.round((y.drawdownsByType?.roth || 0) / discountFactor);
-        const hsaD = Math.round((y.drawdownsByType?.hsa || 0) / discountFactor);
+        const cashD = Math.round(((y.drawdownsByType?.cash || 0) + (y.taxDrawdownsByType?.cash || 0)) / discountFactor);
+        const taxD = Math.round(((y.drawdownsByType?.taxable || 0) + (y.taxDrawdownsByType?.taxable || 0)) / discountFactor);
+        const tradD = Math.round(((y.drawdownsByType?.traditional || 0) + (y.taxDrawdownsByType?.traditional || 0)) / discountFactor);
+        const rothD = Math.round(((y.drawdownsByType?.roth || 0) + (y.taxDrawdownsByType?.roth || 0)) / discountFactor);
+        const hsaD = Math.round(((y.drawdownsByType?.hsa || 0) + (y.taxDrawdownsByType?.hsa || 0)) / discountFactor);
         const actualDrawdowns = cashD + taxD + tradD + rothD + hsaD;
         const nw = Math.round(y.netWorth / discountFactor);
 
@@ -542,45 +571,39 @@ export function ProjectionTab({
   const retirementDataPoint = chartData.find((d) => d.age === localRetirementAge);
   const netWorthAtRetirement = retirementDataPoint?.netWorth || 0;
 
-  // Plan Health Scorecard
-  const planHealth = useMemo(() => {
-    const depleted = simulation?.depletionAge !== undefined || !simulation?.success;
-    if (depleted) {
-      return {
-        status: 'High Risk / Depletes',
-        badge: 'bg-rose-500/10 text-rose-500 border-rose-500/20',
-        desc: `Portfolio depletes at age ${simulation?.depletionAge || localRetirementAge}`,
-        score: 'D',
-      };
-    }
-    if (peakWithdrawalRate > 5.5) {
-      return {
-        status: 'Elevated Risk',
-        badge: 'bg-amber-500/10 text-amber-500 border-amber-500/20',
-        desc: `Peak withdrawal rate (${formatPlainPercent(peakWithdrawalRate)}) exceeds 5.5% threshold`,
-        score: 'C',
-      };
-    }
-    if (peakWithdrawalRate > 3.8) {
-      return {
-        status: 'Sustainable Plan',
-        badge: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20',
-        desc: `Peak withdrawal rate (${formatPlainPercent(peakWithdrawalRate)}) fits 4% FIRE safety guidelines`,
-        score: 'B+',
-      };
-    }
-    return {
-      status: 'Optimal Health',
-      badge: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20',
-      desc: `Low withdrawal rate (${formatPlainPercent(peakWithdrawalRate)}) with strong legacy growth buffer`,
-      score: 'A+',
-    };
-  }, [simulation, peakWithdrawalRate, localRetirementAge]);
-
   const auditReport = useMemo(() => {
     if (!enginePlanObj || !simulation) return null;
     return runPlanDiagnostics(enginePlanObj, simulation, plan);
   }, [enginePlanObj, simulation, plan]);
+
+  // Plan Health Scorecard (unified with Fiduciary Audit Report)
+  const planHealth = useMemo(() => {
+    if (!auditReport) {
+      return {
+        status: 'Calculating…',
+        badge: 'bg-muted/40 text-muted-foreground border-border',
+        desc: 'Running retirement diagnostics',
+        score: '—',
+        numericScore: undefined as number | undefined,
+      };
+    }
+    const badge =
+      auditReport.grade === 'D' || auditReport.grade === 'F'
+        ? 'bg-rose-500/10 text-rose-500 border-rose-500/20'
+        : auditReport.grade === 'C'
+        ? 'bg-amber-500/10 text-amber-500 border-amber-500/20'
+        : auditReport.grade === 'A+' || auditReport.grade === 'A'
+        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+        : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20';
+
+    return {
+      status: auditReport.statusLabel,
+      badge,
+      desc: auditReport.statusDescription,
+      score: auditReport.grade,
+      numericScore: auditReport.score,
+    };
+  }, [auditReport]);
 
   const summaryContent = (
     <div className="space-y-6">
@@ -616,7 +639,7 @@ export function ProjectionTab({
           icon={TrendingUp}
           title={
             viewMode === 'monte_carlo'
-              ? `Monte Carlo Portfolio Trajectory (250 ${
+              ? `Monte Carlo Portfolio Trajectory (${mcTrials} ${
                   mcModel === 'historical_sequence'
                     ? 'Sequence'
                     : mcModel === 'normal_distribution'
@@ -644,6 +667,8 @@ export function ProjectionTab({
                 onChangeMcModel={setMcModel}
                 mcEquityAllocation={mcEquityAllocation}
                 onChangeMcEquityAllocation={setMcEquityAllocation}
+                mcTrials={mcTrials}
+                onChangeMcTrials={setMcTrials}
                 onReseedMc={() => setMcSeed((s) => s + 1)}
               />
             </div>

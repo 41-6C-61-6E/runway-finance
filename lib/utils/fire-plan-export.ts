@@ -5,6 +5,7 @@ import {
   SimulationOutput,
   PlanAuditReport,
   getAccountCategory,
+  splitAccountBalanceByBucket,
 } from '@/lib/services/retirement-engine';
 import type { MonteCarloOutput } from '@/lib/services/monte-carlo';
 
@@ -162,7 +163,10 @@ export function buildFirePlanAuditMarkdown({
   const targetFireNumber = retirementExpensesReal * fiMult;
 
   const yearly = simResults.yearlyResults || [];
-  const startNW = yearly[0]?.netWorth ?? enginePlan.accounts.reduce((s, a) => s + a.balance, 0);
+  // Use SOY balances (accounts - liabilities) to match Section 3 instead of EOY Year 1 netWorth
+  const startNW =
+    enginePlan.accounts.reduce((s, a) => s + (Number(a.balance) || 0), 0) -
+    enginePlan.liabilities.reduce((s, l) => s + (Number(l.balance) || 0), 0);
   const retireIdx = yearly.findIndex((y) => y.primaryAge >= retirementAge);
   const retireYr = retireIdx >= 0 ? yearly[retireIdx] : undefined;
   const retireNwNominal = retireYr?.netWorth ?? 0;
@@ -191,11 +195,14 @@ export function buildFirePlanAuditMarkdown({
       .join(', ');
   };
 
-  // Bucket totals
+  // Bucket totals (respect mixed 401(k)/IRA rothPercentage splits identically to simulation-runner)
   const bucketTotals = { cash: 0, taxable: 0, taxDeferred: 0, taxFree: 0, hsa: 0 };
   for (const acc of includedAccounts) {
-    const cat = getAccountCategory(acc.type);
-    bucketTotals[cat] += acc.balance;
+    const split = splitAccountBalanceByBucket(acc);
+    bucketTotals[split.category] += split.primaryAmount;
+    if (split.rothAmount > 0) {
+      bucketTotals.taxFree += split.rothAmount;
+    }
   }
   const totalPortfolioIncluded = Object.values(bucketTotals).reduce((a, b) => a + b, 0);
 
@@ -208,9 +215,16 @@ export function buildFirePlanAuditMarkdown({
       const growth = Number.isFinite(parseFloat(a.expectedGrowthRate)) ? parseFloat(a.expectedGrowthRate) : 5.5;
       const yieldPct = Number.isFinite(parseFloat(a.dividendYield)) ? parseFloat(a.dividendYield) : 1.5;
       const c = computeAccountAnnualContribution(a, plan);
+      const contribModeLower = (a.contributionMode || 'none').toLowerCase();
       const contribStr = c.totalAnnual > 0
         ? `${formatCurrency(c.employeeAnnual)}/yr${c.employerMatchAnnual > 0 ? ` (+${formatCurrency(c.employerMatchAnnual)} match)` : ''}`
-        : `${a.contributionMode || 'none'}`;
+        : contribModeLower === 'percentage'
+        ? `${Number(a.contributionValue) || 0}% ($0/yr)`
+        : contribModeLower === 'fixed_amount'
+        ? '$0/yr'
+        : contribModeLower === 'none'
+        ? 'None'
+        : `${contribModeLower} ($0/yr)`;
       return `| ${a.name || 'Account'} | ${a.owner || 'primary'} | ${a.type || 'unknown'} | ${formatCategoryLabel(a.type, a.taxCategory)} | ${formatCurrency(bal)} | ${formatCurrency(basis)} (${gainRatio.toFixed(0)}% gain) | ${growth.toFixed(1)}% + ${yieldPct.toFixed(1)}% div | ${a.reinvestDividends !== false ? 'Yes' : 'No'} | ${a.rothPercentage != null ? `${a.rothPercentage}%` : '—'} | ${contribStr} | ${a.isSurplusDestination ? 'Yes' : 'No'} | ${a.isIncluded !== false ? 'Included' : 'Excluded'} |`;
     })
     .join('\n');
@@ -226,27 +240,49 @@ export function buildFirePlanAuditMarkdown({
           .join('\n')
       : '| None | — | $0 | — | $0 | — |';
 
-  // Events table
+  // Events table (annotate events suppressed by Profile Salary / Profile PIA precedence)
   const eventRows =
     enginePlan.events.length > 0
       ? enginePlan.events
           .map((e) => {
             const annual = e.amount * (e.frequency === 'monthly' ? 12 : 1);
-            return `| ${e.name} | ${e.category} | ${e.type} | ${e.owner || 'primary'} | ${formatCurrency(e.amount)}/${e.frequency === 'monthly' ? 'mo' : 'yr'} | ${formatCurrency(annual)}/yr | ${e.growthRate.toFixed(1)}% | ${e.adjustForInflation ? 'Yes (CPI)' : 'No'} | ${formatTrigger(e.startTriggerType, e.startTriggerValue, 'Now')} -> ${formatTrigger(e.endTriggerType, e.endTriggerValue, 'End of Plan')} |`;
+            let statusNote = '';
+            if (e.category === 'income' && e.type === 'salary') {
+              statusNote = ' *(Suppressed — Profile Salary active)*';
+            } else if (e.category === 'income' && e.type === 'social_security') {
+              const profileHasSs =
+                e.owner === 'spouse'
+                  ? (enginePlan.spouseSsMonthlyAmount || 0) > 0
+                  : (enginePlan.primarySsMonthlyAmount || 0) > 0;
+              if (profileHasSs) {
+                statusNote = ' *(Suppressed — Profile PIA active)*';
+              }
+            }
+            return `| ${e.name}${statusNote} | ${e.category} | ${e.type} | ${e.owner || 'primary'} | ${formatCurrency(e.amount)}/${e.frequency === 'monthly' ? 'mo' : 'yr'} | ${formatCurrency(annual)}/yr | ${e.growthRate.toFixed(1)}% | ${e.adjustForInflation ? 'Yes (CPI)' : 'No'} | ${formatTrigger(e.startTriggerType, e.startTriggerValue, 'Now')} -> ${formatTrigger(e.endTriggerType, e.endTriggerValue, 'End of Plan')} |`;
           })
           .join('\n')
       : '| None configured | — | — | — | — | — | — | — | — |';
 
   // Flows (legacy if any)
+  const hasAccountContributions = enginePlan.accounts.some(
+    (a) => a.contributionMode && a.contributionMode !== 'none'
+  );
+  const surplusSweepNote = enginePlan.settings?.sweepAccumulationSurplus
+    ? '- **Accumulation Surplus Sweep**: **Enabled** (unallocated working-year cash flow is swept into your surplus destination account).'
+    : '- **Accumulation Surplus Sweep**: **Disabled** (only explicitly configured per-account contributions are invested during working years).';
   const flowsRows =
     enginePlan.flows.length > 0
-      ? enginePlan.flows
-          .map(
+      ? [
+          ...(hasAccountContributions
+            ? ['- *Note: Legacy cashflow rules below are inactive because per-account contributions are configured on this plan.*']
+            : []),
+          surplusSweepNote,
+          ...enginePlan.flows.map(
             (f) =>
               `- **#${f.rank} ${f.name}** (${f.type}): Target \`${f.targetAccountId}\`, Rule \`${f.ruleType}\` ${f.ruleValue ?? ''}${f.matchRate ? `, Match ${f.matchRate * 100}% up to ${f.matchLimit}%` : ''}`
-          )
-          .join('\n')
-      : '- Driven by per-account contribution settings (no standalone legacy cashflow rules).';
+          ),
+        ].join('\n')
+      : [surplusSweepNote, '- Driven by per-account contribution settings (no standalone legacy cashflow rules).'].join('\n');
 
   // Diagnostics list
   const diagnosticsMd =
@@ -277,7 +313,19 @@ export function buildFirePlanAuditMarkdown({
         const endIdx = Math.max(0, yrs.length - 1);
         const mcDollarNote = mcResults.isRealDollars ? "Real Today's $" : 'Nominal Future $';
 
-        return `- **Model**: Historical Bootstrap (${mcResults.totalTrials} seeded trials, 80% Equities / 20% Bonds default unless overridden) — Values in **${mcDollarNote}**
+        const modelLabel =
+          mcResults.model === 'historical_sequence'
+            ? 'Historical Sequence'
+            : mcResults.model === 'normal_distribution'
+            ? 'Normal Distribution'
+            : mcResults.model === 'constant'
+            ? 'Constant Return'
+            : 'Historical Bootstrap';
+        const eqAlloc = mcResults.equityAllocation ?? 80;
+        const mcMean = mcResults.assumedMeanNominalReturn ?? weightedReturn;
+
+        return `- **Model**: ${modelLabel} (${mcResults.totalTrials} seeded trials, ${eqAlloc}% Equities / ${100 - eqAlloc}% Bonds) — Values in **${mcDollarNote}**
+- **Return Assumption Reconciliation**: Monte Carlo samples ~${mcMean.toFixed(1)}%/yr nominal mean (with historical volatility & inflation) vs. **${weightedReturn.toFixed(2)}%/yr** constant nominal in the deterministic ledger.
 - **Success Probability**: **${mcResults.successRate.toFixed(1)}%** (${mcResults.successCount} survived / ${mcResults.failureCount} depleted)${mcResults.medianDepletionAge ? `\n- **Median Depletion Age (Failed Trials)**: Age ${mcResults.medianDepletionAge}` : ''}
 - **Terminal Legacy Distribution (Age ${lifeExpectancyAge})**: P10 Worst Case ${formatCurrency(mcResults.worstCaseLegacy)} | P50 Median ${formatCurrency(mcResults.medianLegacy)} | Mean ${formatCurrency(mcResults.averageLegacy)} | P90 Best Case ${formatCurrency(mcResults.bestCaseLegacy)}
 
@@ -309,15 +357,15 @@ export function buildFirePlanAuditMarkdown({
     .map(({ y, idx }) => {
       const df = disc(idx);
       const phase = y.primaryAge >= retirementAge ? 'Retired' : 'Work';
-      const totalDraw =
-        (y.drawdownsByType.cash || 0) +
-        (y.drawdownsByType.taxable || 0) +
-        (y.drawdownsByType.traditional || 0) +
-        (y.drawdownsByType.roth || 0) +
-        (y.drawdownsByType.hsa || 0);
+      const grossCash = (y.drawdownsByType.cash || 0) + (y.taxDrawdownsByType?.cash || 0);
+      const grossTaxable = (y.drawdownsByType.taxable || 0) + (y.taxDrawdownsByType?.taxable || 0);
+      const grossTrad = (y.drawdownsByType.traditional || 0) + (y.taxDrawdownsByType?.traditional || 0);
+      const grossRoth = (y.drawdownsByType.roth || 0) + (y.taxDrawdownsByType?.roth || 0);
+      const grossHsa = (y.drawdownsByType.hsa || 0) + (y.taxDrawdownsByType?.hsa || 0);
+      const totalDraw = grossCash + grossTaxable + grossTrad + grossRoth + grossHsa;
       const drawSummary =
         totalDraw > 0
-          ? `${formatCurrency(totalDraw)} (C:${formatCurrency(y.drawdownsByType.cash)} T:${formatCurrency(y.drawdownsByType.taxable)} D:${formatCurrency(y.drawdownsByType.traditional)} R:${formatCurrency(y.drawdownsByType.roth)} H:${formatCurrency(y.drawdownsByType.hsa)})`
+          ? `${formatCurrency(totalDraw)} (C:${formatCurrency(grossCash)} T:${formatCurrency(grossTaxable)} D:${formatCurrency(grossTrad)} R:${formatCurrency(grossRoth)} H:${formatCurrency(grossHsa)})`
           : '$0';
       const buckets = `T:${formatCurrency(y.portfolioBreakdown.taxable)} D:${formatCurrency(y.portfolioBreakdown.taxDeferred)} R:${formatCurrency(y.portfolioBreakdown.taxFree)} H:${formatCurrency(y.portfolioBreakdown.hsa)} C:${formatCurrency(y.portfolioBreakdown.cash)}`;
 
@@ -374,7 +422,7 @@ ${accountRows || '| None | — | — | — | $0 | $0 | — | — | — | — | �
 
 ### Pre-59.5 Bridge & Annual Contribution Audit
 - **Years Before Age 59.5 Penalty Exemption**: ${auditReport.bridgeSummary.yearsBefore59_5.toFixed(1)} yrs
-- **Projected Penalty-Free Bridge at Retirement (Cash + Taxable + Roth)**: ${formatCurrency(auditReport.bridgeSummary.penaltyFreeAtRetirementReal)} Real (~${auditReport.bridgeSummary.yearsCovered.toFixed(1)} yrs of current expenses)
+- **Projected Penalty-Free Bridge at Retirement (Cash + Taxable + Roth Basis)**: ${formatCurrency(auditReport.bridgeSummary.penaltyFreeAtRetirementReal)} Real (~${auditReport.bridgeSummary.yearsCovered.toFixed(1)} yrs of current expenses)
 - **Active Annual Employee Contributions**: ${formatCurrency(auditReport.contributionSummary.annualEmployeeContrib)}/yr | **Employer Match Captured**: ${formatCurrency(auditReport.contributionSummary.annualEmployerMatch)}/yr
 - **Missed Free Employer Match**: ${formatCurrency(auditReport.contributionSummary.missedMatchAnnual)}/yr | **Unused Tax-Advantaged Limit Space**: ${formatCurrency(auditReport.contributionSummary.unusedTaxAdvantagedSpace)}/yr
 
@@ -421,7 +469,7 @@ ${mcSection}
 ---
 
 ## 9. Deterministic Simulation Ledger (${includeFullYearlyTable ? `All ${yearly.length} Years` : `${filteredYearly.length} Key Checkpoints`})
-> Note: Income, expenses, taxes, RMDs, and Net Worth (Nominal) columns are nominal projected dollars in each calendar year; \`NW (Real)\` deflates by \`Inf Factor\` into Today's Real Dollars. \`Drawdowns\` splits \`C:Cash / T:Taxable / D:Trad / R:Roth / H:HSA\`.
+> Note: Income, expenses, taxes, RMDs, and Net Worth (Nominal) columns are nominal projected dollars in each calendar year; \`NW (Real)\` deflates by \`Inf Factor\` into Today's Real Dollars. \`Drawdowns\` includes spending withdrawals, mandatory RMDs, and iterative tax gross-up withdrawals, split \`C:Cash / T:Taxable / D:Trad / R:Roth / H:HSA\`.
 
 | Year | Age | Phase | Inf Factor | Gross Income Breakdown | Total Expenses | Portfolio Drawdowns Breakdown | Roth Conv | RMD | Taxes & Penalties Breakdown | ETR % | MAGI | IRMAA | ACA Sub | Shortfall | Ending Tax Buckets | NW (Nominal) | NW (Real) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |

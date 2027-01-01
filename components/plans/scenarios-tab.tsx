@@ -124,7 +124,17 @@ export function ScenariosTab({
       const rawTotalTaxes = sim.yearlyResults.reduce((sum: number, y: any) => sum + (y.taxesPaid || 0), 0);
       const totalEarlyPenalties = sim.yearlyResults.reduce((sum: number, y: any, idx: number) => sum + (y.earlyPenaltyTax || 0) / disc(idx), 0);
       const totalRealizedIncome = sim.yearlyResults.reduce((sum: number, y: any) => {
-        const drawdowns = (y.drawdownsByType?.traditional || 0) + (y.drawdownsByType?.taxable || 0) + (y.drawdownsByType?.roth || 0) + (y.drawdownsByType?.cash || 0) + (y.drawdownsByType?.hsa || 0);
+        const drawdowns =
+          (y.drawdownsByType?.traditional || 0) +
+          (y.drawdownsByType?.taxable || 0) +
+          (y.drawdownsByType?.roth || 0) +
+          (y.drawdownsByType?.cash || 0) +
+          (y.drawdownsByType?.hsa || 0) +
+          (y.taxDrawdownsByType?.traditional || 0) +
+          (y.taxDrawdownsByType?.taxable || 0) +
+          (y.taxDrawdownsByType?.roth || 0) +
+          (y.taxDrawdownsByType?.cash || 0) +
+          (y.taxDrawdownsByType?.hsa || 0);
         return sum + (y.grossIncome || 0) + drawdowns;
       }, 0);
       const effectiveTaxRate = totalRealizedIncome > 0 ? (rawTotalTaxes / totalRealizedIncome) * 100 : 0;

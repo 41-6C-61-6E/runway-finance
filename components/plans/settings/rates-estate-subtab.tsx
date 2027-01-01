@@ -19,6 +19,10 @@ export function RatesEstateSubtab({ plan, onUpdatePlan }: RatesEstateSubtabProps
   const [inflationRate, setInflationRate] = useState(plan?.settings?.fixedInflationRate || '3.0');
   const [incomeTaxModifier, setIncomeTaxModifier] = useState(plan?.settings?.incomeTaxModifier || '0.0');
   const [enableAmt, setEnableAmt] = useState<boolean>(plan?.settings?.enableAmt === true);
+  const [enforceAcaCliff, setEnforceAcaCliff] = useState<boolean>(plan?.settings?.enforceAcaCliff !== false);
+  const [sweepAccumulationSurplus, setSweepAccumulationSurplus] = useState<boolean>(
+    plan?.settings?.sweepAccumulationSurplus === true
+  );
   const [projectionMode, setProjectionMode] = useState<'statutory' | 'inflationEscalated'>(
     plan?.settings?.projectionMode === 'statutory' ? 'statutory' : 'inflationEscalated'
   );
@@ -107,6 +111,8 @@ export function RatesEstateSubtab({ plan, onUpdatePlan }: RatesEstateSubtabProps
       setLiquidationRate(plan.settings?.realEstateLiquidationRate || '6.0');
       setAdminRate(plan.settings?.administrativeCostRate || '1.0');
       setEnableAmt(plan.settings?.enableAmt === true);
+      setEnforceAcaCliff(plan.settings?.enforceAcaCliff !== false);
+      setSweepAccumulationSurplus(plan.settings?.sweepAccumulationSurplus === true);
       setProjectionMode(plan.settings?.projectionMode === 'statutory' ? 'statutory' : 'inflationEscalated');
     }
   }, [plan]);
@@ -381,6 +387,66 @@ export function RatesEstateSubtab({ plan, onUpdatePlan }: RatesEstateSubtabProps
                         style={{ backgroundColor: enableAmt ? 'hsl(var(--primary))' : 'hsl(var(--border))' }}
                       >
                         <span className="inline-block h-4 w-4 rounded-full bg-background shadow-sm transition-transform" style={{ transform: enableAmt ? 'translateX(22px)' : 'translateX(3px)' }} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 bg-muted/20 border border-border rounded-xl p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="font-bold text-foreground flex items-center gap-1.5">
+                        Enforce ACA 400% FPL Subsidy Cliff (2026+ Law)
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Info className="w-3.5 h-3.5 text-muted-foreground hover:text-foreground cursor-pointer" />
+                          </TooltipTrigger>
+                          <TooltipContent className="max-w-xs">
+                            When enabled, pre-Medicare ACA subsidies drop to $0 if MAGI exceeds 400% of the Federal Poverty Level. Disable to model the expired 2021–2025 8.5% cap extension.
+                          </TooltipContent>
+                        </Tooltip>
+                      </label>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={enforceAcaCliff}
+                        onClick={() => {
+                          const next = !enforceAcaCliff;
+                          setEnforceAcaCliff(next);
+                          onUpdatePlan({ settings: { enforceAcaCliff: next } });
+                        }}
+                        className="inline-flex items-center shrink-0 rounded-full transition-colors h-6 w-11"
+                        style={{ backgroundColor: enforceAcaCliff ? 'hsl(var(--primary))' : 'hsl(var(--border))' }}
+                      >
+                        <span className="inline-block h-4 w-4 rounded-full bg-background shadow-sm transition-transform" style={{ transform: enforceAcaCliff ? 'translateX(22px)' : 'translateX(3px)' }} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 bg-muted/20 border border-border rounded-xl p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="font-bold text-foreground flex items-center gap-1.5">
+                        Sweep Unallocated Working-Year Cash Surplus
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Info className="w-3.5 h-3.5 text-muted-foreground hover:text-foreground cursor-pointer" />
+                          </TooltipTrigger>
+                          <TooltipContent className="max-w-xs">
+                            When disabled (default), working years invest only explicitly configured account contributions. Enable to automatically invest leftover free cash flow into your surplus destination account.
+                          </TooltipContent>
+                        </Tooltip>
+                      </label>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={sweepAccumulationSurplus}
+                        onClick={() => {
+                          const next = !sweepAccumulationSurplus;
+                          setSweepAccumulationSurplus(next);
+                          onUpdatePlan({ settings: { sweepAccumulationSurplus: next } });
+                        }}
+                        className="inline-flex items-center shrink-0 rounded-full transition-colors h-6 w-11"
+                        style={{ backgroundColor: sweepAccumulationSurplus ? 'hsl(var(--primary))' : 'hsl(var(--border))' }}
+                      >
+                        <span className="inline-block h-4 w-4 rounded-full bg-background shadow-sm transition-transform" style={{ transform: sweepAccumulationSurplus ? 'translateX(22px)' : 'translateX(3px)' }} />
                       </button>
                     </div>
                   </div>

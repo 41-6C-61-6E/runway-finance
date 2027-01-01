@@ -60,6 +60,8 @@ const VALID_PLAN_SETTINGS_KEYS = new Set([
   'enableRothConversions',
   'rothConversionTargetCeiling',
   'avoidIrmaaCliffs',
+  'enforceAcaCliff',
+  'sweepAccumulationSurplus',
 ]);
 
 function pickPlanSettingsColumns(obj: Record<string, any> | null | undefined): Record<string, any> {
@@ -808,6 +810,7 @@ export async function PUT(req: NextRequest) {
           contributionSalarySource: contrib.contributionSalarySource !== undefined ? contrib.contributionSalarySource : decAcc.contributionSalarySource,
           companyMatchRate: contrib.companyMatchRate !== undefined ? (contrib.companyMatchRate != null ? String(contrib.companyMatchRate) : null) : decAcc.companyMatchRate,
           companyMatchLimit: contrib.companyMatchLimit !== undefined ? (contrib.companyMatchLimit != null ? String(contrib.companyMatchLimit) : null) : decAcc.companyMatchLimit,
+          ruleOf55Eligible: contrib.ruleOf55Eligible !== undefined ? (contrib.ruleOf55Eligible === null ? null : Boolean(contrib.ruleOf55Eligible)) : decAcc.ruleOf55Eligible,
           isSurplusDestination: contrib.isSurplusDestination !== undefined ? contrib.isSurplusDestination : decAcc.isSurplusDestination,
           rothPercentage: contrib.rothPercentage !== undefined ? (contrib.rothPercentage != null ? Number(contrib.rothPercentage) : null) : decAcc.rothPercentage,
           updatedAt: new Date(),

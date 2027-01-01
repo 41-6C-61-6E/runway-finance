@@ -26,6 +26,7 @@ import { FirePlanExportModal } from '@/components/plans/fire-plan-export-modal';
 import { MobileTabSwipeContainer } from '@/components/ui/mobile-view-switcher';
 
 import { isFireEligibleAccount } from '@/lib/utils/account-scope';
+import type { BuildEnginePlanOptions } from '@/lib/utils/build-engine-plan';
 
 export default function PlansPage() {
   const [activeTab, setActiveTab] = usePersistentState<'projection' | 'scenarios' | 'settings'>(
@@ -58,6 +59,15 @@ export default function PlansPage() {
 
   // Export Plan Modal State
   const [exportModalOpen, setExportModalOpen] = useState(false);
+
+  // Active What-If slider overrides synced from ProjectionTab for exports
+  const [whatIfOptions, setWhatIfOptions] = useState<BuildEnginePlanOptions>({});
+
+  useEffect(() => {
+    if (activeTab !== 'projection') {
+      setWhatIfOptions({});
+    }
+  }, [activeTab, selectedPlanId]);
 
   // Delete Plan Dialog State
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -462,6 +472,7 @@ export default function PlansPage() {
                     onToggleDollarMode={setDollarMode}
                     viewMode={viewMode}
                     onToggleViewMode={setViewMode}
+                    onWhatIfOptionsChange={setWhatIfOptions}
                   />
                 )}
 
@@ -538,6 +549,7 @@ export default function PlansPage() {
           onOpenChange={setExportModalOpen}
           plan={selectedPlan}
           accounts={accountsList}
+          engineOptions={whatIfOptions}
         />
       )}
     </div>
