@@ -38,7 +38,7 @@ import type { TimeRange } from '@/components/charts/chart-filters';
 import { TIME_RANGE_PRESETS } from '@/components/charts/chart-filters';
 import { ChartTimeframeBar } from '@/components/charts/chart-timeframe-bar';
 import { usePersistentState } from '@/lib/hooks/use-persistent-state';
-import { ArrowRightLeft, TrendingUp, Info, ChevronDown, ChevronUp, Settings2, PiggyBank, Layers } from 'lucide-react';
+import { Settings2, ChevronDown, ChevronUp } from 'lucide-react';
 import { useDateWindow } from '@/lib/hooks/use-date-window';
 import { DateWindowNav } from '@/components/charts/date-window-nav';
 import { SegPill } from '@/components/ui/seg-pill';
@@ -71,7 +71,6 @@ const MONTH_MAP: Record<string, number> = {
 };
 
 const incomeExpensePresets = TIME_RANGE_PRESETS.filter((p) => ['1m', '3m', '6m', '1y', '3y', 'ytd', 'all', '30d', '90d', '365d', '5y', '7d', '7d_discrete'].includes(p.value));
-const typeOptions = [{ value: 'bar' as ChartType, label: 'Bar' }, { value: 'line' as ChartType, label: 'Area' }];
 
 export function IncomeExpenseChart() {
   const { privacyMode } = usePrivacyMode();
@@ -266,18 +265,24 @@ export function IncomeExpenseChart() {
   const minVal = Math.min(...allValues, 0);
   const maxVal = Math.max(...allValues, 1);
 
+  const showRetirement = savingsComponents.includes('retirement');
+  const showHsa = savingsComponents.includes('hsa');
+  const showBrokerage = savingsComponents.includes('brokerage');
+  const showSavingsAccount = savingsComponents.includes('savingsAccount');
+  const showCash = savingsComponents.includes('cash');
+
   // Right Y-Axis domains (Savings Rate Stacked Amounts)
   const savingsValues = savingsChartData.flatMap((d) => {
-    const posSum = (d.retirement > 0 ? d.retirement : 0) +
-                   (d.hsa > 0 ? d.hsa : 0) +
-                   (d.brokerage > 0 ? d.brokerage : 0) +
-                   (d.savingsAccount > 0 ? d.savingsAccount : 0) +
-                   (d.cash > 0 ? d.cash : 0);
-    const negSum = (d.retirement < 0 ? d.retirement : 0) +
-                   (d.hsa < 0 ? d.hsa : 0) +
-                   (d.brokerage < 0 ? d.brokerage : 0) +
-                   (d.savingsAccount < 0 ? d.savingsAccount : 0) +
-                   (d.cash < 0 ? d.cash : 0);
+    const posSum = (showRetirement && d.retirement > 0 ? d.retirement : 0) +
+                   (showHsa && d.hsa > 0 ? d.hsa : 0) +
+                   (showBrokerage && d.brokerage > 0 ? d.brokerage : 0) +
+                   (showSavingsAccount && d.savingsAccount > 0 ? d.savingsAccount : 0) +
+                   (showCash && d.cash > 0 ? d.cash : 0);
+    const negSum = (showRetirement && d.retirement < 0 ? d.retirement : 0) +
+                   (showHsa && d.hsa < 0 ? d.hsa : 0) +
+                   (showBrokerage && d.brokerage < 0 ? d.brokerage : 0) +
+                   (showSavingsAccount && d.savingsAccount < 0 ? d.savingsAccount : 0) +
+                   (showCash && d.cash < 0 ? d.cash : 0);
     return [posSum, negSum];
   });
   const minSavingsVal = Math.min(...savingsValues, 0);
@@ -412,39 +417,59 @@ export function IncomeExpenseChart() {
       )}
 
         <>
-          <div className="px-3 sm:px-5 py-3 flex flex-wrap items-center justify-center gap-2 border-b border-border bg-muted/20">
-            <SegPill
-              options={[{ id: 'income', label: 'Net Income' }, { id: 'savingsRate', label: 'Savings Rate' }]}
-              value={activeView}
-              onChange={(v) => setActiveView(v as 'income' | 'savingsRate')}
-              aria-label="View"
-            />
-            <span className="text-xs text-muted-foreground/50 hidden sm:inline">|</span>
-            <SegPill
-              options={[{ id: 'bar', label: 'Bar' }, { id: 'line', label: 'Area' }]}
-              value={chartType}
-              onChange={(v) => setChartType(v as ChartType)}
-              aria-label="Chart style"
-            />
-            <button
-              type="button"
-              onClick={() => setShowCustomizer(!showCustomizer)}
-              aria-expanded={showCustomizer}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer select-none ${
-                showCustomizer
-                  ? 'bg-primary/15 border-primary/20 text-primary'
-                  : 'bg-background border-border text-muted-foreground hover:text-foreground hover:bg-muted'
-              }`}
-            >
-              <Settings2 size={12} className="shrink-0" />
-              <span>Customize</span>
-              {showCustomizer ? (
-                <ChevronUp size={12} className="shrink-0 opacity-60" />
-              ) : (
-                <ChevronDown size={12} className="shrink-0 opacity-60" />
-              )}
-            </button>
-          </div>
+          <ChartTimeframeBar
+            value={timeframe}
+            onChange={setTimeframe}
+            presets={incomeExpensePresets}
+            extraControls={
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <SegPill
+                  options={[{ id: 'income', label: 'Net Income' }, { id: 'savingsRate', label: 'Savings Rate' }]}
+                  value={activeView}
+                  onChange={(v) => setActiveView(v as 'income' | 'savingsRate')}
+                  aria-label="View"
+                />
+                <SegPill
+                  options={[{ id: 'bar', label: 'Bar' }, { id: 'line', label: 'Area' }]}
+                  value={chartType}
+                  onChange={(v) => setChartType(v as ChartType)}
+                  aria-label="Chart style"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCustomizer(!showCustomizer)}
+                  aria-expanded={showCustomizer}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 min-h-8 rounded-full text-xs font-semibold border transition-all cursor-pointer select-none whitespace-nowrap ${
+                    showCustomizer
+                      ? 'bg-primary/15 border-primary/20 text-primary'
+                      : 'bg-background border-border text-muted-foreground hover:text-foreground hover:bg-muted'
+                  }`}
+                >
+                  <Settings2 size={12} className="shrink-0" />
+                  <span>Customize</span>
+                  {showCustomizer ? (
+                    <ChevronUp size={12} className="shrink-0 opacity-60" />
+                  ) : (
+                    <ChevronDown size={12} className="shrink-0 opacity-60" />
+                  )}
+                </button>
+              </div>
+            }
+            windowNav={
+              showWindowNav ? (
+                <DateWindowNav
+                  prev={prevWindow}
+                  next={nextWindow}
+                  nextDisabled={isNextDisabled}
+                  label={windowLabel}
+                  options={periodOptions}
+                  currentValue={windowEnd}
+                  onSelect={setWindowEnd}
+                  timeframe={timeframe}
+                />
+              ) : undefined
+            }
+          />
 
           {showCustomizer && (
             <div className="border-b border-border bg-muted/5 px-5 py-4 space-y-4 animate-in slide-in-from-top-2 duration-250">
@@ -689,41 +714,19 @@ export function IncomeExpenseChart() {
               )}
             </div>
           )}
-          <ChartTimeframeBar
-            value={timeframe}
-            onChange={setTimeframe}
-            presets={incomeExpensePresets}
-            windowNav={
-              showWindowNav ? (
-                <DateWindowNav
-                  prev={prevWindow}
-                  next={nextWindow}
-                  nextDisabled={isNextDisabled}
-                  label={windowLabel}
-                  options={periodOptions}
-                  currentValue={windowEnd}
-                  onSelect={setWindowEnd}
-                  timeframe={timeframe}
-                />
-              ) : undefined
-            }
-          />
-
           <div className="p-2.5 sm:p-5">
-            <div className="flex items-center justify-between gap-1.5 mb-3 flex-wrap">
-              <div className="flex items-center gap-1.5">
+            <div className="flex items-center justify-end mb-2">
+              <div className="inline-flex items-center gap-1.5 bg-muted/60 border border-border/60 rounded-full px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground whitespace-nowrap">
                 {activeView === 'income' ? (
-                  <ArrowRightLeft className="w-3.5 h-3.5 text-primary shrink-0" />
+                  <>
+                    Avg. Net Income: <span className="text-foreground font-semibold tabular-nums blur-number">{formatCurrency(avgNetIncome)}/mo</span>
+                  </>
                 ) : (
-                  <PiggyBank className="w-3.5 h-3.5 text-primary shrink-0" />
+                  <>
+                    Avg. Savings Rate: <span className="text-primary font-semibold tabular-nums">{formatPlainPercent(avgSavingsRate)}</span>
+                  </>
                 )}
-                <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
-                  {activeView === 'income' ? 'Income vs Expenses' : 'Savings Rate & Components'}
-                </span>
               </div>
-              <span className="text-[11px] text-muted-foreground italic hidden sm:inline">
-                Click any bar or point for point-in-time breakdown
-              </span>
             </div>
 
             <div className="relative">
@@ -898,11 +901,21 @@ export function IncomeExpenseChart() {
                       />
                       <ReferenceLine yAxisId="left" y={0} stroke="var(--color-border)" strokeWidth={1} />
                       <RechartsTooltip content={<SavingsTooltip />} cursor={{ fill: 'var(--color-border)', opacity: 0.15 }} />
-                      <Bar yAxisId="left" dataKey="retirement" name="Retirement" fill="var(--color-chart-1)" stackId="savings" maxBarSize={24} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
-                      <Bar yAxisId="left" dataKey="hsa" name="HSA" fill="var(--color-chart-2)" stackId="savings" maxBarSize={24} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
-                      <Bar yAxisId="left" dataKey="brokerage" name="Brokerage" fill="var(--color-chart-3)" stackId="savings" maxBarSize={24} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
-                      <Bar yAxisId="left" dataKey="savingsAccount" name="Savings Account" fill="var(--color-chart-4)" stackId="savings" maxBarSize={24} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
-                      <Bar yAxisId="left" dataKey="cash" name="Leftover Cash" fill="var(--color-chart-5)" stackId="savings" maxBarSize={24} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
+                      {showRetirement && (
+                        <Bar yAxisId="left" dataKey="retirement" name="Retirement" fill="var(--color-chart-1)" stackId="savings" maxBarSize={24} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
+                      )}
+                      {showHsa && (
+                        <Bar yAxisId="left" dataKey="hsa" name="HSA" fill="var(--color-chart-2)" stackId="savings" maxBarSize={24} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
+                      )}
+                      {showBrokerage && (
+                        <Bar yAxisId="left" dataKey="brokerage" name="Brokerage" fill="var(--color-chart-3)" stackId="savings" maxBarSize={24} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
+                      )}
+                      {showSavingsAccount && (
+                        <Bar yAxisId="left" dataKey="savingsAccount" name="Savings Account" fill="var(--color-chart-4)" stackId="savings" maxBarSize={24} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
+                      )}
+                      {showCash && (
+                        <Bar yAxisId="left" dataKey="cash" name="Leftover Cash" fill="var(--color-chart-5)" stackId="savings" maxBarSize={24} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
+                      )}
                       <Line yAxisId="right" type="monotone" dataKey="savingsRate" name="Savings Rate (%)" stroke="var(--color-primary)" strokeWidth={2.5} dot={false} activeDot={{ r: 4 }} />
                       <Legend
                         verticalAlign="bottom"
@@ -947,11 +960,21 @@ export function IncomeExpenseChart() {
                       />
                       <ReferenceLine yAxisId="left" y={0} stroke="var(--color-border)" strokeWidth={1} />
                       <RechartsTooltip content={<SavingsTooltip />} cursor={{ fill: 'var(--color-border)', opacity: 0.15 }} />
-                      <Area yAxisId="left" type="monotone" dataKey="retirement" name="Retirement" fill="var(--color-chart-1)" stroke="var(--color-chart-1)" fillOpacity={0.4} stackId="savings" activeDot={{ r: 4 }} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
-                      <Area yAxisId="left" type="monotone" dataKey="hsa" name="HSA" fill="var(--color-chart-2)" stroke="var(--color-chart-2)" fillOpacity={0.4} stackId="savings" activeDot={{ r: 4 }} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
-                      <Area yAxisId="left" type="monotone" dataKey="brokerage" name="Brokerage" fill="var(--color-chart-3)" stroke="var(--color-chart-3)" fillOpacity={0.4} stackId="savings" activeDot={{ r: 4 }} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
-                      <Area yAxisId="left" type="monotone" dataKey="savingsAccount" name="Savings Account" fill="var(--color-chart-4)" stroke="var(--color-chart-4)" fillOpacity={0.4} stackId="savings" activeDot={{ r: 4 }} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
-                      <Area yAxisId="left" type="monotone" dataKey="cash" name="Leftover Cash" fill="var(--color-chart-5)" stroke="var(--color-chart-5)" fillOpacity={0.4} stackId="savings" activeDot={{ r: 4 }} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
+                      {showRetirement && (
+                        <Area yAxisId="left" type="monotone" dataKey="retirement" name="Retirement" fill="var(--color-chart-1)" stroke="var(--color-chart-1)" fillOpacity={0.4} stackId="savings" activeDot={{ r: 4 }} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
+                      )}
+                      {showHsa && (
+                        <Area yAxisId="left" type="monotone" dataKey="hsa" name="HSA" fill="var(--color-chart-2)" stroke="var(--color-chart-2)" fillOpacity={0.4} stackId="savings" activeDot={{ r: 4 }} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
+                      )}
+                      {showBrokerage && (
+                        <Area yAxisId="left" type="monotone" dataKey="brokerage" name="Brokerage" fill="var(--color-chart-3)" stroke="var(--color-chart-3)" fillOpacity={0.4} stackId="savings" activeDot={{ r: 4 }} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
+                      )}
+                      {showSavingsAccount && (
+                        <Area yAxisId="left" type="monotone" dataKey="savingsAccount" name="Savings Account" fill="var(--color-chart-4)" stroke="var(--color-chart-4)" fillOpacity={0.4} stackId="savings" activeDot={{ r: 4 }} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
+                      )}
+                      {showCash && (
+                        <Area yAxisId="left" type="monotone" dataKey="cash" name="Leftover Cash" fill="var(--color-chart-5)" stroke="var(--color-chart-5)" fillOpacity={0.4} stackId="savings" activeDot={{ r: 4 }} onClick={(data: any) => setSelectedSavingsPoint(data?.payload)} style={{ cursor: 'pointer' }} />
+                      )}
                       <Line yAxisId="right" type="monotone" dataKey="savingsRate" name="Savings Rate (%)" stroke="var(--color-primary)" strokeWidth={2.5} dot={false} activeDot={{ r: 4 }} />
                       <Legend
                         verticalAlign="bottom"
@@ -966,18 +989,6 @@ export function IncomeExpenseChart() {
                   )
                 )}
               </ChartFrame>
-              {/* On-chart average net income or savings rate label overlay */}
-              <div className="absolute top-2 left-1/2 -translate-x-1/2 bg-muted/95 border border-border rounded-lg px-2.5 py-1 text-[10px] sm:text-xs font-semibold text-muted-foreground shadow-sm pointer-events-none z-10 whitespace-nowrap">
-                {activeView === 'income' ? (
-                  <>
-                    Avg. Net Income ({windowLabel}): <span className="text-foreground font-bold">{formatCurrency(avgNetIncome)} / mo</span>
-                  </>
-                ) : (
-                  <>
-                    Avg. Savings Rate ({windowLabel}): <span className="text-primary font-bold">{formatPlainPercent(avgSavingsRate)}</span>
-                  </>
-                )}
-              </div>
             </div>
           </div>
         </>

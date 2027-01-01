@@ -58,22 +58,15 @@ const SEVERITY_META: Record<
 };
 
 export function PlanDiagnosticsCard({ auditReport, onApplyUpdate }: PlanDiagnosticsCardProps) {
-  const [isCollapsed, setIsCollapsed] = useCardCollapsed('fire_plan_diagnostics', false);
+  const [isCollapsed, setIsCollapsed] = useCardCollapsed('fire_plan_diagnostics', true);
   const [showAll, setShowAll] = useState(false);
 
   if (!auditReport) return null;
 
-  const { diagnostics, grade, score, bridgeSummary, contributionSummary } = auditReport;
+  const { diagnostics, bridgeSummary, contributionSummary } = auditReport;
   const criticalCount = diagnostics.filter((d) => d.severity === 'critical').length;
   const warningCount = diagnostics.filter((d) => d.severity === 'warning').length;
   const opportunityCount = diagnostics.filter((d) => d.severity === 'opportunity').length;
-
-  const gradeBadgeClass =
-    score >= 85
-      ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30'
-      : score >= 68
-      ? 'bg-amber-500/15 text-amber-500 border-amber-500/30'
-      : 'bg-rose-500/15 text-rose-500 border-rose-500/30';
 
   const visibleDiagnostics: PlanDiagnostic[] = showAll ? diagnostics : diagnostics.slice(0, 4);
 
@@ -102,9 +95,11 @@ export function PlanDiagnosticsCard({ auditReport, onApplyUpdate }: PlanDiagnost
                 {opportunityCount} Optimize
               </span>
             )}
-            <span className={`px-2.5 py-0.5 rounded-full text-xs font-extrabold font-mono border ${gradeBadgeClass}`}>
-              Grade {grade} ({score})
-            </span>
+            {criticalCount === 0 && warningCount === 0 && opportunityCount === 0 && (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
+                {diagnostics.length === 0 ? 'All Passed' : `${diagnostics.length} Info`}
+              </span>
+            )}
           </div>
         }
       />

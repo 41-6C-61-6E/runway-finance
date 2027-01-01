@@ -10,7 +10,6 @@ import {
   computeEquityBreakdown,
 } from '@/lib/services/real-estate-equity-breakdown';
 import { IconTip } from '@/components/ui/icon-tip';
-import { ShieldCheck } from 'lucide-react';
 
 interface PropertyEquityProgressBarProps {
   propertyValue: number;
@@ -38,7 +37,6 @@ export function PropertyEquityProgressBar({
     appreciationPct,
     mortgageOwedPct,
     totalEquityPct,
-    isWhollyOwned,
     isUnderwater,
   }: EquityBreakdownResult = useMemo(
     () =>
@@ -114,36 +112,14 @@ export function PropertyEquityProgressBar({
   return (
     <div className={cn('space-y-3', className)}>
       {/* Header Info */}
-      <div className="flex items-center justify-between text-xs">
-        <div className="flex items-center gap-1.5">
-          <span className="font-semibold text-foreground">Asset Breakdown</span>
-          <span className="text-[10px] text-muted-foreground">(estimated attribution)</span>
-          <IconTip
-            size={13}
-            content="Estimates how the property value is attributed across cash down, principal paid down, market appreciation, and outstanding debt."
-            aria-label="About asset breakdown attribution"
-          />
-        </div>
-        <div className="flex items-center gap-2">
-          {isWhollyOwned ? (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-              <ShieldCheck className="w-3 h-3" />
-              100% Owned
-            </span>
-          ) : (
-            <div className="flex items-center gap-2 text-[11px] font-mono">
-              <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold blur-number">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                {formatPlainPercent(totalEquityPct)} Equity
-              </span>
-              <span className="text-muted-foreground/30">•</span>
-              <span className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-medium blur-number">
-                <span className="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-slate-500 shrink-0" />
-                {formatPlainPercent(mortgageOwedPct)} Debt
-              </span>
-            </div>
-          )}
-        </div>
+      <div className="flex items-center gap-1.5 text-xs">
+        <span className="font-semibold text-foreground">Asset Breakdown</span>
+        <span className="text-[10px] text-muted-foreground">(estimated attribution)</span>
+        <IconTip
+          size={13}
+          content="Estimates how the property value is attributed across cash down, principal paid down, market appreciation, and outstanding debt."
+          aria-label="About asset breakdown attribution"
+        />
       </div>
 
       {isUnderwater && (

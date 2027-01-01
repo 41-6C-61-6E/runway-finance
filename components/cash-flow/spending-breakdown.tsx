@@ -248,28 +248,34 @@ export function SpendingBreakdown() {
           {srSummary}
         </div>
       )}
-      <div className="px-3 sm:px-5 py-3 flex flex-wrap items-center justify-center gap-2 border-b border-border bg-muted/20">
-        <SegPill<BreakdownView>
-          options={[{ id: 'donut', label: 'Donut' }, { id: 'treemap', label: 'Treemap' }, { id: 'bar', label: 'Bar' }]}
-          value={view}
-          onChange={setView}
-          aria-label="Chart type"
-        />
-        <span className="text-xs text-muted-foreground/50 hidden sm:inline">|</span>
-        <SegPill
-          options={[{ id: 'discretionary', label: 'Discretionary' }, { id: 'fixed', label: 'Fixed' }]}
-          values={safeSelectedGroups}
-          onToggle={toggleGroup}
-          aria-label="Spending groups"
-        />
-      </div>
-      <ChartTimeframeBar value={timeframe} onChange={setTimeframe} windowNav={showWindowNav ? <DateWindowNav prev={prevWindow} next={nextWindow} nextDisabled={isNextDisabled} label={windowLabel} options={periodOptions} currentValue={windowEnd} onSelect={setWindowEnd} timeframe={timeframe} /> : undefined} />
+      <ChartTimeframeBar
+        value={timeframe}
+        onChange={setTimeframe}
+        extraControls={
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <SegPill<BreakdownView>
+              options={[{ id: 'donut', label: 'Donut' }, { id: 'treemap', label: 'Treemap' }, { id: 'bar', label: 'Bar' }]}
+              value={view}
+              onChange={setView}
+              aria-label="Chart type"
+            />
+            <span className="text-xs text-muted-foreground/50 hidden sm:inline">|</span>
+            <SegPill
+              options={[{ id: 'discretionary', label: 'Discretionary' }, { id: 'fixed', label: 'Fixed' }]}
+              values={safeSelectedGroups}
+              onToggle={toggleGroup}
+              aria-label="Spending groups"
+            />
+          </div>
+        }
+        windowNav={showWindowNav ? <DateWindowNav prev={prevWindow} next={nextWindow} nextDisabled={isNextDisabled} label={windowLabel} options={periodOptions} currentValue={windowEnd} onSelect={setWindowEnd} timeframe={timeframe} /> : undefined}
+      />
 
       {/* ── Card Content Grid ── */}
 
           <div className="grid grid-cols-1 lg:grid-cols-5 gap-6 p-3 sm:p-6">
-          {/* Chart Column (3/5) */}
-          <div className="lg:col-span-3 h-[380px] relative flex flex-col justify-center">
+          {/* Chart Column (3/5, full-width in Bar view) */}
+          <div className={`${view === 'bar' ? 'lg:col-span-5' : 'lg:col-span-3'} h-[380px] relative flex flex-col justify-center`}>
             {pieData.length === 0 ? (
               <ChartEmptyState
                 variant="nodata"
@@ -404,9 +410,10 @@ export function SpendingBreakdown() {
             )}
           </div>
 
-          {/* Category list */}
+          {/* Category list (hidden in Bar view since bars already display all labels & values) */}
+          {view !== 'bar' && (
           <div className="lg:col-span-2 flex flex-col">
-            <div className="flex items-center justify-end gap-2 mb-3 pb-2 border-b border-border/60">
+            <div className="flex items-center justify-end gap-2 mb-2 pb-2 border-b border-border/60">
               {(['name', 'amount'] as const).map((field) => (
                 <button key={field} type="button" onClick={() => handleSort(field)}
                   className={`text-[10px] uppercase tracking-wider font-semibold px-2 py-1 rounded hover:bg-muted/50 cursor-pointer ${sortBy === field ? 'text-primary' : 'text-muted-foreground'} ${field === 'name' ? 'mr-auto' : ''}`}>
@@ -415,7 +422,7 @@ export function SpendingBreakdown() {
               ))}
             </div>
 
-            <div className="space-y-1.5 pr-1 select-none">
+            <div className="divide-y divide-border/30 pr-1 select-none">
               {sortedCategories.length === 0 ? (
                 <div className="text-center text-muted-foreground text-xs py-8">
                   No categories for the selected types
@@ -430,7 +437,7 @@ export function SpendingBreakdown() {
                     <div
                       key={c.categoryId}
                       onClick={() => handleClick(routeId)}
-                      className="flex items-center justify-between px-3 py-2 rounded-lg text-xs transition-all border border-transparent bg-muted/10 hover:bg-muted/20 hover:border-border/30 cursor-pointer"
+                      className="flex items-center justify-between px-2 py-2 rounded-md text-xs transition-colors hover:bg-muted/30 cursor-pointer"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: categoryColor }} />
@@ -439,9 +446,9 @@ export function SpendingBreakdown() {
                       </div>
 
                       {/* Values */}
-                      <div className="flex items-center gap-2.5 text-right flex-shrink-0 ml-2">
-                        <span className="text-[10px] text-muted-foreground/80 bg-muted/40 dark:bg-muted/20 px-1.5 py-0.5 rounded font-mono font-medium">{pct}</span>
-                        <span className="font-semibold font-mono blur-number">
+                      <div className="flex items-center gap-3 text-right flex-shrink-0 ml-2">
+                        <span className="text-[11px] text-muted-foreground font-mono tabular-nums">{pct}</span>
+                        <span className="font-semibold font-mono tabular-nums blur-number min-w-[68px]">
                           {formatCurrency(c.amount)}
                         </span>
                       </div>
@@ -451,6 +458,7 @@ export function SpendingBreakdown() {
               )}
             </div>
           </div>
+          )}
           </div>
 
     </div>

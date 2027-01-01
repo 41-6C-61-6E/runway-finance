@@ -20,7 +20,6 @@ import { usePersistentState } from '@/lib/hooks/use-persistent-state';
 import { DateWindowNav } from '@/components/charts/date-window-nav';
 import { apiFetch } from '@/lib/utils/api-client';
 import { SegPill } from '@/components/ui/seg-pill';
-import { ArrowLeftRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 interface CategoryData {
@@ -838,15 +837,19 @@ export function CashFlowSankey() {
 
   return (
     <div className="bg-card border border-border rounded-xl shadow-sm overflow-hidden">
-      <div className="px-3 sm:px-5 py-3 flex flex-wrap items-center justify-center gap-2 border-b border-border bg-muted/20">
-        <SegPill
-          options={[{ id: 'grouped', label: 'Grouped' }, { id: 'flat', label: 'Flat' }]}
-          value={showParents ? 'grouped' : 'flat'}
-          onChange={(v) => setHideParents(v === 'flat')}
-          aria-label="Grouping"
-        />
-      </div>
-      <ChartTimeframeBar value={timeframe} onChange={setTimeframe} windowNav={showWindowNav ? <DateWindowNav prev={prevWindow} next={nextWindow} nextDisabled={isNextDisabled} label={windowLabel} options={periodOptions} currentValue={windowEnd} onSelect={setWindowEnd} timeframe={timeframe} /> : undefined} />
+      <ChartTimeframeBar
+        value={timeframe}
+        onChange={setTimeframe}
+        extraControls={
+          <SegPill
+            options={[{ id: 'grouped', label: 'Grouped' }, { id: 'flat', label: 'Flat' }]}
+            value={showParents ? 'grouped' : 'flat'}
+            onChange={(v) => setHideParents(v === 'flat')}
+            aria-label="Grouping"
+          />
+        }
+        windowNav={showWindowNav ? <DateWindowNav prev={prevWindow} next={nextWindow} nextDisabled={isNextDisabled} label={windowLabel} options={periodOptions} currentValue={windowEnd} onSelect={setWindowEnd} timeframe={timeframe} /> : undefined}
+      />
 
       <div className="relative w-full overflow-hidden">
         <div
@@ -908,12 +911,6 @@ export function CashFlowSankey() {
           />
         )}
       </div>
-      {(canScrollLeft || canScrollRight) && (
-        <div className="md:hidden flex items-center justify-center gap-1.5 py-1 text-micro text-muted-foreground select-none">
-          <ArrowLeftRight className="w-3 h-3 text-muted-foreground/60" />
-          <span>Swipe chart horizontally to explore flows</span>
-        </div>
-      )}
     </div>
   );
 }

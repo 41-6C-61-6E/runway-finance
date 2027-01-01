@@ -3,7 +3,11 @@
 import { Suspense, useEffect, useState } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { usePersistentState } from '@/lib/hooks/use-persistent-state';
+import { useQuery } from '@tanstack/react-query';
 import { BudgetPeriodProvider, BudgetPeriodSelector, useBudgetPeriod, type PeriodType } from '@/components/budgets/budget-period-selector';
+import { apiFetch } from '@/lib/utils/api-client';
+import { queryKeys } from '@/lib/query-keys';
+import { isEnvelopeRow, type EnvelopeBudgetRow } from '@/lib/utils/budget-envelope';
 import { BudgetSummary } from '@/components/budgets/budget-summary';
 import { BudgetTable } from '@/components/budgets/budget-table';
 import { useChartVisibility } from '@/lib/hooks/use-chart-visibility';
@@ -20,11 +24,21 @@ import { MobileViewSwitcher } from '@/components/ui/mobile-view-switcher';
  * overrun. Shown until the user dismisses it (persisted in DB/localStorage).
  */
 function EnvelopeInfoBanner() {
+  const { periodType, periodKey } = useBudgetPeriod();
   const [dismissed, setDismissed, isLoaded] = usePersistentState<boolean>(
     'finance:budgets:envelope-info-dismissed',
     false
   );
-  if (!isLoaded || dismissed) return null;
+  const { data } = useQuery({
+    queryKey: queryKeys.budgets.byPeriod(periodType, periodKey),
+    queryFn: () =>
+      apiFetch<{ budgets?: EnvelopeBudgetRow[] }>(
+        `/api/budgets?periodType=${periodType}&periodKey=${periodKey}&includeCategories=true`
+      ),
+    enabled: isLoaded && !dismissed,
+  });
+  const hasEnvelopeBudget = (data?.budgets ?? []).some((b) => isEnvelopeRow(b));
+  if (!isLoaded || dismissed || !hasEnvelopeBudget) return null;
   const dismiss = () => {
     setDismissed(true);
   };

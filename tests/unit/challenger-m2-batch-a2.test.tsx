@@ -201,14 +201,16 @@ describe('Milestone 2 / Batch A2 Implementation Verification Suite', () => {
     });
   });
 
-  describe('Item 5: Floating Avg Net Income Badge Clipping Wrapper', () => {
-    it('verifies income-expense-chart.tsx wraps ChartFrame and overlay in relative container', () => {
+  describe('Item 5: Non-overlapping Avg Net Income Badge Header Placement', () => {
+    it('verifies income-expense-chart.tsx renders average badge inline in header instead of overlaying the chart plot', () => {
       const chartPath = path.resolve(__dirname, '../../components/cash-flow/income-expense-chart.tsx');
       const chartContent = fs.readFileSync(chartPath, 'utf-8');
 
       expect(chartContent).toContain('<div className="relative">');
       expect(chartContent).toContain('<ChartFrame className="h-[260px] sm:h-[300px] touch-pan-y" name="Income and Expenses">');
-      expect(chartContent).toContain('className="absolute top-2 left-1/2 -translate-x-1/2');
+      expect(chartContent).not.toContain('className="absolute top-2 left-1/2 -translate-x-1/2');
+      expect(chartContent).toContain('Avg. Net Income:');
+      expect(chartContent).toContain('Avg. Savings Rate:');
     });
   });
 

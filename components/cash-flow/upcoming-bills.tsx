@@ -4,7 +4,7 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { invalidateAfterTransactionChange } from '@/lib/query-invalidation';
 import { apiFetch } from '@/lib/utils/api-client';
-import { formatYearMonthLabel } from '@/lib/utils/date';
+import { formatYearMonthLabel, formatSafeUTCDate } from '@/lib/utils/date';
 import { toast } from 'sonner';
 import type { RecurringDriftGroup } from '@/lib/services/recurring-detection';
 import { usePersistentState } from '@/lib/hooks/use-persistent-state';
@@ -14,13 +14,12 @@ import {
   RefreshCw,
   ChevronLeft,
   ChevronRight,
-  LayoutGrid,
-  List,
   Search,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { AppTabs } from '@/components/ui/app-tabs';
+import { SegPill } from '@/components/ui/seg-pill';
 import { usePrivacyMode } from '@/components/privacy-mode-provider';
 import { cn } from '@/lib/utils';
 import type { UpcomingBill } from '@/lib/services/recurring-detection';
@@ -322,7 +321,7 @@ export function UpcomingBills() {
 
     const currentMonth = todayStr.slice(0, 7);
 
-    const groups: { title: string; subtitle?: string; badge?: string; isAlert?: boolean; items: UpcomingBill[] }[] = [];
+    const groups: { title: string; isAlert?: boolean; omitDate?: boolean; items: UpcomingBill[] }[] = [];
 
     const overdue = filteredBills.filter((b) => b.isOverdue);
     const todayBills = filteredBills.filter((b) => !b.isOverdue && b.expectedDate === todayStr);
@@ -339,8 +338,7 @@ export function UpcomingBills() {
 
     if (overdue.length > 0) {
       groups.push({
-        title: 'Overdue / Past Expected',
-        badge: `${overdue.length} overdue`,
+        title: `Overdue (${overdue.length})`,
         isAlert: true,
         items: overdue,
       });
@@ -348,16 +346,16 @@ export function UpcomingBills() {
 
     if (todayBills.length > 0) {
       groups.push({
-        title: 'Today',
-        subtitle: todayStr,
+        title: `Today · ${formatSafeUTCDate(todayStr, { month: 'short', day: 'numeric' })}`,
+        omitDate: true,
         items: todayBills,
       });
     }
 
     if (tomorrowBills.length > 0) {
       groups.push({
-        title: 'Tomorrow',
-        subtitle: tomorrowStr,
+        title: `Tomorrow · ${formatSafeUTCDate(tomorrowStr, { month: 'short', day: 'numeric' })}`,
+        omitDate: true,
         items: tomorrowBills,
       });
     }
@@ -428,11 +426,7 @@ export function UpcomingBills() {
             </h2>
           </div>
         ) : (
-          <div className="flex items-center gap-2">
-            <h2 className="text-lg sm:text-xl font-semibold text-foreground tracking-tight">
-              Timeline
-            </h2>
-          </div>
+          <div className="hidden md:block" />
         )}
 
         {/* Right: Flow Filters, Search & View Toggles */}
@@ -474,34 +468,15 @@ export function UpcomingBills() {
           </div>
 
           {/* View Mode Toggle: Calendar <-> Timeline */}
-          <div className="flex items-center bg-muted/60 p-0.5 rounded-lg border border-border/50">
-            <button
-              onClick={() => setViewMode('calendar')}
-              className={cn(
-                'p-1.5 px-2 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5',
-                viewMode === 'calendar'
-                  ? 'bg-background text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-              title="Month Calendar View"
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Calendar</span>
-            </button>
-            <button
-              onClick={() => setViewMode('timeline')}
-              className={cn(
-                'p-1.5 px-2 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5',
-                viewMode === 'timeline'
-                  ? 'bg-background text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-              title="Timeline List View"
-            >
-              <List className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Timeline</span>
-            </button>
-          </div>
+          <SegPill<'calendar' | 'timeline'>
+            options={[
+              { id: 'calendar', label: 'Calendar' },
+              { id: 'timeline', label: 'Timeline' },
+            ]}
+            value={viewMode}
+            onChange={setViewMode}
+            aria-label="View mode"
+          />
         </div>
       </div>
 
@@ -615,27 +590,15 @@ export function UpcomingBills() {
               {groupedTimeline.map((group, idx) => (
                 <div key={idx} className="space-y-2.5">
                   {/* Group Header */}
-                  <div className="flex items-center justify-between px-1">
-                    <div className="flex items-center gap-2">
-                      <h3
-                        className={cn(
-                          'text-xs sm:text-sm font-bold uppercase tracking-wider',
-                          group.isAlert ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'
-                        )}
-                      >
-                        {group.title}
-                      </h3>
-                      {group.subtitle && (
-                        <span className="text-xs text-muted-foreground font-normal">
-                          ({group.subtitle})
-                        </span>
+                  <div className="flex items-center px-1">
+                    <h3
+                      className={cn(
+                        'text-xs sm:text-sm font-semibold tracking-tight',
+                        group.isAlert ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'
                       )}
-                    </div>
-                    {group.badge && (
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
-                        {group.badge}
-                      </span>
-                    )}
+                    >
+                      {group.title}
+                    </h3>
                   </div>
 
                   {/* Group Items List */}
@@ -684,12 +647,14 @@ export function UpcomingBills() {
                               </div>
 
                               <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5">
-                                <span className="font-medium text-foreground/80">{dayName}</span>
-                                {bill.categoryName && <span>•</span>}
+                                {!group.omitDate && (
+                                  <span className="font-medium text-foreground/80">{dayName}</span>
+                                )}
+                                {!group.omitDate && bill.categoryName && <span>•</span>}
                                 {bill.categoryName && (
                                   <span className="truncate">{bill.categoryName}</span>
                                 )}
-                                {bill.accountName && <span>•</span>}
+                                {bill.accountName && (bill.categoryName || !group.omitDate) && <span>•</span>}
                                 {bill.accountName && (
                                   <span className="truncate hidden sm:inline">{bill.accountName}</span>
                                 )}
@@ -714,13 +679,9 @@ export function UpcomingBills() {
                               <span className="text-[10px] text-muted-foreground">
                                 {formatFrequencyLabel(bill.frequency)}
                               </span>
-                              {!bill.isOverdue && bill.daysUntil >= 0 && (
+                              {!bill.isOverdue && bill.daysUntil > 1 && (
                                 <span className="text-[10px] font-medium text-primary bg-primary/10 px-1.5 py-0.2 rounded">
-                                  {bill.daysUntil === 0
-                                    ? 'Today'
-                                    : bill.daysUntil === 1
-                                    ? 'Tomorrow'
-                                    : `in ${bill.daysUntil}d`}
+                                  in {bill.daysUntil}d
                                 </span>
                               )}
                             </div>

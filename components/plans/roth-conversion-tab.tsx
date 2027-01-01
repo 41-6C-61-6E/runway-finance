@@ -37,25 +37,18 @@ import { CollapsibleCardHeader } from '@/components/ui/collapsible-card-header';
 import { useCardCollapsed } from '@/lib/hooks/use-card-collapsed';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 
-import { ProjectionOptionsPopover } from './projection-options-popover';
 import { Select } from '@/components/ui/select';
 
 interface RothConversionTabProps {
   plan: any;
   onUpdatePlan?: (updates: any) => void;
   dollarMode?: 'real' | 'nominal';
-  onToggleDollarMode?: (mode: 'real' | 'nominal') => void;
-  viewMode?: 'deterministic' | 'monte_carlo';
-  onToggleViewMode?: (mode: 'deterministic' | 'monte_carlo') => void;
 }
 
 export function RothConversionTab({
   plan,
   onUpdatePlan,
   dollarMode = 'real',
-  onToggleDollarMode = () => {},
-  viewMode = 'deterministic',
-  onToggleViewMode = () => {},
 }: RothConversionTabProps) {
   const [enableRoth, setEnableRoth] = useState<boolean>(Boolean(plan?.settings?.enableRothConversions));
   const [targetCeiling, setTargetCeiling] = useState<'top_of_10' | 'top_of_12' | 'top_of_22' | 'top_of_24' | 'top_of_32'>(
@@ -351,13 +344,6 @@ export function RothConversionTab({
                 </div>
               </div>
             </div>
-
-            {/* Active Status Bar */}
-            <div className="flex items-center justify-between pt-1">
-              <div className="text-xs text-muted-foreground">
-                Lifetime Taxes with Selected Strategy: <strong className="text-foreground font-mono">{formatCurrency(summaryActive.totalTaxes)}</strong>
-              </div>
-            </div>
           </div>
         )}
       </div>
@@ -395,35 +381,12 @@ export function RothConversionTab({
                   Pre-Tax vs. Roth Balances
                 </button>
               </div>
-
-              <ProjectionOptionsPopover
-                dollarMode={dollarMode}
-                onToggleDollarMode={onToggleDollarMode}
-                viewMode={viewMode}
-                onToggleViewMode={onToggleViewMode}
-              />
             </div>
           }
         />
 
         {!isComparisonCollapsed && (
-          <div className="p-5 space-y-6">
-            {/* Chart Callout Banner */}
-            <div className="flex items-center justify-between text-xs bg-muted/20 border border-border px-3.5 py-2.5 rounded-xl">
-              <div className="flex items-center gap-2 text-muted-foreground">
-                <Info className="w-4 h-4 text-primary shrink-0" />
-                <span>
-                  {chartView === 'net_worth'
-                    ? 'Upfront conversion taxes cause a minor early net worth dip, followed by compounding tax-free outperformance.'
-                    : 'Shows how traditional pre-tax balances decrease while tax-free Roth balances compound over time.'}
-                </span>
-              </div>
-              <div className="flex items-center gap-2 text-[11px] font-medium shrink-0">
-                <span className="w-2.5 h-2.5 rounded-xs bg-pink-500/20 border border-pink-500/50 inline-block" />
-                <span>Conversion Window (Ages {retirementAge}–{rmdStartAge - 1})</span>
-              </div>
-            </div>
-
+          <div className="p-5">
             <div className="h-80 w-full pt-2">
               <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 100, height: 100 }}>
                 <LineChart data={chartData}>
@@ -517,33 +480,6 @@ export function RothConversionTab({
                 </LineChart>
               </ResponsiveContainer>
             </div>
-
-            {/* Metrics Comparison Table */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-              <div className="bg-card border border-border p-4 rounded-xl space-y-2">
-                <h5 className="font-bold text-foreground flex items-center justify-between">
-                  <span>Baseline (No Conversions)</span>
-                  <span className="text-[10px] font-normal text-muted-foreground">Standard Drawdown</span>
-                </h5>
-                <ul className="space-y-1 text-[11px] text-muted-foreground font-mono">
-                  <li>Ending Net Worth: <strong className="text-foreground">{formatCurrency(summaryNoRoth.endNW)}</strong></li>
-                  <li>Lifetime Taxes Paid: <strong className="text-rose-400">{formatCurrency(summaryNoRoth.totalTaxes)}</strong></li>
-                  <li>Max Annual RMD (Age {rmdStartAge}+): <strong className="text-amber-500">{formatCurrency(summaryNoRoth.maxRmd)}</strong></li>
-                </ul>
-              </div>
-
-              <div className="bg-emerald-500/5 border border-emerald-500/20 p-4 rounded-xl space-y-2">
-                <h5 className="font-bold text-emerald-500 flex items-center justify-between">
-                  <span>Selected Conversion Strategy</span>
-                  <span className="text-[10px] font-bold text-pink-500 bg-pink-500/10 px-2 py-0.5 rounded-md">Optimized</span>
-                </h5>
-                <ul className="space-y-1 text-[11px] text-muted-foreground font-mono">
-                  <li>Ending Net Worth: <strong className="text-emerald-500">{formatCurrency(summaryActive.endNW)}</strong></li>
-                  <li>Lifetime Taxes Paid: <strong className="text-foreground">{formatCurrency(summaryActive.totalTaxes)}</strong></li>
-                  <li>Max Annual RMD (Age {rmdStartAge}+): <strong className="text-emerald-500">{formatCurrency(summaryActive.maxRmd)}</strong></li>
-                </ul>
-              </div>
-            </div>
           </div>
         )}
       </div>
@@ -587,16 +523,7 @@ export function RothConversionTab({
         {!isScheduleCollapsed && (
           <div className="p-5 space-y-5">
             {/* Conversion Summary Banner Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-muted/20 p-4 rounded-xl border border-border text-xs">
-              <div className="space-y-1">
-                <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider block">Conversion Window</span>
-                <div className="text-sm font-bold font-mono text-foreground flex items-center gap-1">
-                  <span>Ages {retirementAge} to {rmdStartAge - 1}</span>
-                  <span className="text-[11px] font-normal text-muted-foreground">({rmdStartAge - retirementAge} Yrs)</span>
-                </div>
-                <span className="text-[10px] text-muted-foreground block">Prime low-tax early retirement window</span>
-              </div>
-
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-muted/20 p-4 rounded-xl border border-border text-xs">
               <div className="space-y-1">
                 <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider block">Total Amount Converted</span>
                 <div className="text-sm font-bold font-mono text-pink-500">
@@ -611,14 +538,6 @@ export function RothConversionTab({
                   {formatCurrency(summaryActive.conversionWindowTaxes)}
                 </div>
                 <span className="text-[10px] text-muted-foreground block">Paid from cash/brokerage assets</span>
-              </div>
-
-              <div className="space-y-1">
-                <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider block">Max Annual RMD Reduction</span>
-                <div className="text-sm font-bold font-mono text-emerald-500">
-                  -{formatCurrency(summaryNoRoth.maxRmd - summaryActive.maxRmd)}/yr
-                </div>
-                <span className="text-[10px] text-muted-foreground block">Annual taxable RMD saved at age {rmdStartAge}+</span>
               </div>
             </div>
 

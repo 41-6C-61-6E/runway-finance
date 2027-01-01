@@ -350,18 +350,28 @@ describe('MilestonesProjections Hybrid Gantt & Account Cashflow', () => {
     expect(screen.queryByText(/Dec '28/)).toBeNull();
   });
 
-  it('switches to Account Cashflow view and displays 4 KPI cards and milestone chips', () => {
+  it('switches to Account Cashflow view and renders chart with Monthly Inflow panel without KPI or milestone strips', () => {
     renderTimeline();
 
     fireEvent.click(screen.getByRole('button', { name: 'Account Cashflow' }));
 
-    expect(screen.getByText('Current Balance')).toBeTruthy();
+    // Chart + compact legend render
+    expect(screen.getAllByTestId('recharts-mock').length).toBeGreaterThan(0);
+    expect(screen.getByText('Projected balance')).toBeTruthy();
+    expect(screen.getByText('Safety reserve')).toBeTruthy();
+    expect(screen.getByText('Spend event')).toBeTruthy();
+
+    // Monthly Inflow panel renders below the chart with balance and editable inflow
+    expect(screen.getByText('Monthly Inflow')).toBeTruthy();
     expect(screen.getAllByText('$12,500').length).toBeGreaterThan(0);
-    expect(screen.getByText('+$1,500/mo')).toBeTruthy();
-    expect(screen.getByText('Safety Reserve')).toBeTruthy();
-    expect(screen.getAllByText('$1,000').length).toBeGreaterThan(0);
-    expect(screen.getByText('Projected Spend')).toBeTruthy();
-    expect(screen.getByText('-$18,000 (2)')).toBeTruthy();
-    expect(screen.getByText(/Spends -\$15,000/)).toBeTruthy();
+    const inflowInput = screen.getByLabelText('Monthly inflow for Quiver Savings') as HTMLInputElement;
+    expect(inflowInput.value).toBe('1500');
+
+    // Removed 4-KPI Summary Strip and Milestone Chips Strip
+    expect(screen.queryByText('Current Balance')).toBeNull();
+    expect(screen.queryByText('Safety Reserve')).toBeNull();
+    expect(screen.queryByText('Projected Spend')).toBeNull();
+    expect(screen.queryByText('-$18,000 (2)')).toBeNull();
+    expect(screen.queryByText(/Spends -\$15,000/)).toBeNull();
   });
 });

@@ -9,9 +9,6 @@ import {
   X,
   Link2,
   SlidersHorizontal,
-  Bed,
-  Bath,
-  Maximize2,
   MapPin,
   Building,
   Wallet,
@@ -188,7 +185,7 @@ export function PropertyCard({
     squareFootage !== undefined ? `${squareFootage.toLocaleString()} sq ft` : null,
   ].filter(Boolean);
   const specsSummary = specsList.join(' • ');
-  const hasPropertySpecs = specsList.length > 0 || !!zipCode;
+  const hasPropertySpecs = !!zipCode;
 
   const handleSaveValue = () => {
     const val = parseFloat(newValue);
@@ -472,33 +469,13 @@ export function PropertyCard({
                           )}
                         </div>
 
-                        {/* Quick Specs Chips */}
-                        {(bedrooms !== undefined || bathrooms !== undefined || squareFootage !== undefined || zipCode) && (
+                        {/* Quick Specs Chips (ZIP only; beds/baths/sqft are in the header) */}
+                        {zipCode && (
                           <div className="flex flex-wrap gap-2 text-xs">
-                            {bedrooms !== undefined && (
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-card border border-border/60 font-medium text-foreground">
-                                <Bed className="w-3.5 h-3.5 text-muted-foreground" />
-                                <span>{bedrooms} {bedrooms === 1 ? 'Bed' : 'Beds'}</span>
-                              </span>
-                            )}
-                            {bathrooms !== undefined && (
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-card border border-border/60 font-medium text-foreground">
-                                <Bath className="w-3.5 h-3.5 text-muted-foreground" />
-                                <span>{bathrooms} {bathrooms === 1 ? 'Bath' : 'Baths'}</span>
-                              </span>
-                            )}
-                            {squareFootage !== undefined && (
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-card border border-border/60 font-medium text-foreground">
-                                <Maximize2 className="w-3.5 h-3.5 text-muted-foreground" />
-                                <span className="font-mono">{squareFootage.toLocaleString()}</span> sq ft
-                              </span>
-                            )}
-                            {zipCode && (
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-card border border-border/60 font-medium text-foreground">
-                                <MapPin className="w-3.5 h-3.5 text-muted-foreground" />
-                                <span>ZIP {zipCode}</span>
-                              </span>
-                            )}
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-card border border-border/60 font-medium text-foreground">
+                              <MapPin className="w-3.5 h-3.5 text-muted-foreground" />
+                              <span>ZIP {zipCode}</span>
+                            </span>
                           </div>
                         )}
 
@@ -518,10 +495,6 @@ export function PropertyCard({
                               <span className="font-medium text-foreground">{purchaseDate}</span>
                             </div>
                           )}
-                          <div className="p-2 rounded-lg bg-card/60 border border-border/40">
-                            <span className="text-[10px] text-muted-foreground block">Valuation Source</span>
-                            <span className="font-medium text-foreground">{valuationLabel}</span>
-                          </div>
                           {initialValue !== undefined && initialValue > 0 && (
                             <div className="p-2 rounded-lg bg-card/60 border border-border/40">
                               <span className="text-[10px] text-muted-foreground block">Initial Value</span>

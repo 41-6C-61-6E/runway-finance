@@ -365,13 +365,7 @@ export function DebtBreakdown() {
                   >
                     <span
                       className="w-2.5 h-2.5 rounded-full flex-shrink-0"
-                      style={{
-                        backgroundColor: cat.color,
-                        backgroundImage:
-                          cat.group === 'debt'
-                            ? 'repeating-linear-gradient(45deg, transparent, transparent 2px, rgba(127,127,127,0.55) 2px, rgba(127,127,127,0.55) 2.8px)'
-                            : undefined,
-                      }}
+                      style={{ backgroundColor: cat.color }}
                     />
                     <span className="text-xs text-foreground/80 flex-1">{cat.label}</span>
                     <span className="text-xs text-foreground font-medium tabular-nums blur-number">
@@ -469,36 +463,39 @@ export function DebtBreakdown() {
               )}
             </div>
 
-            <div className="mt-3 flex justify-center">
-              {activeCategories.length > 0 ? (
-                <div className="w-fit max-w-full">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
-                    {activeCategories.map((cat) => {
-                      const share = activeShareDenominator > 0 ? (cat.amount / activeShareDenominator) * 100 : 0;
-                      return (
-                        <div
-                          key={cat.label}
-                          className="flex items-center gap-2 cursor-pointer hover:bg-muted/50 rounded px-2 py-1.5 transition-colors"
-                          onClick={() => handleClick(cat.key, cat.accountIds)}
-                        >
-                          <span
-                            className="w-3 h-3 rounded-sm flex-shrink-0 border border-border"
-                            style={{ backgroundColor: cat.color }}
-                          />
-                          <span className="text-xs text-foreground/80 flex-1 truncate">{cat.label}</span>
-                          <span className="text-xs text-foreground font-medium tabular-nums blur-number flex-shrink-0 flex items-baseline gap-1.5">
-                            {formatCompact(cat.amount, baseCurrency)}
-                            <span className="text-[10px] text-muted-foreground font-normal">{formatPlainPercent(share)}</span>
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
+            {(() => {
+              const overflowCategories = activeCategories.filter((cat) => {
+                const share = activeShareDenominator > 0 ? cat.amount / activeShareDenominator : 0;
+                return share < 0.05;
+              });
+              if (overflowCategories.length === 0) return null;
+              return (
+                <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+                  {overflowCategories.map((cat) => {
+                    const share = activeShareDenominator > 0 ? (cat.amount / activeShareDenominator) * 100 : 0;
+                    return (
+                      <div
+                        key={cat.label}
+                        className="flex items-center gap-1.5 cursor-pointer hover:bg-muted/50 rounded px-1.5 py-0.5 transition-colors text-xs"
+                        onClick={() => handleClick(cat.key, cat.accountIds)}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full flex-shrink-0"
+                          style={{ backgroundColor: cat.color }}
+                        />
+                        <span className="text-foreground/80 truncate">{cat.label}</span>
+                        <span className="text-foreground font-medium tabular-nums blur-number">
+                          {formatCompact(cat.amount, baseCurrency)}
+                        </span>
+                        <span className="text-[10px] text-muted-foreground tabular-nums">
+                          {formatPlainPercent(share)}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
-              ) : (
-                <p className="text-center text-xs text-muted-foreground">No categories</p>
-              )}
-            </div>
+              );
+            })()}
           </div>
           )}
           </div>

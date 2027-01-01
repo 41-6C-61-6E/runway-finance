@@ -412,7 +412,7 @@ export default function GroupDetailPanel({
 
         {/* Per-account composition */}
         {composition.length > 1 && (
-          <div className="space-y-3 pt-5 border-t border-sidebar-border/60">
+          <div className="space-y-3 pt-4 border-t border-sidebar-border/60">
             <h3 className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
               {isLiab ? 'Debt breakdown' : 'Balance breakdown'}
             </h3>
@@ -440,6 +440,20 @@ export default function GroupDetailPanel({
                         <Cell key={entry.name} fill={entry.color} />
                       ))}
                     </Pie>
+                    <Tooltip
+                      content={({ active, payload }) => {
+                        if (!active || !payload?.length) return null;
+                        const datum = payload[0].payload as CompositionEntry;
+                        const pct = compositionTotal > 0 ? (datum.value / compositionTotal) * 100 : 0;
+                        return (
+                          <ChartTooltip>
+                            <TooltipHeader>{datum.name}</TooltipHeader>
+                            <TooltipRow label="Balance" value={formatCurrency(datum.value)} color={datum.color} />
+                            <TooltipRow label="Share" value={formatPlainPercent(pct)} />
+                          </ChartTooltip>
+                        );
+                      }}
+                    />
                   </PieChart>
                 </ResponsiveContainer>
                 <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none px-2">
@@ -448,7 +462,7 @@ export default function GroupDetailPanel({
                   </p>
                 </div>
               </div>
-              <div className="flex-1 min-w-0 space-y-2">
+              <div className="flex-1 min-w-0 space-y-1.5">
                 {composition.slice(0, 5).map((entry) => (
                   <div
                     key={entry.name}

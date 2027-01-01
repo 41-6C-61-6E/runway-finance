@@ -70,14 +70,7 @@ function getStatusBadge(status: string) {
         </span>
       );
     default:
-      return (
-        <span
-          className="goal-pill px-1.5 py-0.5 rounded text-micro font-bold uppercase tracking-wider shrink-0"
-          style={{ '--goal-color': 'var(--chart-3)' } as React.CSSProperties}
-        >
-          Active
-        </span>
-      );
+      return null;
   }
 }
 
@@ -111,21 +104,6 @@ export function GoalCard({
   const initial = Math.max(0, parseFloat(goal.initialAmount?.toString() ?? '0') || 0);
   const isPayoff = goal.type === 'payoff';
   const progress = calcGoalProgress(target, current, goal.type, initial);
-
-  const barColor = progress >= 75
-    ? 'bg-chart-1'
-    : progress >= 50
-      ? 'bg-chart-3'
-      : progress >= 25
-        ? 'bg-status-warning'
-        : 'bg-destructive';
-  const barBg = progress >= 75
-    ? 'bg-chart-1/20'
-    : progress >= 50
-      ? 'bg-chart-3/20'
-      : progress >= 25
-        ? 'bg-status-warning/20'
-        : 'bg-destructive/20';
 
   const remaining = calcRemaining(target, current, goal.type, initial);
   const days = getDaysRemaining(goal.targetDate ?? null);
@@ -446,50 +424,31 @@ export function GoalCard({
           {/* Progress & Metrics Section (Container-Responsive) */}
           <div className="flex flex-col @md:flex-row @md:items-center justify-between gap-4 pt-1">
             <div className="flex items-center gap-3.5 flex-1 min-w-0">
-              <div className="shrink-0 hidden @sm:block">
+              <div className="shrink-0">
                 <GoalProgressRing progress={isCompleted ? 100 : progress} size={50} strokeWidth={4} />
               </div>
 
-              <div className="flex-1 min-w-0 space-y-1.5">
-                <div className="flex items-baseline justify-between gap-2 text-xs flex-wrap">
-                  <div className="flex items-baseline gap-1.5 truncate">
-                    {isPayoff ? (
-                      <>
-                        <span className="font-bold text-foreground blur-number text-sm sm:text-base">
-                          {formatCurrency(payoffPaid)} paid
-                        </span>
-                        <span className="text-muted-foreground blur-number text-xs">
-                          ({formatCurrency(remaining)} left)
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="font-bold text-foreground blur-number text-sm sm:text-base">
-                          {formatCurrency(current)}
-                        </span>
-                        <span className="text-muted-foreground blur-number text-xs">
-                          / {formatCurrency(target)}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                  <span
-                    className={cn(
-                      'text-micro font-bold px-1.5 py-0.5 rounded border font-mono shrink-0',
-                      isCompleted
-                        ? 'bg-status-positive/10 text-status-positive border-status-positive/20'
-                        : 'bg-muted-foreground/10 text-muted-foreground border-border/30'
-                    )}
-                  >
-                    {(isCompleted ? 100 : progress).toFixed(0)}% funded
-                  </span>
-                </div>
-
-                <div className={`w-full ${isCompleted ? 'bg-status-positive/20' : barBg} rounded-full h-2 overflow-hidden`}>
-                  <div
-                    className={`h-full rounded-full transition-all duration-700 ease-out ${isCompleted ? 'bg-status-positive' : barColor}`}
-                    style={{ width: `${isCompleted ? 100 : progress}%` }}
-                  />
+              <div className="flex-1 min-w-0">
+                <div className="flex items-baseline gap-1.5 flex-wrap">
+                  {isPayoff ? (
+                    <>
+                      <span className="font-bold text-foreground blur-number text-sm sm:text-base">
+                        {formatCurrency(payoffPaid)} paid
+                      </span>
+                      <span className="text-muted-foreground blur-number text-xs">
+                        ({formatCurrency(remaining)} left)
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-bold text-foreground blur-number text-sm sm:text-base">
+                        {formatCurrency(current)}
+                      </span>
+                      <span className="text-muted-foreground blur-number text-xs">
+                        / {formatCurrency(target)}
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -553,8 +512,8 @@ export function GoalCard({
             </div>
           </div>
 
-          {/* Linked Account Footer info */}
-          {goal.linkedAccountId && (
+          {/* Linked Account Footer info (hidden when already under an account group header) */}
+          {goal.linkedAccountId && priorityIndex === undefined && (
             <div className="text-caption text-muted-foreground bg-muted/60 border border-border/40 rounded-lg px-2.5 py-1.5 flex items-center justify-between flex-wrap gap-2">
               <div className="truncate">
                 Linked: <span className="text-foreground font-medium">{goal.accountName ?? 'Account'}</span>

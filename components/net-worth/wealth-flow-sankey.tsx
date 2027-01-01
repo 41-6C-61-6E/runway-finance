@@ -12,8 +12,7 @@ import { ChartTooltip, TooltipRow, TooltipHeader } from '@/components/charts/cha
 import { ChartEmptyState } from '@/components/charts/chart-empty-state';
 import { ChartTimeframeBar } from '@/components/charts/chart-timeframe-bar';
 import { LoadingSpinner } from '@/components/ui/loading-spinner';
-import { useCardCollapsed } from '@/lib/hooks/use-card-collapsed';
-import { TrendingUp, TrendingDown, Info, ChevronDown, ArrowLeftRight, Receipt } from 'lucide-react';
+import { TrendingUp, Info, ArrowLeftRight, Receipt } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useDateWindow } from '@/lib/hooks/use-date-window';
 import { usePersistentState } from '@/lib/hooks/use-persistent-state';
@@ -269,9 +268,6 @@ function DetailModal({
 }
 
 export function WealthFlowSankey() {
-  // Force collapsed by default via new key; previous `wealthFlowDrivers` state ignored.
-  const [isDriversCollapsed, setIsDriversCollapsed] = useCardCollapsed('wealthFlowDrivers_v2', true);
-
   const {
     timeframe, setTimeframe, windowEnd, setWindowEnd,
     nextWindow, prevWindow, isNextDisabled, windowLabel,
@@ -612,28 +608,24 @@ export function WealthFlowSankey() {
     [showPercentages, themeVersion, processedData, wealthFlowData?.summary]
   );
 
-  const drivers = useMemo(() => {
-    if (!displayWealthFlowData) return { increases: [], decreases: [] };
-    return {
-      increases: displayWealthFlowData.nodes.filter(n => n.type === 'increase'),
-      decreases: displayWealthFlowData.nodes.filter(n => n.type === 'decrease'),
-    };
-  }, [displayWealthFlowData]);
-
   const summary = wealthFlowData?.summary;
 
   return (
     <>
       <div className="bg-card border border-border rounded-xl shadow-sm overflow-hidden">
-        <div className="px-3 sm:px-5 py-3 flex flex-wrap items-center justify-center gap-2 border-b border-border bg-muted/20">
-          <SegPill
-            options={[{ id: 'grouped', label: 'Grouped' }, { id: 'perAccount', label: 'Per Account' }]}
-            value={routeThroughAccounts ? 'perAccount' : 'grouped'}
-            onChange={(v) => setRouteThroughAccounts(v === 'perAccount')}
-            aria-label="Account breakdown"
-          />
-        </div>
-        <ChartTimeframeBar value={timeframe} onChange={setTimeframe} windowNav={showWindowNav ? <DateWindowNav prev={prevWindow} next={nextWindow} nextDisabled={isNextDisabled} label={windowLabel} options={periodOptions} currentValue={windowEnd} onSelect={setWindowEnd} timeframe={timeframe} /> : undefined} />
+        <ChartTimeframeBar
+          value={timeframe}
+          onChange={setTimeframe}
+          extraControls={
+            <SegPill
+              options={[{ id: 'grouped', label: 'Grouped' }, { id: 'perAccount', label: 'Per Account' }]}
+              value={routeThroughAccounts ? 'perAccount' : 'grouped'}
+              onChange={(v) => setRouteThroughAccounts(v === 'perAccount')}
+              aria-label="Account breakdown"
+            />
+          }
+          windowNav={showWindowNav ? <DateWindowNav prev={prevWindow} next={nextWindow} nextDisabled={isNextDisabled} label={windowLabel} options={periodOptions} currentValue={windowEnd} onSelect={setWindowEnd} timeframe={timeframe} /> : undefined}
+        />
 
         <div className="p-4 md:p-6 pt-0">
           {loading ? (
@@ -711,104 +703,6 @@ export function WealthFlowSankey() {
         </div>
       </div>
 
-      {summary && processedData.nodes.length > 0 && (
-        <div className="border border-dashed border-border/60 bg-muted/5 rounded-xl overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setIsDriversCollapsed(!isDriversCollapsed)}
-            aria-expanded={!isDriversCollapsed}
-            aria-label={isDriversCollapsed ? 'Expand Net Worth Drivers' : 'Collapse Net Worth Drivers'}
-            className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-muted-foreground hover:text-foreground hover:bg-muted/20 transition-colors group"
-          >
-            <span className="text-xs italic">Net worth drivers for {windowLabel}</span>
-            <span className="ml-1 inline-flex items-center justify-center w-7 h-7 rounded-full bg-primary/10 border border-primary/20 text-primary group-hover:bg-primary/15 transition-colors shrink-0">
-              <ChevronDown
-                size={16}
-                strokeWidth={2.5}
-                className={`transition-transform duration-200 ${!isDriversCollapsed ? 'rotate-180' : ''}`}
-              />
-            </span>
-          </button>
-          {!isDriversCollapsed && (
-            <div className="p-5 border-t border-dashed border-border/50 bg-card">
-              <div className="max-w-xl mx-auto space-y-3">
-                <div className="flex justify-between items-center text-sm font-medium pb-2">
-                  <span className="text-muted-foreground">Beginning Net Worth</span>
-                  <span className="font-mono font-semibold blur-number">{formatCurrency(summary.beginningNetWorth)}</span>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground font-semibold uppercase tracking-wider">
-                    <TrendingUp className="w-3.5 h-3.5" />
-                    Increases
-                  </div>
-                  {drivers.increases.length === 0 ? (
-                    <div className="text-[10px] text-muted-foreground italic pl-4">No increases this period.</div>
-                  ) : (
-                    drivers.increases.map((node) => (
-                      <DriverLedgerSection
-                        key={node.id}
-                        label={node.label}
-                        value={node.value}
-                        sign="+"
-                        accounts={node.accounts}
-                        nodeId={node.id}
-                        onAccountClick={() => handleNodeClick(node.id)}
-                      />
-                    ))
-                  )}
-                  <div className="flex justify-between items-center text-xs font-semibold text-muted-foreground pt-1">
-                    <span>Total Increases</span>
-                    <span className="font-mono blur-number">+{formatCurrency(summary.totalIncreases)}</span>
-                  </div>
-                </div>
-
-                <div className="space-y-2 pt-2">
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground font-semibold uppercase tracking-wider">
-                    <TrendingDown className="w-3.5 h-3.5" />
-                    Decreases
-                  </div>
-                  {drivers.decreases.length === 0 ? (
-                    <div className="text-[10px] text-muted-foreground italic pl-4">No decreases this period.</div>
-                  ) : (
-                    drivers.decreases.map((node) => (
-                      <DriverLedgerSection
-                        key={node.id}
-                        label={node.label}
-                        value={node.value}
-                        sign="-"
-                        accounts={node.accounts}
-                        nodeId={node.id}
-                        onAccountClick={() => handleNodeClick(node.id)}
-                      />
-                    ))
-                  )}
-                  <div className="flex justify-between items-center text-xs font-semibold text-muted-foreground pt-1">
-                    <span>Total Decreases</span>
-                    <span className="font-mono blur-number">-{formatCurrency(summary.totalDecreases)}</span>
-                  </div>
-                </div>
-
-                <div className="pt-3 mt-1">
-                  <div className="flex justify-between items-center text-sm font-bold">
-                    <span className="text-foreground">Ending Net Worth</span>
-                    <span className="font-mono blur-number">{formatCurrency(summary.endingNetWorth)}</span>
-                  </div>
-                </div>
-
-                <div className="flex justify-between items-center text-[11px] text-muted-foreground pt-1">
-                  <span>Total Net Worth Change</span>
-                  <span className={`font-semibold font-mono blur-number ${summary.netWorthChange >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
-                    {summary.netWorthChange >= 0 ? '+' : ''}{formatCurrency(summary.netWorthChange)}
-                    {' '}({summary.percentChange >= 0 ? '+' : ''}{formatPlainPercent(summary.percentChange)})
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
       {selectedNodeDetails && (
         <DetailModal
           node={selectedNodeDetails}
@@ -819,62 +713,5 @@ export function WealthFlowSankey() {
         />
       )}
     </>
-  );
-}
-
-function DriverLedgerSection({
-  label, value, sign, accounts, nodeId, onAccountClick,
-}: {
-  label: string;
-  value: number;
-  sign: '+' | '-';
-  accounts?: WealthFlowAccountDetail[];
-  nodeId: string;
-  onAccountClick: () => void;
-}) {
-  return (
-    <div className="space-y-1">
-      <div className="flex justify-between items-center text-xs p-1.5 -mx-1.5 rounded-lg">
-        <span className="text-muted-foreground flex items-center gap-1.5 font-medium">
-          <span className="font-bold text-muted-foreground/60">{sign}</span>
-          {label}
-          {accounts && accounts.length > 0 && (
-            <span className="text-[11px] text-muted-foreground/60 font-normal">
-              ({accounts.length} {accounts.length === 1 ? 'account' : 'accounts'})
-            </span>
-          )}
-        </span>
-        <span className="font-mono font-semibold text-muted-foreground blur-number">
-          {sign}{formatCurrency(value)}
-        </span>
-      </div>
-
-      {accounts && accounts.length > 0 && (
-        <div className="pl-4 ml-2 space-y-0.5 pb-1">
-          <table className="w-full text-[10px] text-left border-collapse font-mono">
-            <thead>
-              <tr className="text-micro uppercase tracking-wider text-muted-foreground/60">
-                <th className="py-0.5 pr-2 font-semibold">Account</th>
-                <th className="py-0.5 text-right pr-2 font-semibold">Start</th>
-                <th className="py-0.5 text-right pr-2 font-semibold">End</th>
-                <th className="py-0.5 text-right font-semibold">NW Impact</th>
-              </tr>
-            </thead>
-            <tbody>
-              {accounts.map((acc) => (
-                <tr key={acc.id} className="hover:bg-muted/5 cursor-pointer" onClick={onAccountClick}>
-                  <td className="py-0.5 pr-2 truncate max-w-[120px] font-sans text-muted-foreground/80">{acc.name}</td>
-                  <td className="py-0.5 text-right pr-2 text-muted-foreground/60 blur-number">{formatCurrency(acc.beginningBalance)}</td>
-                  <td className="py-0.5 text-right pr-2 text-muted-foreground/60 blur-number">{formatCurrency(acc.endingBalance)}</td>
-                  <td className="py-0.5 text-right font-semibold text-muted-foreground blur-number">
-                    {acc.signedNWDelta >= 0 ? '+' : ''}{formatCurrency(acc.signedNWDelta)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
   );
 }

@@ -10,6 +10,7 @@ interface ChartTimeframeBarProps {
   onChange: (value: TimeRange) => void;
   presets?: { label: string; value: TimeRange; group?: string }[];
   windowNav?: React.ReactNode;
+  extraControls?: React.ReactNode;
   className?: string;
 }
 
@@ -59,7 +60,7 @@ function orderPresets(presets: { label: string; value: TimeRange }[]): { label: 
   });
 }
 
-export function ChartTimeframeBar({ value, onChange, presets, windowNav, className }: ChartTimeframeBarProps) {
+export function ChartTimeframeBar({ value, onChange, presets, windowNav, extraControls, className }: ChartTimeframeBarProps) {
   const rawPresets = presets ?? TIME_RANGE_PRESETS;
   const hasDualModes = useMemo(
     () =>
@@ -325,9 +326,10 @@ export function ChartTimeframeBar({ value, onChange, presets, windowNav, classNa
         )}
       </div>
 
-      {/* Right: window nav */}
-      {windowNav && (
-        <div ref={navRef} className="shrink-0 flex items-center">
+      {/* Right: extra controls & window nav */}
+      {(extraControls || windowNav) && (
+        <div ref={navRef} className="shrink-0 flex items-center gap-2 flex-wrap sm:flex-nowrap">
+          {extraControls}
           {windowNav}
         </div>
       )}

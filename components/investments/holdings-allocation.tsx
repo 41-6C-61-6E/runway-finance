@@ -137,9 +137,13 @@ export function HoldingsAllocation({ holdings, accounts }: HoldingsAllocationPro
     [holdings]
   );
 
-  const { chartData, effectiveTotalValue } = useMemo((): { chartData: ChartItem[]; effectiveTotalValue: number } => {
+  const { chartData, effectiveTotalValue, totalGroupedCount } = useMemo((): {
+    chartData: ChartItem[];
+    effectiveTotalValue: number;
+    totalGroupedCount: number;
+  } => {
     if (positiveHoldings.length === 0 && accounts.length === 0) {
-      return { chartData: [], effectiveTotalValue: 0 };
+      return { chartData: [], effectiveTotalValue: 0, totalGroupedCount: 0 };
     }
 
     const groupedValues: Record<string, number> = {};
@@ -228,7 +232,7 @@ export function HoldingsAllocation({ holdings, accounts }: HoldingsAllocationPro
     }
 
     const totalSliceValue = Object.values(groupedValues).reduce((s, v) => s + v, 0);
-    if (totalSliceValue <= 0) return { chartData: [], effectiveTotalValue: 0 };
+    if (totalSliceValue <= 0) return { chartData: [], effectiveTotalValue: 0, totalGroupedCount: 0 };
 
     const items: ChartItem[] = Object.entries(groupedValues).map(([name, value]) => {
       const meta = groupBy === 'security' ? securityMeta[name] : undefined;
@@ -265,6 +269,7 @@ export function HoldingsAllocation({ holdings, accounts }: HoldingsAllocationPro
 
     return {
       effectiveTotalValue: totalSliceValue,
+      totalGroupedCount: items.length,
       chartData: finalItems.map((item, idx) => ({
         ...item,
         color: groupBy === 'taxCategory' && WRAPPER_COLORS[item.name as TaxWrapper]
@@ -394,14 +399,16 @@ export function HoldingsAllocation({ holdings, accounts }: HoldingsAllocationPro
                 ))}
               </div>
               {groupBy === 'security' || groupBy === 'account' ? (
-                positiveHoldings.length > 7 && (
+                totalGroupedCount > 7 && (
                   <div className="pt-2 mt-1 border-t border-border/30 shrink-0">
                     <button
                       type="button"
                       onClick={() => setShowAll(!showAll)}
                       className="text-xs font-semibold text-primary hover:text-primary/80 transition-colors w-full text-center py-1 rounded hover:bg-primary/5 cursor-pointer"
                     >
-                      {showAll ? 'Show less' : `Show all ${positiveHoldings.length} holdings`}
+                      {showAll
+                        ? 'Show less'
+                        : `Show all ${totalGroupedCount} ${groupBy === 'account' ? 'accounts' : 'holdings'}`}
                     </button>
                   </div>
                 )

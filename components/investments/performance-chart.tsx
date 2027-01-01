@@ -2,7 +2,6 @@
 
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { usePersistentState } from '@/lib/hooks/use-persistent-state';
-import { CollapsibleFilterPanel } from '@/components/ui/collapsible-filter-panel';
 import type { TimeRange } from '@/components/charts/chart-filters';
 import { ChartTimeframeBar } from '@/components/charts/chart-timeframe-bar';
 import {
@@ -99,7 +98,6 @@ export function PerformanceChart({ totalBalance: propTotalBalance }: Performance
   const [chartData, setChartData] = useState<{ date: string; value: number; twr?: number }[]>([]);
   const [benchmarkData, setBenchmarkData] = useState<BenchmarkPoint[]>([]);
   const [summary, setSummary] = useState<HistoryResponse['summary'] | null>(null);
-  const [showFilters, setShowFilters] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isMobile, setIsMobile] = useState(false);
@@ -374,230 +372,206 @@ export function PerformanceChart({ totalBalance: propTotalBalance }: Performance
           {srSummary}
         </div>
       )}
-      <CollapsibleFilterPanel
-            isOpen={showFilters}
-            onToggle={() => setShowFilters(!showFilters)}
-          >
-            <div className="flex flex-wrap items-center gap-4">
+      <ChartTimeframeBar
+        value={timeframe}
+        onChange={setTimeframe}
+        extraControls={
+          <div className="flex items-center gap-2">
+            <AppTabs
+              tabs={[
+                { id: 'dollar', label: '$', icon: DollarSign },
+                { id: 'percent', label: '%', icon: Percent },
+                { id: 'twr', label: 'TWR', icon: Percent },
+              ]}
+              activeTab={displayMode}
+              onChange={(id) => setDisplayMode(id as DisplayMode)}
+              variant="pills"
+              size="sm"
+              aria-label="Performance display mode"
+            />
+            <button
+              type="button"
+              onClick={() => setShowBenchmark(!showBenchmark)}
+              className={`px-2.5 py-1 rounded-md text-xs font-medium transition-all border ${
+                showBenchmark
+                  ? 'bg-chart-3/20 text-chart-3 border-chart-3/30'
+                  : 'bg-muted text-muted-foreground border-border hover:text-foreground'
+              }`}
+            >
+              SPY
+            </button>
+          </div>
+        }
+      />
 
-              {/* Display mode */}
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Mode</span>
-                <AppTabs
-                  tabs={[
-                    { id: 'dollar', label: '$', icon: DollarSign },
-                    { id: 'percent', label: '%', icon: Percent },
-                    { id: 'twr', label: 'TWR', icon: Percent },
-                  ]}
-                  activeTab={displayMode}
-                  onChange={(id) => setDisplayMode(id as DisplayMode)}
-                  variant="pills"
-                  size="sm"
-                  aria-label="Performance display mode"
-                />
-              </div>
+      {/* Compact inline summary strip */}
+      {summary && (
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-border/60 bg-muted/10 px-3 py-2.5 sm:px-5">
+          <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+            <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+              {timeframe === '1d_discrete' ? '1D' : (timeframe === '7d_discrete' ? '7D' : timeframe.toUpperCase())} Change
+            </span>
+            <span className={`inline-flex items-baseline gap-0.5 font-bold text-base sm:text-lg ${isChangePositive ? 'text-chart-1' : 'text-destructive'}`}>
+              <span>{isChangePositive ? '+' : ''}</span>
+              <span className="financial-value blur-number">{formatCurrency(summary.change)}</span>
+            </span>
+            <span className={`inline-flex items-center gap-0.5 text-xs font-semibold ${isChangePositive ? 'text-chart-1' : 'text-destructive'}`}>
+              {isChangePositive
+                ? <ArrowUpRight className="w-3.5 h-3.5" />
+                : <ArrowDownRight className="w-3.5 h-3.5" />
+              }
+              <span className="financial-value blur-number">{summary.percentChange.toFixed(2)}%</span>
+            </span>
+          </div>
 
-              {/* Benchmark toggle */}
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Benchmark</span>
-                <button
-                  onClick={() => setShowBenchmark(!showBenchmark)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-all border ${
-                    showBenchmark
-                      ? 'bg-chart-3/20 text-chart-3 border-chart-3/30'
-                      : 'bg-muted text-muted-foreground border-border hover:text-foreground'
-                  }`}
-                >
-                  SPY
-                </button>
-              </div>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
+            <div className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">Start:</span>
+              <span className="font-semibold text-foreground financial-value blur-number">{formatCurrency(summary.previous)}</span>
             </div>
-          </CollapsibleFilterPanel>
-          <ChartTimeframeBar value={timeframe} onChange={setTimeframe} />
-
-          <div className="flex flex-col md:flex-row divide-y md:divide-y-0 md:divide-x divide-border">
-            {/* Chart Area */}
-            <div className="flex-1 min-w-0 p-3 sm:p-5">
-              <div className="h-[190px] sm:h-[280px] w-full relative">
-                <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 100, height: 100 }}>
-                  <AreaChart role="img" aria-label="Portfolio History Area Chart" data={mergedData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="portfolioHistoryGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor={portfolioColor} stopOpacity={0.3} />
-                        <stop offset="100%" stopColor={portfolioColor} stopOpacity={0} />
-                      </linearGradient>
-                      <linearGradient id="benchmarkGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor={benchmarkColor} stopOpacity={0.12} />
-                        <stop offset="100%" stopColor={benchmarkColor} stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} opacity={0.3} />
-                    <XAxis
-                      dataKey="date"
-                      tickLine={false}
-                      axisLine={{ stroke: 'var(--color-border)' }}
-                      tick={{ fill: 'var(--color-muted-foreground)', fontSize: 11 }}
-                      ticks={xTicks}
-                      tickFormatter={formatXTick}
-                      minTickGap={30}
-                    />
-                    <YAxis
-                      tickLine={false}
-                      axisLine={{ stroke: 'var(--color-border)' }}
-                      tick={{ fill: 'var(--color-muted-foreground)', fontSize: 11 }}
-                      domain={yDomain}
-                      tickFormatter={formatYTick}
-                    />
-                    <RechartsTooltip
-                      content={<CustomTooltip />}
-                      cursor={{ stroke: portfolioColor, strokeWidth: 1, strokeDasharray: '2 2', opacity: 0.5 }}
-                      wrapperStyle={{ pointerEvents: 'none' }}
-                    />
-                    {/* Portfolio area */}
-                    <Area
-                      type="monotone"
-                      dataKey={portfolioKey}
-                      stroke={portfolioColor}
-                      strokeWidth={2}
-                      fill="url(#portfolioHistoryGrad)"
-                      dot={false}
-                      activeDot={{ r: 4, fill: portfolioColor, stroke: portfolioColor, strokeWidth: 1 }}
-                      isAnimationActive={false}
-                    />
-                    {/* Benchmark overlay (% only makes sense) */}
-                    {showBenchmark && (
-                      <Area
-                        type="monotone"
-                        dataKey="benchmark"
-                        stroke={benchmarkColor}
-                        strokeWidth={1.5}
-                        strokeDasharray="4 2"
-                        fill="url(#benchmarkGrad)"
-                        dot={false}
-                        activeDot={{ r: 3, fill: benchmarkColor, stroke: benchmarkColor }}
-                        isAnimationActive={false}
-                      />
-                    )}
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-              {showBenchmark && (
-                <div className="flex items-center gap-4 mt-2 text-[10px] text-muted-foreground">
-                  <div className="flex items-center gap-1.5">
-                    <div className="w-3 h-0.5 rounded" style={{ background: portfolioColor }} />
-                    <span>Your Portfolio</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <div className="w-3 h-0.5 rounded border-t border-dashed" style={{ borderColor: benchmarkColor }} />
-                    <span>SPY (S&P 500)</span>
-                  </div>
-                </div>
-              )}
+            <div className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">End:</span>
+              <span className="font-semibold text-foreground financial-value blur-number">{formatCurrency(summary.current)}</span>
             </div>
-
-            {/* Stats Panel */}
-            {summary && (
-              <div className="w-full md:w-60 shrink-0 p-3 sm:p-5 flex flex-col justify-center space-y-4">
-                {/* Timeframe Change */}
-                <div>
-                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block mb-1">
-                    {timeframe === '1d_discrete' ? '1D' : (timeframe === '7d_discrete' ? '7D' : timeframe.toUpperCase())} Change
-                  </span>
-                  <div className={`flex items-baseline gap-1 font-bold text-xl sm:text-2xl ${isChangePositive ? 'text-chart-1' : 'text-destructive'}`}>
-                    <span>{isChangePositive ? '+' : ''}</span>
-                    <span className="financial-value blur-number">{formatCurrency(summary.change)}</span>
-                  </div>
-                  <div className={`flex items-center gap-0.5 text-xs font-semibold mt-0.5 ${isChangePositive ? 'text-chart-1' : 'text-destructive'}`}>
-                    {isChangePositive
-                      ? <ArrowUpRight className="w-3.5 h-3.5" />
-                      : <ArrowDownRight className="w-3.5 h-3.5" />
-                    }
-                    <span className="financial-value blur-number">{summary.percentChange.toFixed(2)}%</span>
-                  </div>
-                </div>
-
-                <div className="border-t border-border/60 pt-3.5 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-muted-foreground">Starting Value:</span>
-                    <span className="font-semibold text-foreground financial-value blur-number">{formatCurrency(summary.previous)}</span>
-                  </div>
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-muted-foreground">Ending Value:</span>
-                    <span className="font-semibold text-foreground financial-value blur-number">{formatCurrency(summary.current)}</span>
-                  </div>
-                  {summary.twrPct !== undefined && (
-                    <div className="flex items-center justify-between text-xs">
-                      <TooltipProvider delayDuration={150}>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <button
-                              type="button"
-                              className="flex items-center gap-1 text-muted-foreground hover:text-foreground cursor-help transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded"
-                              aria-label="Portfolio Time-Weighted Return explanation and calculation"
-                            >
-                              <span className="underline decoration-dotted underline-offset-2">Portfolio TWR:</span>
-                              <Info className="w-3.5 h-3.5 text-muted-foreground/70 shrink-0" />
-                            </button>
-                          </TooltipTrigger>
-                          <TooltipContent side="left" align="center" className="max-w-xs sm:max-w-sm p-3.5 space-y-2 text-xs">
-                            <div className="flex items-center justify-between border-b border-border/50 pb-1.5 font-semibold text-foreground">
-                              <span>Time-Weighted Return (TWR)</span>
-                              <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-primary/10 text-primary font-bold">
-                                Metric Guide
-                              </span>
-                            </div>
-                            <div className="space-y-1.5 text-muted-foreground leading-relaxed">
-                              <p>
-                                <strong className="text-foreground">What it is:</strong> Measures true portfolio performance over time by removing the distorting impact of cash deposits, transfers, and withdrawals.
-                              </p>
-                              <p>
-                                <strong className="text-foreground">Calculation:</strong> Evaluates daily sub-period returns between cash flows:
-                              </p>
-                              <div className="bg-muted/60 border border-border/50 rounded p-1.5 font-mono text-[11px] text-foreground text-center">
-                                r<sub>t</sub> = (Ending Val - Net Cash Flow) / Beginning Val - 1
-                              </div>
-                              <p className="text-[11px]">
-                                Daily factors are compounded across the timeframe: <span className="font-mono text-foreground">∏(1 + r<sub>t</sub>) - 1</span>.
-                              </p>
-                              <p>
-                                <strong className="text-foreground">What the number means:</strong>
-                              </p>
-                              <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
-                                <li>
-                                  <span className="text-chart-1 font-medium">Positive (+%)</span> indicates net investment growth from market performance.
-                                </li>
-                                <li>
-                                  <span className="text-destructive font-medium">Negative (-%)</span> indicates net investment losses.
-                                </li>
-                                <li>
-                                  Deposits won&apos;t artificially inflate your return, and withdrawals won&apos;t penalize it—providing an accurate comparison against benchmarks like SPY.
-                                </li>
-                              </ul>
-                            </div>
-                          </TooltipContent>
-                        </Tooltip>
-                      </TooltipProvider>
-                      <span className={`font-semibold financial-value blur-number ${summary.twrPct >= 0 ? 'text-chart-1' : 'text-destructive'}`}>
-                        {summary.twrPct >= 0 ? '+' : ''}{summary.twrPct.toFixed(2)}%
-                      </span>
-                    </div>
-                  )}
-                  {displayMode === 'twr' && (
-                    <div className="flex items-center justify-between text-xs pt-1 border-t border-border/40">
-                      <span className="text-muted-foreground">Mode:</span>
-                      <span className="font-semibold text-primary">Time-Weighted Return</span>
-                    </div>
-                  )}
-                  {displayMode === 'percent' && (
-                    <div className="flex items-center justify-between text-xs pt-1 border-t border-border/40">
-                      <span className="text-muted-foreground">Mode:</span>
-                      <span className="font-semibold text-primary">% Normalized</span>
-                    </div>
-                  )}
-                </div>
+            {summary.twrPct !== undefined && (
+              <div className="flex items-center gap-1.5">
+                <TooltipProvider delayDuration={150}>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        className="flex items-center gap-1 text-muted-foreground hover:text-foreground cursor-help transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded"
+                        aria-label="Portfolio Time-Weighted Return explanation and calculation"
+                      >
+                        <span className="underline decoration-dotted underline-offset-2">Portfolio TWR:</span>
+                        <Info className="w-3.5 h-3.5 text-muted-foreground/70 shrink-0" />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom" align="end" className="max-w-xs sm:max-w-sm p-3.5 space-y-2 text-xs">
+                      <div className="flex items-center justify-between border-b border-border/50 pb-1.5 font-semibold text-foreground">
+                        <span>Time-Weighted Return (TWR)</span>
+                        <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-primary/10 text-primary font-bold">
+                          Metric Guide
+                        </span>
+                      </div>
+                      <div className="space-y-1.5 text-muted-foreground leading-relaxed">
+                        <p>
+                          <strong className="text-foreground">What it is:</strong> Measures true portfolio performance over time by removing the distorting impact of cash deposits, transfers, and withdrawals.
+                        </p>
+                        <p>
+                          <strong className="text-foreground">Calculation:</strong> Evaluates daily sub-period returns between cash flows:
+                        </p>
+                        <div className="bg-muted/60 border border-border/50 rounded p-1.5 font-mono text-[11px] text-foreground text-center">
+                          r<sub>t</sub> = (Ending Val - Net Cash Flow) / Beginning Val - 1
+                        </div>
+                        <p className="text-[11px]">
+                          Daily factors are compounded across the timeframe: <span className="font-mono text-foreground">∏(1 + r<sub>t</sub>) - 1</span>.
+                        </p>
+                        <p>
+                          <strong className="text-foreground">What the number means:</strong>
+                        </p>
+                        <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                          <li>
+                            <span className="text-chart-1 font-medium">Positive (+%)</span> indicates net investment growth from market performance.
+                          </li>
+                          <li>
+                            <span className="text-destructive font-medium">Negative (-%)</span> indicates net investment losses.
+                          </li>
+                          <li>
+                            Deposits won&apos;t artificially inflate your return, and withdrawals won&apos;t penalize it—providing an accurate comparison against benchmarks like SPY.
+                          </li>
+                        </ul>
+                      </div>
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+                <span className={`font-semibold financial-value blur-number ${summary.twrPct >= 0 ? 'text-chart-1' : 'text-destructive'}`}>
+                  {summary.twrPct >= 0 ? '+' : ''}{summary.twrPct.toFixed(2)}%
+                </span>
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Chart Area */}
+      <div className="p-3 sm:p-5">
+        <div className="h-[220px] sm:h-[280px] w-full relative">
+          <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 100, height: 100 }}>
+            <AreaChart role="img" aria-label="Portfolio History Area Chart" data={mergedData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
+              <defs>
+                <linearGradient id="portfolioHistoryGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={portfolioColor} stopOpacity={0.3} />
+                  <stop offset="100%" stopColor={portfolioColor} stopOpacity={0} />
+                </linearGradient>
+                <linearGradient id="benchmarkGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={benchmarkColor} stopOpacity={0.12} />
+                  <stop offset="100%" stopColor={benchmarkColor} stopOpacity={0} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} opacity={0.3} />
+              <XAxis
+                dataKey="date"
+                tickLine={false}
+                axisLine={{ stroke: 'var(--color-border)' }}
+                tick={{ fill: 'var(--color-muted-foreground)', fontSize: 11 }}
+                ticks={xTicks}
+                tickFormatter={formatXTick}
+                minTickGap={30}
+              />
+              <YAxis
+                tickLine={false}
+                axisLine={{ stroke: 'var(--color-border)' }}
+                tick={{ fill: 'var(--color-muted-foreground)', fontSize: 11 }}
+                domain={yDomain}
+                tickFormatter={formatYTick}
+              />
+              <RechartsTooltip
+                content={<CustomTooltip />}
+                cursor={{ stroke: portfolioColor, strokeWidth: 1, strokeDasharray: '2 2', opacity: 0.5 }}
+                wrapperStyle={{ pointerEvents: 'none' }}
+              />
+              {/* Portfolio area */}
+              <Area
+                type="monotone"
+                dataKey={portfolioKey}
+                stroke={portfolioColor}
+                strokeWidth={2}
+                fill="url(#portfolioHistoryGrad)"
+                dot={false}
+                activeDot={{ r: 4, fill: portfolioColor, stroke: portfolioColor, strokeWidth: 1 }}
+                isAnimationActive={false}
+              />
+              {/* Benchmark overlay (% only makes sense) */}
+              {showBenchmark && (
+                <Area
+                  type="monotone"
+                  dataKey="benchmark"
+                  stroke={benchmarkColor}
+                  strokeWidth={1.5}
+                  strokeDasharray="4 2"
+                  fill="url(#benchmarkGrad)"
+                  dot={false}
+                  activeDot={{ r: 3, fill: benchmarkColor, stroke: benchmarkColor }}
+                  isAnimationActive={false}
+                />
+              )}
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+        {showBenchmark && (
+          <div className="flex items-center gap-4 mt-2 text-[10px] text-muted-foreground">
+            <div className="flex items-center gap-1.5">
+              <div className="w-3 h-0.5 rounded" style={{ background: portfolioColor }} />
+              <span>Your Portfolio</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <div className="w-3 h-0.5 rounded border-t border-dashed" style={{ borderColor: benchmarkColor }} />
+              <span>SPY (S&P 500)</span>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

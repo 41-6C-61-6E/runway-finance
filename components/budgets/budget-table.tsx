@@ -18,11 +18,10 @@ import { ActionButton } from '@/components/ui/action-button';
 import { BudgetItemTransactionsIcon, getPeriodDateRange } from './budget-transactions-tooltip';
 import { formatCurrency } from '@/lib/utils/format';
 import { isEnvelopeRow, envelopeExplainText, ENVELOPE_STATUS_META, nativePeriodLabel, type EnvelopeBudgetRow } from '@/lib/utils/budget-envelope';
-import { Plus, Pencil, Trash2, RotateCcw, Landmark, ArrowUpCircle, TrendingDown, ChevronUp, ChevronDown, ChevronsUpDown, History, Layers, Filter, SlidersHorizontal } from 'lucide-react';
+import { Plus, Pencil, Trash2, RotateCcw, Landmark, ArrowUpCircle, TrendingDown, ChevronUp, ChevronDown, ChevronsUpDown, History, Layers, SlidersHorizontal } from 'lucide-react';
 import { Spinner } from '@/components/ui/loading-spinner';
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from '@/components/ui/tooltip';
 import { ChartEmptyState } from '@/components/charts/chart-empty-state';
-import { SectionHeading } from '@/components/ui/section-heading';
 import { useUserSettings } from '@/components/user-settings-provider';
 import { buildTransactionsLink } from '@/lib/utils/deep-links';
 import { toast } from 'sonner';
@@ -393,9 +392,6 @@ export function BudgetTable({ targetCategoryId }: { targetCategoryId?: string | 
   if (loading) {
     return (
       <div ref={containerRef} className="bg-card border border-border rounded-xl shadow-sm">
-        <div className="p-3 sm:p-5 pb-2 flex items-center justify-between">
-          <SectionHeading>Budget Items</SectionHeading>
-        </div>
         <div className="p-3 sm:p-5 text-muted-foreground text-sm">Loading...</div>
       </div>
     );
@@ -404,7 +400,6 @@ export function BudgetTable({ targetCategoryId }: { targetCategoryId?: string | 
   if (error) {
     return (
       <div ref={containerRef} className="bg-card border border-border rounded-xl shadow-sm p-3 sm:p-5">
-        <SectionHeading className="mb-3">Budget Items</SectionHeading>
         <ChartEmptyState variant="error" error={error} />
       </div>
     );
@@ -415,21 +410,22 @@ export function BudgetTable({ targetCategoryId }: { targetCategoryId?: string | 
       <div ref={containerRef} className="bg-card border border-border rounded-xl shadow-sm">
         <div className="p-3 sm:p-5 pb-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2 flex-1">
-            <SectionHeading>Budget Items</SectionHeading>
             <TooltipProvider delayDuration={150}>
               <Tooltip>
                 <TooltipTrigger asChild>
                   <button
+                    type="button"
                     onClick={() => setShowDirectOnly(!showDirectOnly)}
+                    aria-pressed={showDirectOnly}
                     aria-label="Toggle all timeframe budgets vs direct period only"
                     className={cn(
-                      "inline-flex items-center justify-center h-6 w-6 rounded-md border transition-all cursor-pointer",
+                      "inline-flex items-center h-7 px-2.5 rounded-full text-xs font-medium border transition-all cursor-pointer whitespace-nowrap",
                       showDirectOnly
                         ? "bg-primary text-primary-foreground border-primary shadow-xs"
-                        : "text-muted-foreground hover:text-foreground hover:bg-accent border-transparent"
+                        : "bg-muted/40 text-muted-foreground hover:text-foreground hover:bg-accent border-border/70"
                     )}
                   >
-                    <Filter className="w-3 h-3" />
+                    Direct only
                   </button>
                 </TooltipTrigger>
                 <TooltipContent side="right" className="text-xs max-w-xs p-2.5">
@@ -649,7 +645,9 @@ export function BudgetTable({ targetCategoryId }: { targetCategoryId?: string | 
                           <td className="px-1.5 sm:px-2 py-2 sm:py-2.5 text-right font-mono text-foreground blur-number whitespace-nowrap text-xs sm:text-sm">{renderBudgetCell(b, periodType)}</td>
                           <td className="px-1.5 sm:px-2 py-2 sm:py-2.5 text-right font-mono blur-number whitespace-nowrap text-xs sm:text-sm">
                             {isEnvelope(b) && envSub ? (
-                              <span className="text-[10px] font-sans text-muted-foreground block truncate" title={envSub ?? undefined}>{envSub}</span>
+                              <span className="text-foreground font-medium blur-number block truncate" title={envSub ?? undefined}>
+                                {formatCurrency(b.envelopeSpent ?? b.actual)}
+                              </span>
                             ) : (
                               <span className="text-foreground font-medium blur-number block truncate">{formatCurrency(b.actual)}</span>
                             )}
@@ -786,7 +784,9 @@ export function BudgetTable({ targetCategoryId }: { targetCategoryId?: string | 
                             <td className="px-1.5 sm:px-2 py-2 sm:py-2.5 text-right font-mono text-foreground blur-number whitespace-nowrap text-xs sm:text-sm">{renderBudgetCell(b, periodType)}</td>
                             <td className="px-1.5 sm:px-2 py-2 sm:py-2.5 text-right font-mono blur-number whitespace-nowrap text-xs sm:text-sm">
                               {isEnvelope(b) && envSub ? (
-                                <span className="text-[10px] font-sans text-muted-foreground block truncate" title={envSub ?? undefined}>{envSub}</span>
+                                <span className="text-foreground blur-number block truncate" title={envSub ?? undefined}>
+                                  {formatCurrency(b.envelopeSpent ?? b.actual)}
+                                </span>
                               ) : (
                                 <span className="text-foreground blur-number block truncate">{formatCurrency(b.actual)}</span>
                               )}
@@ -811,7 +811,7 @@ export function BudgetTable({ targetCategoryId }: { targetCategoryId?: string | 
                                       <div className={`h-full rounded-full transition-all duration-400 ${envBarClass}`} style={{ width: `${Math.min(Math.max(b.envelopePercentUsed ?? 0, 0), 100)}%` }} />
                                     </div>
                                     <span className={`font-mono shrink-0 text-[10px] sm:text-[11px] font-medium ${envMeta?.textClass ?? 'text-muted-foreground'}`}>
-                                      {Math.round(b.envelopePercentUsed ?? 0)}%/{b.nativePeriodType === 'quarterly' ? 'Q' : 'yr'}
+                                      {Math.round(b.envelopePercentUsed ?? 0)}%
                                     </span>
                                   </div>
                                 ) : (

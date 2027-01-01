@@ -166,7 +166,7 @@ export function ProjectionTab({
   );
   const [showMilestones, setShowMilestones] = usePersistentState<boolean>(
     'finance:plans:projection:showMilestones',
-    true
+    false
   );
   const [showChartOptionsDropdown, setShowChartOptionsDropdown] = useState(false);
   const [showStrategyDropdown, setShowStrategyDropdown] = useState(false);
@@ -870,19 +870,19 @@ export function ProjectionTab({
                         const { cx, cy } = dotProps;
                         if (typeof cx !== 'number' || typeof cy !== 'number') return <g />;
                         return (
-                          <g transform={`translate(${cx - 14}, ${cy - 14})`} className="cursor-pointer group">
+                          <g transform={`translate(${cx - 8}, ${cy - 8})`} className="cursor-pointer group">
                             <title>{`${m.title} (Age ${m.age}, Year ${m.year})\n${m.note}\nProjected Portfolio Balance: ${formatCurrency(pt.netWorth)}`}</title>
                             <circle
-                              cx={14}
-                              cy={14}
-                              r={13}
-                              fill="var(--card, #ffffff)"
-                              stroke={m.stroke || '#10b981'}
-                              strokeWidth={2.5}
+                              cx={8}
+                              cy={8}
+                              r={8}
+                              fill="var(--card, var(--color-card))"
+                              stroke={m.stroke || 'var(--color-status-positive)'}
+                              strokeWidth={2}
                               className="shadow-sm transition-transform group-hover:scale-125"
                             />
-                            <g transform="translate(6, 6)">
-                              <IconComponent size={16} color={m.stroke || '#10b981'} />
+                            <g transform="translate(3, 3)">
+                              <IconComponent size={10} color={m.stroke || 'var(--color-status-positive)'} />
                             </g>
                           </g>
                         );
@@ -951,9 +951,6 @@ export function ProjectionTab({
         activeWithdrawalMethod={activeWithdrawalMethod}
         handleSelectWithdrawalMethod={handleSelectWithdrawalMethod}
         dollarMode={dollarMode}
-        setDollarMode={setDollarMode}
-        viewMode={viewMode}
-        setViewMode={setViewMode}
       />
 
       <WhatIfScenarioCard

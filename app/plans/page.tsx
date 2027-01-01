@@ -8,6 +8,7 @@ import { Flame, TrendingUp, BarChart3, Settings, Plus } from 'lucide-react';
 import { PageHeader } from '@/components/page-header';
 import PageContent from '@/components/page-content';
 import { AppTabs } from '@/components/ui/app-tabs';
+import { SegPill } from '@/components/ui/seg-pill';
 
 const ProjectionTab = dynamic(
   () => import('@/components/plans/projection-tab').then((m) => m.ProjectionTab),
@@ -400,6 +401,17 @@ export default function PlansPage() {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                {(activeTab === 'projection' || activeTab === 'scenarios') && (
+                  <SegPill<'real' | 'nominal'>
+                    aria-label="Dollar valuation mode"
+                    options={[
+                      { id: 'real', label: 'Real' },
+                      { id: 'nominal', label: 'Nominal' },
+                    ]}
+                    value={dollarMode}
+                    onChange={setDollarMode}
+                  />
+                )}
                 {/* Plan Selector & Management Controls */}
                 <PlanManagementMenu
                   plans={plansList}
@@ -459,9 +471,6 @@ export default function PlansPage() {
                     allPlans={plansList}
                     onUpdatePlan={handleUpdatePlan}
                     dollarMode={dollarMode}
-                    onToggleDollarMode={setDollarMode}
-                    viewMode={viewMode}
-                    onToggleViewMode={setViewMode}
                   />
                 )}
 

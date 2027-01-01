@@ -20,40 +20,25 @@ import {
 } from 'recharts';
 import {
   HeartHandshake,
-  CheckCircle2,
-  Calendar,
-  DollarSign,
   TrendingUp,
-  Sparkles,
   ShieldCheck,
-  Zap,
   Info,
-  ChevronDown,
-  ChevronUp,
 } from 'lucide-react';
 import { CollapsibleCardHeader } from '@/components/ui/collapsible-card-header';
 import { Slider } from '@/components/ui/slider';
 import { useCardCollapsed } from '@/lib/hooks/use-card-collapsed';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 
-import { ProjectionOptionsPopover } from './projection-options-popover';
-
 interface SocialSecurityTabProps {
   plan: any;
   onUpdatePlan?: (updates: any) => void;
   dollarMode?: 'real' | 'nominal';
-  onToggleDollarMode?: (mode: 'real' | 'nominal') => void;
-  viewMode?: 'deterministic' | 'monte_carlo';
-  onToggleViewMode?: (mode: 'deterministic' | 'monte_carlo') => void;
 }
 
 export function SocialSecurityTab({
   plan,
   onUpdatePlan,
   dollarMode = 'real',
-  onToggleDollarMode = () => {},
-  viewMode = 'deterministic',
-  onToggleViewMode = () => {},
 }: SocialSecurityTabProps) {
   const [primaryAge, setPrimaryAge] = useState<number>(Number(plan?.primarySsStartAge) || 67);
   const [spouseAge, setSpouseAge] = useState<number>(Number(plan?.spouseSsStartAge) || 67);
@@ -83,7 +68,7 @@ export function SocialSecurityTab({
 
   const [isOverviewCollapsed, setIsOverviewCollapsed] = useCardCollapsed('ss_overview');
   const [isTrajectoryCollapsed, setIsTrajectoryCollapsed] = useCardCollapsed('ss_trajectory');
-  const [isTaxabilityCollapsed, setIsTaxabilityCollapsed] = useCardCollapsed('ss_taxability');
+  const [isTaxabilityCollapsed, setIsTaxabilityCollapsed] = useCardCollapsed('ss_taxability', true);
 
   const primaryMonthlyPIA = parseFloat(primaryMonthlyPIAInput) || 0;
   const spouseMonthlyPIA = parseFloat(spouseMonthlyPIAInput) || 0;
@@ -167,63 +152,6 @@ export function SocialSecurityTab({
 
   return (
     <div className="space-y-6">
-      {/* Header KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-card border border-border p-4 rounded-2xl shadow-sm space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-muted-foreground">Primary Claiming</span>
-            <Calendar className="w-4 h-4 text-primary" />
-          </div>
-          <div className="text-xl font-bold font-mono text-foreground flex items-baseline gap-2">
-            Age {primaryAge}
-          </div>
-          <span className="text-[10px] text-muted-foreground block font-medium">
-            {(getSsClaimingMultiplier(primaryAge) * 100).toFixed(0)}% of Full PIA
-          </span>
-        </div>
-
-        <div className="bg-card border border-border p-4 rounded-2xl shadow-sm space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-muted-foreground">Primary Payout</span>
-            <DollarSign className="w-4 h-4 text-emerald-500" />
-          </div>
-          <div className="text-xl font-bold font-mono text-emerald-500">
-            {formatCurrency(primaryMonthlyAmount)}<span className="text-xs font-normal text-muted-foreground">/mo</span>
-          </div>
-          <span className="text-[10px] text-muted-foreground block font-mono">
-            PIA: {formatCurrency(primaryMonthlyPIA)}/mo
-          </span>
-        </div>
-
-        {isMfj && (
-          <div className="bg-card border border-border p-4 rounded-2xl shadow-sm space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-muted-foreground">Spouse Payout</span>
-              <HeartHandshake className="w-4 h-4 text-purple-500" />
-            </div>
-            <div className="text-xl font-bold font-mono text-purple-500">
-              {formatCurrency(spouseMonthlyAmount)}<span className="text-xs font-normal text-muted-foreground">/mo</span>
-            </div>
-            <span className="text-[10px] text-muted-foreground block font-medium">
-              Age {spouseAge} ({(spouseDisplayMult * 100).toFixed(0)}% {spouseUsesSpousal ? 'Spousal' : 'PIA'})
-            </span>
-          </div>
-        )}
-
-        <div className="bg-card border border-border p-4 rounded-2xl shadow-sm space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-muted-foreground">Household Total</span>
-            <TrendingUp className="w-4 h-4 text-indigo-500" />
-          </div>
-          <div className="text-xl font-bold font-mono text-foreground">
-            {formatCurrency(totalAnnualHouseholdSS)}<span className="text-xs font-normal text-muted-foreground">/yr</span>
-          </div>
-          <span className="text-[10px] text-muted-foreground block">
-            Annual COLA-adjusted
-          </span>
-        </div>
-      </div>
-
       {/* SECTION 1: INTERACTIVE CLAIMING AGE & BASE BENEFIT CONTROLS */}
       <div className="bg-card border border-border rounded-2xl shadow-sm overflow-hidden">
         <CollapsibleCardHeader
@@ -232,6 +160,13 @@ export function SocialSecurityTab({
           icon={HeartHandshake}
           isCollapsed={isOverviewCollapsed}
           onToggle={() => setIsOverviewCollapsed(!isOverviewCollapsed)}
+          actions={
+            <div className="flex items-center gap-1.5 text-xs font-mono shrink-0">
+              <span className="text-muted-foreground font-sans text-[11px] hidden sm:inline">Household Total:</span>
+              <span className="font-bold text-foreground">{formatCurrency(totalAnnualHouseholdSS)}</span>
+              <span className="text-muted-foreground font-normal text-[11px]">/yr</span>
+            </div>
+          }
         />
 
         {!isOverviewCollapsed && (
@@ -405,18 +340,10 @@ export function SocialSecurityTab({
           icon={TrendingUp}
           isCollapsed={isTrajectoryCollapsed}
           onToggle={() => setIsTrajectoryCollapsed(!isTrajectoryCollapsed)}
-          actions={
-            <ProjectionOptionsPopover
-              dollarMode={dollarMode}
-              onToggleDollarMode={onToggleDollarMode}
-              viewMode={viewMode}
-              onToggleViewMode={onToggleViewMode}
-            />
-          }
         />
 
         {!isTrajectoryCollapsed && (
-          <div className="p-5 space-y-5">
+          <div className="p-5">
             <div className="h-72 w-full pt-2">
               <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 100, height: 100 }}>
                 <LineChart data={chartData}>
@@ -458,54 +385,6 @@ export function SocialSecurityTab({
                   <Line type="monotone" dataKey="selected" name={`Selected (Age ${primaryAge})`} stroke="#ec4899" strokeWidth={3} dot={false} />
                 </LineChart>
               </ResponsiveContainer>
-            </div>
-
-            {/* Break-Even Key Stats in Compact Strip */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div className="bg-muted/20 p-3 rounded-xl border border-border flex items-center justify-between">
-                <div>
-                  <span className="text-[10px] text-muted-foreground block">62 vs 67 Break-Even</span>
-                  <span className="font-bold text-foreground font-mono">Age 78.6</span>
-                </div>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Info className="w-3.5 h-3.5 text-muted-foreground hover:text-foreground cursor-pointer" />
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    Delaying to 67 yields higher total cumulative cash if you live beyond age 78.6.
-                  </TooltipContent>
-                </Tooltip>
-              </div>
-
-              <div className="bg-muted/20 p-3 rounded-xl border border-border flex items-center justify-between">
-                <div>
-                  <span className="text-[10px] text-muted-foreground block">67 vs 70 Break-Even</span>
-                  <span className="font-bold text-foreground font-mono">Age 80.4</span>
-                </div>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Info className="w-3.5 h-3.5 text-muted-foreground hover:text-foreground cursor-pointer" />
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    Delaying from 67 to 70 breaks even at age 80.4. Past 80.4, the 24% delayed credits deliver higher lifetime payout.
-                  </TooltipContent>
-                </Tooltip>
-              </div>
-
-              <div className="bg-muted/20 p-3 rounded-xl border border-border flex items-center justify-between">
-                <div>
-                  <span className="text-[10px] text-muted-foreground block">Longevity Hedge</span>
-                  <span className="font-bold text-emerald-500 font-mono">+24% Base Credit</span>
-                </div>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Info className="w-3.5 h-3.5 text-muted-foreground hover:text-foreground cursor-pointer" />
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    Delaying Social Security provides guaranteed inflation-adjusted income, reducing portfolio drawdown risk later in life.
-                  </TooltipContent>
-                </Tooltip>
-              </div>
             </div>
           </div>
         )}

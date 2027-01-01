@@ -8,7 +8,7 @@ import { formatCurrency, formatPlainPercent } from '@/lib/utils/format';
 import { useCardCollapsed } from '@/lib/hooks/use-card-collapsed';
 import { SidebarCollapseButton } from '@/components/ui/sidebar-collapse-button';
 import { Card, CardContent } from '@/components/ui/card';
-import { TrendingUp, TrendingDown, AlertTriangle, ShieldCheck, Sparkles, ChevronRight, ChevronDown, Layers, BarChart3, HelpCircle, PiggyBank, Info } from 'lucide-react';
+import { TrendingUp, AlertTriangle, ShieldCheck, ChevronRight, ChevronDown, Layers, BarChart3, PiggyBank, Info } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { PieChart, Pie, Cell, ResponsiveContainer } from 'recharts';
 import { ChartHoverTooltip } from '@/components/charts/chart-hover-tooltip';
@@ -293,7 +293,7 @@ export function BudgetSummary() {
     : isFuture
       ? `Overall budget is planned and on track for upcoming ${periodConfig.noun}.`
       : isProjectedOver
-        ? `Current actual spending is within budget (${formatCurrency(totalExpenseCushion)} cushion remaining). Variable pace projects a ${formatCurrency(Math.abs(surplusOrDeficit))} deficit by end of ${periodConfig.noun} if current rate continues.`
+        ? `Actual spending is currently within budget (${formatCurrency(totalExpenseCushion)} cushion remaining).`
         : `Overall budget is healthy. ${finishLabel}: ${formatCurrency(finishTotal)} (${surplusOrDeficit >= 0 ? `+${formatCurrency(surplusOrDeficit)} surplus` : `${formatCurrency(Math.abs(surplusOrDeficit))} deficit`}).`;
 
   let healthStatus = {
@@ -414,13 +414,10 @@ export function BudgetSummary() {
 
   const pacingDetailsContent = (
     <>
-      <div className="flex items-center justify-between border-b border-border/60 pb-1.5">
+      <div className="flex items-center border-b border-border/60 pb-1.5">
         <span className="font-bold text-foreground flex items-center gap-1.5">
           <healthStatus.icon className={cn("w-3.5 h-3.5", healthStatus.badgeClass.split(' ')[1])} />
           Budget Status Analysis
-        </span>
-        <span className={cn("text-[10px] font-semibold px-1.5 py-0.5 rounded border font-mono", healthStatus.badgeClass)}>
-          {healthStatus.label}
         </span>
       </div>
 
@@ -456,7 +453,7 @@ export function BudgetSummary() {
           <div className="flex items-start gap-1.5 pt-1.5 border-t border-border/40 text-[10px] text-muted-foreground leading-relaxed">
             <Info className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
             <span>
-              <strong className="text-foreground font-semibold">Pacing Note:</strong> At current variable rate ({formatCurrency(variableDailyRate)}/day), spending is projected to exceed budget by {formatCurrency(Math.abs(projectedSurplusOrDeficit))}. Actual spending is currently within budget ({formatCurrency(totalExpenseCushion)} cushion remaining).
+              <strong className="text-foreground font-semibold">Pacing Note:</strong> At {formatCurrency(variableDailyRate)}/day variable pace, spending projects {formatCurrency(Math.abs(projectedSurplusOrDeficit))} over budget by end of {periodConfig.noun}.
             </span>
           </div>
         )}
@@ -626,33 +623,18 @@ export function BudgetSummary() {
               </>
             )}
 
-            {/* Expense & Income Progress Bars */}
+            {/* Expense Summary (tucked cleanly under the Donut) & Income Progress Bar */}
             <div className="space-y-3">
               {hasExpenses && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-medium">
-                    <span className="flex items-center gap-1 text-foreground font-semibold">
-                      <TrendingDown className="w-3.5 h-3.5 text-chart-1 shrink-0" />
-                      Expenses
-                    </span>
-                    <span className="font-mono text-xs text-foreground">
-                      <span className="blur-number font-bold">{formatCurrency(totalExpenseActual)}</span> / <span className="text-muted-foreground blur-number">{formatCurrency(totalExpenseBudgeted)}</span>
-                    </span>
-                  </div>
-                  <div className="w-full h-2.5 bg-muted/50 rounded-full overflow-hidden flex">
-                    <div
-                      className={cn(
-                        'h-full transition-all duration-500 rounded-full',
-                        expensePercent > 100 ? 'bg-destructive' : expensePercent > 85 ? 'bg-amber-500' : 'bg-chart-1'
-                      )}
-                      style={{ width: `${Math.min(expensePercent, 100)}%` }}
-                    />
-                  </div>
-                  <div className="flex justify-end">
-                    <span className={cn('text-[11px] font-mono blur-number font-medium', expenseRemaining < 0 ? 'text-destructive' : 'text-muted-foreground')}>
-                      {expenseRemaining >= 0 ? `${formatCurrency(expenseRemaining)} remaining` : `${formatCurrency(Math.abs(expenseRemaining))} over budget`}
-                    </span>
-                  </div>
+                <div className="text-center space-y-0.5 -mt-2">
+                  <p className="font-mono text-xs text-foreground">
+                    <span className="blur-number font-bold">{formatCurrency(totalExpenseActual)}</span>
+                    <span className="text-muted-foreground"> / </span>
+                    <span className="text-muted-foreground blur-number">{formatCurrency(totalExpenseBudgeted)}</span>
+                  </p>
+                  <p className={cn('text-[11px] font-mono blur-number font-medium', expenseRemaining < 0 ? 'text-destructive' : 'text-muted-foreground')}>
+                    {expenseRemaining >= 0 ? `${formatCurrency(expenseRemaining)} remaining` : `${formatCurrency(Math.abs(expenseRemaining))} over budget`}
+                  </p>
                 </div>
               )}
 
@@ -702,7 +684,6 @@ export function BudgetSummary() {
                     <span className="text-foreground flex items-center gap-1">
                       <Layers className="w-3.5 h-3.5 text-chart-1 shrink-0" />
                       Fixed vs. Discretionary
-                      <HelpCircle className="w-3 h-3 text-muted-foreground/50 hover:text-muted-foreground transition-colors shrink-0" />
                     </span>
                     <span className="text-muted-foreground font-mono text-[11px]">
                       {fixedPct.toFixed(0)}% / {discretionaryPct.toFixed(0)}%
@@ -741,7 +722,6 @@ export function BudgetSummary() {
                     <span className="text-foreground flex items-center gap-1">
                       <BarChart3 className="w-3.5 h-3.5 text-chart-1 shrink-0" />
                       Budget Compliance
-                      <HelpCircle className="w-3 h-3 text-muted-foreground/50 hover:text-muted-foreground transition-colors shrink-0" />
                     </span>
                     <span className="text-muted-foreground font-mono text-[11px]">
                       {totalCatCount} categories
@@ -798,7 +778,6 @@ export function BudgetSummary() {
                     <span className="text-foreground flex items-center gap-1">
                       <PiggyBank className="w-3.5 h-3.5 text-chart-1 shrink-0" />
                       Target Savings Rate
-                      <HelpCircle className="w-3 h-3 text-muted-foreground/50 hover:text-muted-foreground transition-colors shrink-0" />
                     </span>
                     <span className="font-mono text-[11px] font-bold">
                       <span className={cn(actualSavingsRate >= budgetedSavingsRate ? 'text-constructive' : 'text-amber-500')}>

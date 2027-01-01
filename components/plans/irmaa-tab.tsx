@@ -19,8 +19,6 @@ import {
 } from 'recharts';
 import {
   ShieldCheck,
-  Calendar,
-  DollarSign,
   TrendingUp,
   AlertTriangle,
   Sparkles,
@@ -30,24 +28,17 @@ import { CollapsibleCardHeader } from '@/components/ui/collapsible-card-header';
 import { Slider } from '@/components/ui/slider';
 import { useCardCollapsed } from '@/lib/hooks/use-card-collapsed';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
-import { ProjectionOptionsPopover } from './projection-options-popover';
 
 interface IrmaaTabProps {
   plan: any;
   onUpdatePlan?: (updates: any) => void;
   dollarMode?: 'real' | 'nominal';
-  onToggleDollarMode?: (mode: 'real' | 'nominal') => void;
-  viewMode?: 'deterministic' | 'monte_carlo';
-  onToggleViewMode?: (mode: 'deterministic' | 'monte_carlo') => void;
 }
 
 export function IrmaaTab({
   plan,
   onUpdatePlan,
   dollarMode = 'nominal',
-  onToggleDollarMode,
-  viewMode = 'deterministic',
-  onToggleViewMode,
 }: IrmaaTabProps) {
   const [avoidIrmaa, setAvoidIrmaa] = useState<boolean>(plan?.settings?.avoidIrmaaCliffs !== false);
   const isMfj = plan?.filingStatus === 'married_joint' || Boolean(plan?.hasSpouse);
@@ -55,7 +46,7 @@ export function IrmaaTab({
 
   const [isOverviewCollapsed, setIsOverviewCollapsed] = useCardCollapsed('irmaa_overview');
   const [isTimelineCollapsed, setIsTimelineCollapsed] = useCardCollapsed('irmaa_timeline');
-  const [isTableCollapsed, setIsTableCollapsed] = useCardCollapsed('irmaa_table');
+  const [isTableCollapsed, setIsTableCollapsed] = useCardCollapsed('irmaa_table', true);
 
   const rules = plan?.rules || DEFAULT_2026_RULES;
   const irmaaList = rules?.irmaaThresholds || DEFAULT_2026_RULES.irmaaThresholds;
@@ -115,6 +106,19 @@ export function IrmaaTab({
     });
   }, [simGuard, simNoGuard, irmaaList, isMfj, dollarMode, inflationRate]);
 
+  // Only plot IRMAA cliff lines relevant to peak MAGI (up to 1 tier above highest reached tier)
+  const maxVisibleCliffTier = useMemo(() => {
+    let highestReached = 0;
+    for (const pt of timelineChartData) {
+      const peakMagi = Math.max(pt.magi, pt.magiUnguarded);
+      if (pt.tier4Cliff > 0 && peakMagi >= pt.tier4Cliff) highestReached = Math.max(highestReached, 4);
+      else if (pt.tier3Cliff > 0 && peakMagi >= pt.tier3Cliff) highestReached = Math.max(highestReached, 3);
+      else if (pt.tier2Cliff > 0 && peakMagi >= pt.tier2Cliff) highestReached = Math.max(highestReached, 2);
+      else if (pt.tier1Cliff > 0 && peakMagi >= pt.tier1Cliff) highestReached = Math.max(highestReached, 1);
+    }
+    return Math.min(4, highestReached + 1);
+  }, [timelineChartData]);
+
   const testMagiCalc = useMemo(() => {
     for (let idx = irmaaList.length - 1; idx >= 1; idx--) {
       const tierObj = irmaaList[idx];
@@ -148,37 +152,20 @@ export function IrmaaTab({
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-card border border-border p-4 rounded-2xl shadow-sm space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-muted-foreground">Medicare Age</span>
-            <Calendar className="w-4 h-4 text-primary" />
-          </div>
-          <div className="text-xl font-bold font-mono text-foreground">Age {rules.medicareAge || 65}</div>
-        </div>
-        <div className="bg-card border border-border p-4 rounded-2xl shadow-sm space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-muted-foreground">Lookback Period</span>
-            <ShieldCheck className="w-4 h-4 text-chart-2" />
-          </div>
-          <div className="text-xl font-bold font-mono text-chart-2">
-            {rules.irmaaLookbackYears || 2} Years (Age 63+)
+      <div className="bg-card border border-border px-4 py-3 rounded-2xl shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <Sparkles className="w-4 h-4 text-constructive shrink-0" />
+          <div>
+            <span className="text-[11px] font-semibold text-muted-foreground block">Lifetime IRMAA Savings</span>
+            <span className="text-lg font-bold font-mono text-constructive">{formatCurrency(irmaaStats.totalSaved)}</span>
           </div>
         </div>
-        <div className="bg-card border border-border p-4 rounded-2xl shadow-sm space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-muted-foreground">Tier 1 Threshold</span>
-            <DollarSign className="w-4 h-4 text-constructive" />
-          </div>
-          <div className="text-xl font-bold font-mono text-foreground">{formatCurrency(tier1Limit)}</div>
-        </div>
-        <div className="bg-card border border-border p-4 rounded-2xl shadow-sm space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-muted-foreground">Lifetime Savings</span>
-            <Sparkles className="w-4 h-4 text-constructive" />
-          </div>
-          <div className="text-xl font-bold font-mono text-constructive">{formatCurrency(irmaaStats.totalSaved)}</div>
-          <span className="text-[10px] text-muted-foreground block">Guardrail vs unguarded difference</span>
+        <div className="text-right text-xs text-muted-foreground font-mono">
+          <span className="font-sans text-[11px] block">Projected Surcharges</span>
+          <span className="font-semibold text-foreground">{formatCurrency(irmaaStats.totalCostGuard)}</span>
+          {irmaaStats.totalCostNoGuard !== irmaaStats.totalCostGuard && (
+            <span className="text-[11px] text-muted-foreground"> vs {formatCurrency(irmaaStats.totalCostNoGuard)} unguarded</span>
+          )}
         </div>
       </div>
 
@@ -265,12 +252,6 @@ export function IrmaaTab({
                 </div>
               </div>
             </div>
-            <div className="flex items-center justify-between pt-0.5">
-              <div className="text-xs text-muted-foreground">
-                Lifetime Medicare Surcharges: <strong className="text-foreground font-mono">{formatCurrency(irmaaStats.totalCostGuard)}</strong>
-                {' '}(vs {formatCurrency(irmaaStats.totalCostNoGuard)} unguarded)
-              </div>
-            </div>
           </div>
         )}
       </div>
@@ -282,14 +263,6 @@ export function IrmaaTab({
           icon={TrendingUp}
           isCollapsed={isTimelineCollapsed}
           onToggle={() => setIsTimelineCollapsed(!isTimelineCollapsed)}
-          actions={
-            <ProjectionOptionsPopover
-              dollarMode={dollarMode}
-              onToggleDollarMode={onToggleDollarMode}
-              viewMode={viewMode}
-              onToggleViewMode={onToggleViewMode}
-            />
-          }
         />
         {!isTimelineCollapsed && (
           <div className="p-5 space-y-6">
@@ -321,9 +294,15 @@ export function IrmaaTab({
                   <Line type="monotone" dataKey="magi" name="Projected MAGI (Guarded)" stroke="#3b82f6" strokeWidth={3} dot={false} />
                   <Line type="monotone" dataKey="magiUnguarded" name="Projected MAGI (Unguarded)" stroke="#94a3b8" strokeWidth={1.5} strokeDasharray="3 3" dot={false} />
                   <Line type="monotone" dataKey="tier1Cliff" name="IRMAA Tier 1 Cliff" stroke="#f59e0b" strokeWidth={1.5} strokeDasharray="4 4" dot={false} />
-                  <Line type="monotone" dataKey="tier2Cliff" name="IRMAA Tier 2 Cliff" stroke="#f97316" strokeWidth={1.5} strokeDasharray="4 4" dot={false} />
-                  <Line type="monotone" dataKey="tier3Cliff" name="IRMAA Tier 3 Cliff" stroke="#ef4444" strokeWidth={1.5} strokeDasharray="4 4" dot={false} />
-                  <Line type="monotone" dataKey="tier4Cliff" name="IRMAA Tier 4 Cliff" stroke="#b91c1c" strokeWidth={1.5} strokeDasharray="4 4" dot={false} />
+                  {maxVisibleCliffTier >= 2 && (
+                    <Line type="monotone" dataKey="tier2Cliff" name="IRMAA Tier 2 Cliff" stroke="#f97316" strokeWidth={1.5} strokeDasharray="4 4" dot={false} />
+                  )}
+                  {maxVisibleCliffTier >= 3 && (
+                    <Line type="monotone" dataKey="tier3Cliff" name="IRMAA Tier 3 Cliff" stroke="#ef4444" strokeWidth={1.5} strokeDasharray="4 4" dot={false} />
+                  )}
+                  {maxVisibleCliffTier >= 4 && (
+                    <Line type="monotone" dataKey="tier4Cliff" name="IRMAA Tier 4 Cliff" stroke="#b91c1c" strokeWidth={1.5} strokeDasharray="4 4" dot={false} />
+                  )}
                 </LineChart>
               </ResponsiveContainer>
             </div>

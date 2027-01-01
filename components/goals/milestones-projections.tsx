@@ -1663,9 +1663,7 @@ export function MilestonesProjections() {
     cashflowTicks,
     cashflowYMax,
     isPayoffOnly,
-    totalSpendOutflow,
     spendEventCount,
-    maxReturnPct,
   } = useMemo(() => {
     if (!activeCashflowAccount) {
       return {
@@ -1675,9 +1673,7 @@ export function MilestonesProjections() {
         cashflowTicks: [] as string[],
         cashflowYMax: 0,
         isPayoffOnly: false,
-        totalSpendOutflow: 0,
         spendEventCount: 0,
-        maxReturnPct: 0,
       };
     }
 
@@ -1685,9 +1681,7 @@ export function MilestonesProjections() {
     const payoffOnly = goals.length > 0 && goals.every((g) => g.type === 'payoff');
     let maxVal = 0;
     let maxReserve = 0;
-    let totalSpend = 0;
     let spendCount = 0;
-    const maxRet = goals.reduce((max, g) => Math.max(max, g.expectedAnnualReturn), 0);
 
     const rows: CashflowChartRow[] = activeCashflowAccount.points.map((pt) => {
       const reserveBand = payoffOnly ? 0 : round2(Math.min(pt.accountBalance, pt.reserveFloor));
@@ -1706,7 +1700,6 @@ export function MilestonesProjections() {
       maxVal = Math.max(maxVal, pt.accountBalance, pt.reserveFloor);
       maxReserve = Math.max(maxReserve, pt.reserveFloor);
       if ((pt.spendOutflow ?? 0) > 0) {
-        totalSpend = round2(totalSpend + pt.spendOutflow);
         spendCount += (pt.fundingDetails ?? []).filter((d) => d.spendOnCompletion).length || 1;
       }
 
@@ -1731,9 +1724,7 @@ export function MilestonesProjections() {
       cashflowTicks: ticks,
       cashflowYMax: maxVal,
       isPayoffOnly: payoffOnly,
-      totalSpendOutflow: totalSpend,
       spendEventCount: spendCount,
-      maxReturnPct: maxRet,
     };
   }, [activeCashflowAccount, isMobile]);
 
@@ -1876,43 +1867,6 @@ export function MilestonesProjections() {
           {/* View 2: Single-Account Stacked Goal Allocation & Cashflow Chart */}
           {viewMode === 'cashflow' && activeCashflowAccount && (
             <div className="space-y-3">
-              {/* 4-KPI Summary Strip */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <div className="rounded-lg border border-border/50 bg-muted/20 px-3 py-2">
-                  <div className="text-micro text-muted-foreground">
-                    {isPayoffOnly ? 'Current Debt' : 'Current Balance'}
-                  </div>
-                  <div className="text-sm font-bold text-foreground tabular-nums blur-number">
-                    {formatCurrency(Math.abs(activeCashflowAccount.accountBalance))}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-border/50 bg-muted/20 px-3 py-2">
-                  <div className="text-micro text-muted-foreground">
-                    {isPayoffOnly ? 'Monthly Payment' : 'Monthly Inflow'}
-                  </div>
-                  <div className="text-sm font-bold text-foreground tabular-nums blur-number flex items-center gap-1.5">
-                    <span>+{formatCurrency(activeCashflowAccount.monthlyInflow)}/mo</span>
-                    {maxReturnPct > 0 && (
-                      <span className="text-micro font-medium text-chart-1">+{maxReturnPct}%/yr</span>
-                    )}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-border/50 bg-muted/20 px-3 py-2">
-                  <div className="text-micro text-muted-foreground">Safety Reserve</div>
-                  <div className="text-sm font-bold text-foreground tabular-nums blur-number">
-                    {formatCurrency(cashflowReserve)}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-border/50 bg-muted/20 px-3 py-2">
-                  <div className="text-micro text-muted-foreground">Projected Spend</div>
-                  <div className="text-sm font-bold text-foreground tabular-nums blur-number">
-                    {spendEventCount > 0
-                      ? `-${formatCurrency(totalSpendOutflow)} (${spendEventCount})`
-                      : 'None (earmarked)'}
-                  </div>
-                </div>
-              </div>
-
               {/* Legend */}
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-muted-foreground">
                 <div className="flex items-center gap-1.5">
@@ -2169,43 +2123,6 @@ export function MilestonesProjections() {
                   </ResponsiveContainer>
                 )}
               </div>
-
-              {/* Milestone Chips Strip */}
-              {cashflowGoals.length > 0 && (
-                <div className="flex flex-wrap gap-2 pt-1">
-                  {cashflowGoals.map((g, i) => (
-                    <div
-                      key={g.goalId}
-                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-muted/40 border border-border/50 text-micro"
-                    >
-                      <span
-                        className={cn(
-                          'w-2 h-2 rounded-full shrink-0',
-                          CHART_BG_CLASSES[i % CHART_BG_CLASSES.length]
-                        )}
-                      />
-                      <span className="font-medium text-foreground">{g.goalName}</span>
-                      <span className="text-muted-foreground">·</span>
-                      <span className="text-muted-foreground">
-                        {g.isFunded
-                          ? 'Funded'
-                          : g.willFund && g.projectedFundDate
-                            ? formatMonthYearUTC(g.projectedFundDate)
-                            : '10+ yrs'}
-                      </span>
-                      {g.type !== 'payoff' && (
-                        <span className="text-muted-foreground/75">
-                          (
-                          {g.spendOnCompletion
-                            ? `Spends -${formatCurrency(g.targetAmount)}`
-                            : 'Stays earmarked'}
-                          )
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           )}
 

@@ -14,7 +14,6 @@ import {
   Tooltip,
   ResponsiveContainer,
   CartesianGrid,
-  Legend,
 } from 'recharts';
 import {
   ShieldCheck,
@@ -37,7 +36,6 @@ import { SocialSecurityTab } from '@/components/plans/social-security-tab';
 import { RothConversionTab } from '@/components/plans/roth-conversion-tab';
 import { IrmaaTab } from '@/components/plans/irmaa-tab';
 
-import { ProjectionOptionsPopover } from './projection-options-popover';
 import { TableScroll } from '@/components/ui/table-scroll';
 
 interface ScenariosTabProps {
@@ -45,9 +43,6 @@ interface ScenariosTabProps {
   allPlans?: any[];
   onUpdatePlan?: (updates: any) => void;
   dollarMode?: 'real' | 'nominal';
-  onToggleDollarMode?: (mode: 'real' | 'nominal') => void;
-  viewMode?: 'deterministic' | 'monte_carlo';
-  onToggleViewMode?: (mode: 'deterministic' | 'monte_carlo') => void;
   desktopHeader?: React.ReactNode;
   subHeader?: React.ReactNode;
 }
@@ -56,9 +51,6 @@ export function ScenariosTab({
   plan,
   onUpdatePlan,
   dollarMode = 'real',
-  onToggleDollarMode = () => {},
-  viewMode = 'deterministic',
-  onToggleViewMode = () => {},
   desktopHeader,
   subHeader,
 }: ScenariosTabProps) {
@@ -326,14 +318,6 @@ export function ScenariosTab({
               icon={Layers}
               isCollapsed={isStrategiesCollapsed}
               onToggle={() => setIsStrategiesCollapsed(!isStrategiesCollapsed)}
-              actions={
-                <ProjectionOptionsPopover
-                  dollarMode={dollarMode}
-                  onToggleDollarMode={onToggleDollarMode}
-                  viewMode={viewMode}
-                  onToggleViewMode={onToggleViewMode}
-                />
-              }
             />
 
             {!isStrategiesCollapsed && (
@@ -346,47 +330,40 @@ export function ScenariosTab({
                 )}
 
                 {/* Visual Trajectory Multi-Line Chart */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-bold text-foreground">Net Worth Trajectory by Strategy</h4>
-                    <span className="text-[11px] text-muted-foreground">Projections to Age {primaryEnginePlan.lifeExpectancyAge}</span>
-                  </div>
-                  <div className="h-72 w-full pt-2">
-                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 100, height: 100 }}>
-                      <LineChart data={strategyChartData}>
-                        <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
-                        <XAxis dataKey="age" stroke="#888888" fontSize={11} tickLine={false} />
-                        <YAxis
-                          stroke="#888888"
-                          fontSize={10}
-                          tickFormatter={(v) => formatCompactCurrency(v)}
-                          tickLine={false}
-                        />
-                        <Tooltip
-                          content={
-                            <ScenarioStrategyTooltip
-                              activeMethod={plan?.withdrawalMethod}
-                              activeRoth={Boolean(plan?.settings?.enableRothConversions)}
-                            />
-                          }
-                          wrapperStyle={{ zIndex: 100, opacity: 1 }}
-                        />
-                        <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
-                        {strategiesList.map((strat) => (
-                          <Line
-                            key={strat.id}
-                            type="monotone"
-                            dataKey={strat.id}
-                            name={strat.name}
-                            stroke={strat.color}
-                            strokeWidth={plan?.withdrawalMethod === strat.method ? 3 : 1.5}
-                            dot={false}
-                            isAnimationActive={false}
+                <div className="h-72 w-full">
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 100, height: 100 }}>
+                    <LineChart data={strategyChartData}>
+                      <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
+                      <XAxis dataKey="age" stroke="#888888" fontSize={11} tickLine={false} />
+                      <YAxis
+                        stroke="#888888"
+                        fontSize={10}
+                        tickFormatter={(v) => formatCompactCurrency(v)}
+                        tickLine={false}
+                      />
+                      <Tooltip
+                        content={
+                          <ScenarioStrategyTooltip
+                            activeMethod={plan?.withdrawalMethod}
+                            activeRoth={Boolean(plan?.settings?.enableRothConversions)}
                           />
-                        ))}
-                      </LineChart>
-                    </ResponsiveContainer>
-                  </div>
+                        }
+                        wrapperStyle={{ zIndex: 100, opacity: 1 }}
+                      />
+                      {strategiesList.map((strat) => (
+                        <Line
+                          key={strat.id}
+                          type="monotone"
+                          dataKey={strat.id}
+                          name={strat.name}
+                          stroke={strat.color}
+                          strokeWidth={plan?.withdrawalMethod === strat.method ? 3 : 1.5}
+                          dot={false}
+                          isAnimationActive={false}
+                        />
+                      ))}
+                    </LineChart>
+                  </ResponsiveContainer>
                 </div>
 
                 {/* Strategy Metrics Comparison Table */}
@@ -464,8 +441,8 @@ export function ScenariosTab({
                                     <AlertTriangle className="w-3 h-3" /> Depleted Age {strat.summary.depletionAge}
                                   </span>
                                 ) : (
-                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-constructive/10 text-constructive border border-constructive/20">
-                                    <Check className="w-3 h-3" /> Age {plan?.lifeExpectancyAge || 90}+ (100%)
+                                  <span className="text-[11px] text-muted-foreground font-mono">
+                                    Age {plan?.lifeExpectancyAge || 90}+
                                   </span>
                                 )}
                               </td>
@@ -481,7 +458,7 @@ export function ScenariosTab({
                                   {formatCurrency(strat.summary.totalTaxes)}
                                 </div>
                                 <div className="text-[10px] text-muted-foreground/80 font-mono">
-                                  {formatPlainPercent(strat.summary.effectiveTaxRate)}% eff. rate
+                                  {formatPlainPercent(strat.summary.effectiveTaxRate)} eff. rate
                                 </div>
                               </td>
 
@@ -627,9 +604,6 @@ export function ScenariosTab({
           plan={plan}
           onUpdatePlan={onUpdatePlan}
           dollarMode={dollarMode}
-          onToggleDollarMode={onToggleDollarMode}
-          viewMode={viewMode}
-          onToggleViewMode={onToggleViewMode}
         />
       )}
 
@@ -639,9 +613,6 @@ export function ScenariosTab({
           plan={plan}
           onUpdatePlan={onUpdatePlan}
           dollarMode={dollarMode}
-          onToggleDollarMode={onToggleDollarMode}
-          viewMode={viewMode}
-          onToggleViewMode={onToggleViewMode}
         />
       )}
 
@@ -651,9 +622,6 @@ export function ScenariosTab({
           plan={plan}
           onUpdatePlan={onUpdatePlan}
           dollarMode={dollarMode}
-          onToggleDollarMode={onToggleDollarMode}
-          viewMode={viewMode}
-          onToggleViewMode={onToggleViewMode}
         />
       )}
     </div>

@@ -11,7 +11,6 @@ import {
   CartesianGrid,
   Tooltip as RechartsTooltip,
   ResponsiveContainer,
-  Legend,
   ReferenceLine,
   Line,
   ComposedChart,
@@ -23,10 +22,10 @@ import { ChartTooltip, TooltipRow, TooltipHeader } from '@/components/charts/cha
 import { ChartEmptyState } from '@/components/charts/chart-empty-state';
 import { LoadingSpinner } from '@/components/ui/loading-spinner';
 import { ChartTimeframeBar } from '@/components/charts/chart-timeframe-bar';
-import { CollapsibleFilterPanel } from '@/components/ui/collapsible-filter-panel';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useDateWindow } from '@/lib/hooks/use-date-window';
 import { DateWindowNav } from '@/components/charts/date-window-nav';
-import { TrendingUp, TrendingDown, Minus } from 'lucide-react';
+import { TrendingUp, TrendingDown, Minus, SlidersHorizontal } from 'lucide-react';
 import { Switch } from '@/components/ui/switch';
 import { getMonthRange } from '@/lib/utils/date-window';
 
@@ -118,7 +117,6 @@ export function CashVsCreditCard() {
     dateRange,
   } = useDateWindow('finance:cash-vs-credit:timeframe', 'finance:cash-vs-credit:windowEnd', '1y');
 
-  const [showFilters, setShowFilters] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
 
   useEffect(() => {
@@ -284,36 +282,44 @@ export function CashVsCreditCard() {
     <div className="bg-card border border-border rounded-xl shadow-sm overflow-hidden">
 
         <>
-          <CollapsibleFilterPanel
-            isOpen={showFilters}
-            onToggle={() => setShowFilters(!showFilters)}
-          >
-            <div className="flex flex-wrap items-center gap-4 sm:gap-6">
-              <div className="flex items-center gap-2">
-                <Switch
-                  id="include-savings"
-                  checked={includeSavings}
-                  onCheckedChange={setIncludeSavings}
-                />
-                <label htmlFor="include-savings" className="text-xs font-medium text-foreground cursor-pointer select-none">
-                  Include Savings
-                </label>
-              </div>
-              <div className="flex items-center gap-2">
-                <Switch
-                  id="show-net-position"
-                  checked={showNetPosition}
-                  onCheckedChange={setShowNetPosition}
-                />
-                <label htmlFor="show-net-position" className="text-xs font-medium text-foreground cursor-pointer select-none">
-                  Net Position
-                </label>
-              </div>
-            </div>
-          </CollapsibleFilterPanel>
           <ChartTimeframeBar
             value={timeframe}
             onChange={setTimeframe}
+            extraControls={
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 min-h-8 rounded-full text-xs font-semibold border border-border bg-background text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer select-none whitespace-nowrap"
+                  >
+                    <SlidersHorizontal size={12} className="shrink-0" />
+                    <span>Options</span>
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-56 p-3 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="include-savings" className="text-xs font-medium text-foreground cursor-pointer select-none">
+                      Include Savings
+                    </label>
+                    <Switch
+                      id="include-savings"
+                      checked={includeSavings}
+                      onCheckedChange={setIncludeSavings}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="show-net-position" className="text-xs font-medium text-foreground cursor-pointer select-none">
+                      Net Position
+                    </label>
+                    <Switch
+                      id="show-net-position"
+                      checked={showNetPosition}
+                      onCheckedChange={setShowNetPosition}
+                    />
+                  </div>
+                </PopoverContent>
+              </Popover>
+            }
             windowNav={
               showWindowNav ? (
                 <DateWindowNav
@@ -330,31 +336,36 @@ export function CashVsCreditCard() {
             }
           />
 
-          <div className="px-5 pt-2 pb-5">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-0 mb-6 border-b border-border/40 pb-6">
+          <div className="px-5 pt-3 pb-4">
+            <div className={`grid grid-cols-2 ${showNetPosition ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-0 mb-3 border-b border-border/40 pb-3`}>
               <StatBox
                 label="Cash on Hand"
+                icon={<span className="w-2 h-2 rounded-full bg-chart-1 shrink-0" aria-hidden="true" />}
                 value={formatCurrency(current?.cashOnHand ?? 0)}
                 change={cashChange}
                 changePercent={cashChangePercent}
-                className="pr-4 pb-4 border-r border-b border-border/40 sm:pr-6 sm:pb-0 sm:border-b-0"
+                className="pr-4 pb-3 border-r border-b border-border/40 sm:pr-6 sm:pb-0 sm:border-b-0"
               />
               <StatBox
                 label="Credit Card Debt"
+                icon={<span className="w-2 h-2 rounded-full bg-destructive shrink-0" aria-hidden="true" />}
                 value={formatCurrency(current?.creditCardDebt ?? 0)}
                 change={creditChange}
                 changePercent={creditChangePercent}
                 reverseTrendColor={true}
-                className="pl-4 pb-4 border-b border-border/40 sm:px-6 sm:pb-0 sm:border-b-0 sm:border-r sm:border-border/40"
+                className="pl-4 pb-3 border-b border-border/40 sm:px-6 sm:pb-0 sm:border-b-0 sm:border-r sm:border-border/40"
               />
-              <StatBox
-                label="Net Position"
-                value={formatCurrency(current?.netPosition ?? 0)}
-                change={netChange}
-                changePercent={netChangePercent}
-                className="pr-4 pt-4 border-r border-border/40 sm:px-6 sm:pt-0 sm:border-r sm:border-border/40"
-              />
-              <div className="pl-4 pt-4 sm:pl-6 sm:pt-0 flex flex-col gap-0.5 min-w-0">
+              {showNetPosition && (
+                <StatBox
+                  label="Net Position"
+                  icon={<span className="w-2 h-2 rounded-full bg-primary shrink-0" aria-hidden="true" />}
+                  value={formatCurrency(current?.netPosition ?? 0)}
+                  change={netChange}
+                  changePercent={netChangePercent}
+                  className="pr-4 pt-3 border-r border-border/40 sm:px-6 sm:pt-0 sm:border-r sm:border-border/40"
+                />
+              )}
+              <div className={`${showNetPosition ? 'pl-4 pt-3 sm:pl-6 sm:pt-0' : 'col-span-2 pt-3 sm:col-span-1 sm:pl-6 sm:pt-0'} flex flex-col gap-0.5 min-w-0`}>
                 <div className="flex items-center gap-1.5">
                   <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider truncate">
                     Coverage Ratio
@@ -414,15 +425,6 @@ export function CashVsCreditCard() {
                         <RechartsTooltip
                           content={<CustomTooltip />}
                           cursor={{ stroke: 'var(--color-chart-1)', strokeWidth: 1, strokeDasharray: '2 2', opacity: 0.3 }}
-                        />
-                        <Legend
-                          verticalAlign="bottom"
-                          iconType="circle"
-                          iconSize={10}
-                          wrapperStyle={{ fontSize: 11, paddingTop: 8 }}
-                          formatter={(value: string) => (
-                            <span className="text-foreground">{value}</span>
-                          )}
                         />
                         <Area
                           type="monotone"

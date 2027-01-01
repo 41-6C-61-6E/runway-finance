@@ -21,7 +21,6 @@ import {
   ChevronUp,
   ChevronsUpDown,
   Landmark,
-  RefreshCw,
   Download,
   X,
   Check,
@@ -98,24 +97,6 @@ function getAssetType(ticker: string | null, name: string): 'Stock' | 'ETF' | 'M
     return 'ETF';
   }
   return 'Stock';
-}
-
-function formatRelativeTime(dateStr?: string) {
-  if (!dateStr) return '';
-  try {
-    const d = new Date(dateStr);
-    const diffMs = Date.now() - d.getTime();
-    const diffMins = Math.floor(diffMs / 60000);
-    const diffHours = Math.floor(diffMins / 60);
-    const diffDays = Math.floor(diffHours / 24);
-
-    if (diffMins < 1) return 'Just now';
-    if (diffMins < 60) return `${diffMins}m ago`;
-    if (diffHours < 24) return `${diffHours}h ago`;
-    return `${diffDays}d ago`;
-  } catch {
-    return '';
-  }
 }
 
 export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding }: HoldingsTableProps) {
@@ -604,22 +585,19 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
       </div>
 
       {/* Table Container (Container >= 640px / @md) */}
-      <div className="hidden @md:block overflow-x-auto border border-border/40 rounded-xl bg-card">
+      <div className="hidden @md:block overflow-x-auto border-t border-border/40">
         <table className="w-full border-collapse text-left text-xs">
           <thead>
             <tr className="bg-muted/15 border-b border-border/40 text-muted-foreground/80">
-              <th className="p-3 font-semibold min-w-[150px]">
+              <th className="p-3 font-semibold min-w-[200px]">
                 <SortHeader field="security" label="Asset / Security" />
               </th>
               <th className="p-3 font-semibold min-w-[140px]">
                 <SortHeader field="account" label="Brokerage Account" />
               </th>
-              <th className="p-3 font-semibold text-right w-[10%]">Price / Qty</th>
-              <th className="p-3 font-semibold text-right w-[10%]">
+              <th className="p-3 font-semibold text-right w-[12%]">Price / Qty</th>
+              <th className="p-3 font-semibold text-right w-[11%]">
                 <SortHeader field="dayChange" label="Today" align="right" />
-              </th>
-              <th className="p-3 font-semibold text-center w-[12%] min-w-[90px]">
-                <span className="text-muted-foreground font-semibold">52w Range</span>
               </th>
               <th className="p-3 font-semibold text-right w-[12%]">
                 <SortHeader field="value" label="Value" align="right" />
@@ -627,7 +605,7 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
               <th className="p-3 font-semibold text-right w-[15%]">
                 <SortHeader field="gainLoss" label="Return" align="right" />
               </th>
-              <th className="p-3 font-semibold text-right w-[8%]">
+              <th className="p-3 font-semibold text-right w-[9%]">
                 <SortHeader field="weight" label="Weight" align="right" />
               </th>
             </tr>
@@ -636,7 +614,6 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
             {sortedHoldings.length > 0 ? (
               sortedHoldings.map((h, idx) => {
                 const displayTicker = getDisplayTicker(h);
-                const assetType = getAssetType(displayTicker, h.name);
 
                 // Fetch live quote stats and calculate live value and live returns
                 const quote = displayTicker ? quotesMap.get(displayTicker) : null;
@@ -651,24 +628,11 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
 
                 const dayChangePct = quote?.changePercent;
                 const dayChangeVal = quote?.change;
-                const high52 = quote?.high52;
-                const low52 = quote?.low52;
                 const isDayChangePositive = dayChangePct != null ? dayChangePct >= 0 : null;
 
                 const weight = totalLivePortfolioValue > 0
                   ? (value / totalLivePortfolioValue) * 100
                   : h.portfolioWeight;
-
-                // Find corresponding account for sync time
-                const acc = accounts.find((a) => a.id === h.accountId);
-                const relativeSync = acc?.updatedAt ? formatRelativeTime(acc.updatedAt) : '';
-
-                // Calculate where current price sits in 52-week range
-                let rangePct = 50;
-                if (high52 && low52 && high52 > low52 && price) {
-                  rangePct = ((price - low52) / (high52 - low52)) * 100;
-                  rangePct = Math.max(0, Math.min(100, rangePct));
-                }
 
                 return (
                   <tr
@@ -678,45 +642,30 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
                   >
                     {/* Ticker / Name */}
                     <td className="p-3">
-                      <div className="flex flex-col gap-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                            {displayTicker && (
-                            <span className="px-1.5 py-0.5 font-mono text-micro font-bold rounded bg-primary/10 text-primary border border-primary/20 leading-none">
-                                {displayTicker}
-                                {h.tickerOverride ? (
-                                  <span className="ml-1 text-micro font-sans opacity-70" title="Custom ticker">
-                                    ✦
-                                  </span>
-                                ) : null}
-                            </span>
-                          )}
-                          <span className="font-semibold text-foreground group-hover:text-primary transition-colors truncate max-w-[130px] sm:max-w-[160px]" title={h.name}>
-                            {h.name}
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {displayTicker && (
+                          <span className="px-1.5 py-0.5 font-mono text-micro font-bold rounded bg-primary/10 text-primary border border-primary/20 leading-none shrink-0">
+                            {displayTicker}
+                            {h.tickerOverride ? (
+                              <span className="ml-1 text-micro font-sans opacity-70" title="Custom ticker">
+                                ✦
+                              </span>
+                            ) : null}
                           </span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-micro px-1 py-0.5 bg-muted/60 text-muted-foreground rounded border border-border/40 font-medium">
-                            {assetType}
-                          </span>
-                        </div>
+                        )}
+                        <span className="font-semibold text-foreground group-hover:text-primary transition-colors truncate max-w-[240px] lg:max-w-[340px]" title={h.name}>
+                          {h.name}
+                        </span>
                       </div>
                     </td>
 
                     {/* Account */}
                     <td className="p-3 text-muted-foreground">
-                      <div className="flex flex-col gap-0.5">
-                        <div className="flex items-center gap-1.5 truncate max-w-[140px]">
-                          <Landmark className="w-3.5 h-3.5 opacity-60 shrink-0 text-muted-foreground" />
-                          <span className="truncate text-[11px]" title={`${h.institutionName} - ${h.accountName}`}>
-                            {h.institutionName ? `${h.institutionName} - ${h.accountName}` : h.accountName}
-                          </span>
-                        </div>
-                        {relativeSync && (
-                          <div className="flex items-center gap-1 text-micro text-muted-foreground/60">
-                            <RefreshCw className="w-2.5 h-2.5 opacity-70 shrink-0" />
-                            <span>Synced {relativeSync}</span>
-                          </div>
-                        )}
+                      <div className="flex items-center gap-1.5 truncate max-w-[160px]">
+                        <Landmark className="w-3.5 h-3.5 opacity-60 shrink-0 text-muted-foreground" />
+                        <span className="truncate text-[11px]" title={`${h.institutionName} - ${h.accountName}`}>
+                          {h.institutionName ? `${h.institutionName} - ${h.accountName}` : h.accountName}
+                        </span>
                       </div>
                     </td>
 
@@ -736,30 +685,10 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
                             {isDayChangePositive ? '+' : ''}
                             {dayChangePct.toFixed(2)}%
                           </span>
-                          <span className={`text-micro text-muted-foreground/65`}>
+                          <span className="text-micro text-muted-foreground/65">
                             {isDayChangePositive ? '+' : ''}
                             {formatCurrency(dayChangeVal ?? 0)}
                           </span>
-                        </div>
-                      ) : (
-                        <span className="text-muted-foreground/40">—</span>
-                      )}
-                    </td>
-
-                    {/* 52-week range bar */}
-                    <td className="p-3 text-center vertical-middle">
-                      {low52 && high52 ? (
-                        <div className="flex flex-col items-center justify-center gap-1 min-w-[80px]">
-                          <div className="relative w-full h-1 bg-muted rounded-full">
-                            <div
-                              className="absolute w-2 h-2 -top-0.5 rounded-full bg-primary border border-background shadow-xs"
-                              style={{ left: `calc(${rangePct}% - 4px)` }}
-                            />
-                          </div>
-                          <div className="flex justify-between w-full text-micro text-muted-foreground/60 font-mono">
-                            <span className="blur-number">${low52.toFixed(0)}</span>
-                            <span className="blur-number">${high52.toFixed(0)}</span>
-                          </div>
                         </div>
                       ) : (
                         <span className="text-muted-foreground/40">—</span>
@@ -807,7 +736,7 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
               })
             ) : (
               <tr>
-                <td colSpan={8} className="p-8 text-center text-muted-foreground/60 italic">
+                <td colSpan={7} className="p-8 text-center text-muted-foreground/60 italic">
                   {holdings.length === 0 
                     ? 'No holdings synced for these investment accounts.' 
                     : 'No holdings match the active search or filter criteria.'}
@@ -825,7 +754,6 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
             const rowId = `${h.accountId}-${h.securityId}-${idx}`;
             const isExpanded = expandedRow === rowId;
             const displayTicker = getDisplayTicker(h);
-            const assetType = getAssetType(displayTicker, h.name);
 
             const quote = displayTicker ? quotesMap.get(displayTicker) : null;
             const proxy = isProxyQuote(h, quote);
@@ -839,22 +767,11 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
 
             const dayChangePct = quote?.changePercent;
             const dayChangeVal = quote?.change;
-            const high52 = quote?.high52;
-            const low52 = quote?.low52;
             const isDayChangePositive = dayChangePct != null ? dayChangePct >= 0 : null;
 
             const weight = totalLivePortfolioValue > 0
               ? (value / totalLivePortfolioValue) * 100
               : (h.portfolioWeight ?? 0);
-
-            const acc = accounts.find((a) => a.id === h.accountId);
-            const relativeSync = acc?.updatedAt ? formatRelativeTime(acc.updatedAt) : '';
-
-            let rangePct = 50;
-            if (high52 && low52 && high52 > low52 && price) {
-              rangePct = ((price - low52) / (high52 - low52)) * 100;
-              rangePct = Math.max(0, Math.min(100, rangePct));
-            }
 
             return (
               <div
@@ -882,13 +799,8 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
                           ) : null}
                         </span>
                       )}
-                      <span className="font-semibold text-foreground truncate max-w-[170px]" title={h.name}>
+                      <span className="font-semibold text-foreground truncate max-w-[200px]" title={h.name}>
                         {h.name}
-                      </span>
-                    </div>
-                    <div className="text-[10px] text-muted-foreground mt-1 flex items-center gap-1.5">
-                      <span className="px-1 py-0.5 bg-muted text-muted-foreground rounded border border-border/40 font-medium">
-                        {assetType}
                       </span>
                     </div>
                   </div>
@@ -938,29 +850,6 @@ export function HoldingsTable({ holdings, accounts, quotes = [], onSelectHolding
                         {h.institutionName ? `${h.institutionName}` : h.accountName}
                       </span>
                     </div>
-
-                    {low52 && high52 ? (
-                      <div className="col-span-2 pt-1">
-                        <span className="block text-micro uppercase tracking-wider text-muted-foreground/60 mb-1">52-Week Price Range</span>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono blur-number">${low52.toFixed(0)}</span>
-                          <div className="flex-1 h-1 bg-muted rounded-full relative">
-                            <div
-                              className="absolute w-2 h-2 -top-0.5 rounded-full bg-primary border border-background shadow-xs"
-                              style={{ left: `calc(${rangePct}% - 4px)` }}
-                            />
-                          </div>
-                          <span className="font-mono blur-number">${high52.toFixed(0)}</span>
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {relativeSync && (
-                      <div className="col-span-2 pt-1 border-t border-border/20 text-micro flex items-center gap-1">
-                        <RefreshCw className="w-2.5 h-2.5 opacity-60" />
-                        <span>Account Synced {relativeSync}</span>
-                      </div>
-                    )}
                   </div>
                 )}
               </div>

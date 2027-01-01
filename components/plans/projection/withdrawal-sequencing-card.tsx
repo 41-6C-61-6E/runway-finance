@@ -19,7 +19,19 @@ import { CollapsibleCardHeader } from '@/components/ui/collapsible-card-header';
 import { ClickOutsideBackdrop } from '@/components/ui/modal-overlay';
 import { formatCurrency, formatPlainPercent, formatCompactCurrency } from '@/lib/utils/format';
 import { DrawdownTooltip, GroupedLegend } from './projection-tooltips';
-import { ProjectionOptionsPopover } from '../projection-options-popover';
+
+const SEQUENCING_SERIES_KEYS = [
+  'salaryIncome',
+  'ssIncome',
+  'pensionIncome',
+  'otherIncome',
+  'cashDrawdown',
+  'taxableDrawdown',
+  'traditionalDrawdown',
+  'rothDrawdown',
+  'hsaDrawdown',
+  'retirementExpenses',
+] as const;
 
 export const WITHDRAWAL_STRATEGIES = [
   { id: 'textbook', title: 'Taxable First (Textbook)', desc: 'Cash → Taxable → Traditional → Roth' },
@@ -39,9 +51,6 @@ export interface WithdrawalSequencingCardProps {
   activeWithdrawalMethod: string;
   handleSelectWithdrawalMethod: (strategyId: string) => void;
   dollarMode: 'real' | 'nominal';
-  setDollarMode: (m: 'real' | 'nominal') => void;
-  viewMode: 'deterministic' | 'monte_carlo';
-  setViewMode: (v: 'deterministic' | 'monte_carlo') => void;
 }
 
 export function WithdrawalSequencingCard({
@@ -54,10 +63,17 @@ export function WithdrawalSequencingCard({
   activeWithdrawalMethod,
   handleSelectWithdrawalMethod,
   dollarMode,
-  setDollarMode,
-  viewMode,
-  setViewMode,
 }: WithdrawalSequencingCardProps) {
+  const activeSeriesKeys = React.useMemo(() => {
+    const keys = new Set<string>();
+    for (const key of SEQUENCING_SERIES_KEYS) {
+      if (chartData.some((d: PlanChartYear) => Number(d[key] || 0) !== 0)) {
+        keys.add(key);
+      }
+    }
+    return keys;
+  }, [chartData]);
+
   return (
       <div className="bg-card border border-border rounded-xl shadow-sm space-y-0">
         <CollapsibleCardHeader
@@ -137,12 +153,6 @@ export function WithdrawalSequencingCard({
                   </>
                 )}
               </div>
-              <ProjectionOptionsPopover
-                dollarMode={dollarMode}
-                onToggleDollarMode={setDollarMode}
-                viewMode={viewMode}
-                onToggleViewMode={setViewMode}
-              />
             </div>
           }
         />
@@ -157,7 +167,15 @@ export function WithdrawalSequencingCard({
               <XAxis dataKey="age" stroke="currentColor" className="text-xs text-muted-foreground" tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} />
               <YAxis stroke="currentColor" className="text-xs text-muted-foreground" tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} tickFormatter={(val) => formatCompactCurrency(val)} />
               <Tooltip content={<DrawdownTooltip dollarMode={dollarMode} />} wrapperStyle={{ zIndex: 100, opacity: 1 }} />
-              <Legend content={<GroupedLegend />} />
+              <Legend
+                content={(props) => (
+                  <GroupedLegend
+                    payload={(props.payload || []).filter((item) =>
+                      item.dataKey ? activeSeriesKeys.has(String(item.dataKey)) : true
+                    )}
+                  />
+                )}
+              />
 
               {/* Shortfall zone shading: solid transparent red area where retirement expenses exceed earned income */}
               {chartData

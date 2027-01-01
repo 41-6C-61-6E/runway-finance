@@ -111,7 +111,7 @@ export function MortgagePaydownChart({
   useEffect(() => {
     const ep = mortgage.extraPrincipal ?? 0;
     setExtraMonthly(ep > 0 ? String(ep) : '');
-    setShowProjection(ep > 0);
+    setShowProjection(false);
     setLumpSum('');
     setLumpSumDate('');
     setBiweekly(false);
@@ -316,9 +316,11 @@ export function MortgagePaydownChart({
     [hasExtraPayments, chartDataPoints]
   );
 
-  const renderedSeriesCount =
+  const hasSelectedHistoricalSeries = timeline.historicalSeries.some((s) => s.isSelected);
+
+  const renderedLegendCount =
     timeline.historicalSeries.length +
-    (showStandardLine ? 1 : 0) +
+    (showStandardLine && !hasSelectedHistoricalSeries ? 1 : 0) +
     (showAcceleratedLine ? 1 : 0);
 
   const handleReset = useCallback(() => {
@@ -344,106 +346,220 @@ export function MortgagePaydownChart({
 
   return (
     <div className={cn('space-y-4', !inline && 'bg-card border border-border rounded-xl p-5')}>
-      {/* ── 1. Unified Loan Status Banner ── */}
-      <div className="p-4 bg-muted/20 border border-border/50 rounded-xl space-y-3">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2">
-            <h4 className="text-sm font-semibold text-foreground">{mortgage.name}</h4>
+      {/* ── 1. Compact Loan Status Summary ── */}
+      <div className="p-3 bg-muted/20 border border-border/50 rounded-xl space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <h4 className="text-sm font-semibold text-foreground truncate">{mortgage.name}</h4>
             {mortgage.interestRate > 0 && (
-              <span className="px-1.5 py-0.5 text-micro font-mono font-medium rounded-md bg-muted text-muted-foreground border border-border">
+              <span className="px-1.5 py-0.5 text-micro font-mono font-medium rounded-md bg-muted text-muted-foreground border border-border shrink-0">
                 {mortgage.interestRate.toFixed(2)}% APR
               </span>
             )}
           </div>
-          <div className="text-right">
-            <span className="font-mono text-base sm:text-lg font-bold text-foreground blur-number">
-              {formatCurrency(currentBalance)}
-            </span>
-            <span className="text-[10px] text-muted-foreground block">Current Balance</span>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-[10px] text-muted-foreground uppercase tracking-wider">Balance</span>
+              <span className="font-mono font-bold text-foreground blur-number">{formatCurrency(currentBalance)}</span>
+            </div>
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-[10px] text-muted-foreground uppercase tracking-wider">P&amp;I</span>
+              <span className="font-mono font-semibold text-foreground blur-number">{formatCurrency(monthlyPayment)}/mo</span>
+            </div>
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-[10px] text-muted-foreground uppercase tracking-wider">Paid</span>
+              <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 blur-number">{formatPlainPercent(payoffProgress)}</span>
+            </div>
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-[10px] text-muted-foreground uppercase tracking-wider">Term</span>
+              <span className="font-medium text-foreground">{Math.round(termMonths / 12)} yr</span>
+            </div>
           </div>
         </div>
 
-        {/* 4-Stat Metric Row */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs pt-1">
-          <div className="p-2 rounded-lg bg-card/60 border border-border/40">
-            <span className="text-[10px] text-muted-foreground block">Monthly P&amp;I</span>
-            <span className="font-mono font-semibold text-foreground blur-number">
-              {formatCurrency(monthlyPayment)}/mo
-            </span>
-          </div>
-          <div className="p-2 rounded-lg bg-card/60 border border-border/40">
-            <span className="text-[10px] text-muted-foreground block">Original Loan</span>
-            <span className="font-mono font-semibold text-foreground blur-number">
-              {formatCurrency(mortgage.originalLoanAmount)}
-            </span>
-          </div>
-          <div className="p-2 rounded-lg bg-card/60 border border-border/40">
-            <span className="text-[10px] text-muted-foreground block">Paid Off</span>
-            <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 blur-number">
-              {formatPlainPercent(payoffProgress)}
-            </span>
-          </div>
-          <div className="p-2 rounded-lg bg-card/60 border border-border/40">
-            <span className="text-[10px] text-muted-foreground block">Loan Term</span>
-            <span className="font-medium text-foreground">
-              {termMonths} mo ({Math.round(termMonths / 12)} yr)
-            </span>
-          </div>
-        </div>
-
-        {/* Payoff Progress Bar */}
-        <div className="space-y-1.5 pt-1">
-          <div className="w-full h-2.5 bg-muted/60 dark:bg-muted/40 rounded-full overflow-hidden flex shadow-inner">
+        <div className="flex items-center gap-3">
+          <div className="flex-1 h-1.5 bg-muted/60 dark:bg-muted/40 rounded-full overflow-hidden flex">
             <div
               className="h-full bg-emerald-500 rounded-l-full transition-all duration-300"
               style={{ width: `${Math.min(payoffProgress, 100)}%` }}
             />
-            <div
-              className="h-full bg-slate-400/40 dark:bg-slate-700/60 rounded-r-full flex-1"
-            />
+            <div className="h-full bg-slate-400/40 dark:bg-slate-700/60 rounded-r-full flex-1" />
           </div>
-          <div className="flex items-center justify-between text-[10px] text-muted-foreground">
-            <span>
-              Paid: <strong className="text-emerald-600 dark:text-emerald-400 font-mono blur-number">{formatCurrency(Math.max(0, mortgage.originalLoanAmount - currentBalance))}</strong>
-            </span>
-            <span>
-              Remaining: <strong className="text-slate-600 dark:text-slate-400 font-mono blur-number">{formatCurrency(currentBalance)}</strong>
-            </span>
-          </div>
+          <span className="text-[10px] text-muted-foreground shrink-0 font-mono blur-number">
+            {formatCurrency(Math.max(0, mortgage.originalLoanAmount - currentBalance))} / {formatCurrency(mortgage.originalLoanAmount)}
+          </span>
         </div>
 
-        {/* Escrow & PMI Badges */}
         {((mortgage.escrow !== undefined && mortgage.escrow > 0) ||
           (mortgage.pmi !== undefined && mortgage.pmi > 0) ||
           (mortgage.extraPrincipal !== undefined && mortgage.extraPrincipal > 0)) && (
-            <div className="pt-2 border-t border-border/40 flex flex-wrap gap-2 text-[10px]">
-              {mortgage.escrow !== undefined && mortgage.escrow > 0 && (
-                <span className="px-2 py-0.5 rounded bg-muted/50 border border-border/40 text-muted-foreground">
-                  Escrow: <strong className="font-mono text-foreground blur-number">{formatCurrency(mortgage.escrow)}</strong>
-                </span>
-              )}
-              {mortgage.pmi !== undefined && mortgage.pmi > 0 && (
-                <span className="px-2 py-0.5 rounded bg-muted/50 border border-border/40 text-muted-foreground">
-                  PMI: <strong className="font-mono text-foreground blur-number">{formatCurrency(mortgage.pmi)}</strong>
-                </span>
-              )}
-              {mortgage.extraPrincipal !== undefined && mortgage.extraPrincipal > 0 && (
-                <span className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-medium">
-                  Extra Principal: <strong className="font-mono blur-number">{formatCurrency(mortgage.extraPrincipal)}</strong>
-                </span>
-              )}
-            </div>
-          )}
+          <div className="pt-1.5 border-t border-border/40 flex flex-wrap gap-2 text-[10px]">
+            {mortgage.escrow !== undefined && mortgage.escrow > 0 && (
+              <span className="px-2 py-0.5 rounded bg-muted/50 border border-border/40 text-muted-foreground">
+                Escrow: <strong className="font-mono text-foreground blur-number">{formatCurrency(mortgage.escrow)}</strong>
+              </span>
+            )}
+            {mortgage.pmi !== undefined && mortgage.pmi > 0 && (
+              <span className="px-2 py-0.5 rounded bg-muted/50 border border-border/40 text-muted-foreground">
+                PMI: <strong className="font-mono text-foreground blur-number">{formatCurrency(mortgage.pmi)}</strong>
+              </span>
+            )}
+            {mortgage.extraPrincipal !== undefined && mortgage.extraPrincipal > 0 && (
+              <span className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-medium">
+                Extra Principal: <strong className="font-mono blur-number">{formatCurrency(mortgage.extraPrincipal)}</strong>
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* ── 2. Early Payoff Simulator ── */}
-      <div className="p-3.5 bg-muted/20 border border-border/50 rounded-xl space-y-3">
+      {/* ── 2. Amortization Projection Chart ── */}
+      {chartDataPoints.length > 0 ? (
+        <div className="h-[270px] pt-1">
+          <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 100, height: 100 }}>
+            <LineChart
+              data={chartDataPoints}
+              margin={{ top: 22, right: 12, left: 10, bottom: 5 }}
+            >
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} horizontal={true} />
+              <XAxis
+                dataKey="date"
+                tickLine={false}
+                axisLine={{ stroke: 'var(--color-border)' }}
+                tick={{ fill: 'var(--color-muted-foreground)', fontSize: 11 }}
+                ticks={xAxisTicks}
+                tickFormatter={formatXAxis}
+                minTickGap={30}
+              />
+              <YAxis
+                tickLine={false}
+                axisLine={false}
+                tick={{ fill: 'var(--color-muted-foreground)', fontSize: 11 }}
+                width={75}
+                tickFormatter={(v: number) => formatChartYAxisCurrency(v, 0, Math.ceil(maxBalance * 1.1))}
+                domain={[0, Math.ceil(maxBalance * 1.1)]}
+              />
+              <Tooltip
+                content={({ active, payload }) => {
+                  if (!active || !payload || !payload.length) return null;
+                  const point = payload[0].payload as PaydownTimelinePoint;
+                  const dateStr = point.date;
+                  const formattedDate = formatXAxis(dateStr);
+                  const selectedKey = `mortgage_${mortgage.id}`;
+                  const hasSelectedHistorical = payload.some(
+                    (p) => p.dataKey === selectedKey && p.value !== null && p.value !== undefined
+                  );
+                  const visibleItems = payload.filter((p) => {
+                    if (p.value === null || p.value === undefined) return false;
+                    if (
+                      point.isToday &&
+                      hasSelectedHistorical &&
+                      (p.dataKey === 'Standard' || p.dataKey === 'With Extra Payments')
+                    ) {
+                      return false;
+                    }
+                    return true;
+                  });
+                  if (visibleItems.length === 0) return null;
+                  return (
+                    <ChartTooltip>
+                      <TooltipHeader>
+                        {point.isToday ? `${formattedDate} (Today)` : formattedDate}
+                      </TooltipHeader>
+                      {visibleItems.map((p) => (
+                        <TooltipRow
+                          key={String(p.dataKey ?? p.name)}
+                          label={String(p.name)}
+                          value={formatCurrency(Number(p.value))}
+                          color={p.color}
+                        />
+                      ))}
+                    </ChartTooltip>
+                  );
+                }}
+              />
+              {renderedLegendCount > 1 && (
+                <Legend
+                  verticalAlign="bottom"
+                  align="center"
+                  wrapperStyle={{ paddingTop: 8, fontSize: 11 }}
+                />
+              )}
+              {(() => {
+                let otherIndex = 0;
+                return timeline.historicalSeries.map((series) => {
+                  const strokeColor = series.isSelected
+                    ? 'var(--color-chart-4)'
+                    : OTHER_MORTGAGE_COLORS[otherIndex++ % OTHER_MORTGAGE_COLORS.length];
+                  return (
+                    <Line
+                      key={series.id}
+                      type="monotone"
+                      dataKey={series.dataKey}
+                      name={series.name}
+                      stroke={strokeColor}
+                      strokeWidth={series.isSelected ? 2.5 : 2}
+                      dot={false}
+                      legendType="plainline"
+                    />
+                  );
+                });
+              })()}
+              {timeline.todayAnchorDate && (
+                <ReferenceLine
+                  x={timeline.todayAnchorDate}
+                  stroke="var(--color-primary)"
+                  strokeDasharray="4 4"
+                  strokeWidth={1.5}
+                  label={{
+                    value: 'Today',
+                    position: 'top',
+                    fill: 'var(--color-primary)',
+                    fontSize: 11,
+                  }}
+                />
+              )}
+              {showStandardLine && (
+                <Line
+                  type="monotone"
+                  dataKey="Standard"
+                  name="Standard Payoff"
+                  stroke="var(--color-chart-4)"
+                  strokeWidth={2}
+                  strokeDasharray={timeline.hasHistoricalData ? '6 4' : undefined}
+                  dot={false}
+                  legendType={hasSelectedHistoricalSeries ? 'none' : 'plainline'}
+                />
+              )}
+              {showAcceleratedLine && (
+                <Line
+                  type="monotone"
+                  dataKey="With Extra Payments"
+                  name="With Extra Payments"
+                  stroke="var(--color-chart-2)"
+                  strokeWidth={2}
+                  strokeDasharray="3 3"
+                  dot={false}
+                  legendType="plainline"
+                />
+              )}
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      ) : (
+        <div className="h-[200px] flex items-center justify-center">
+          <ChartEmptyState variant="nodata" description="No amortization data available" />
+        </div>
+      )}
+
+      {/* ── 3. Early Payoff Simulator (collapsed by default) ── */}
+      <div className="p-3 bg-muted/20 border border-border/50 rounded-xl space-y-3">
         {currentBalance === 0 ? (
           <div className="text-center py-2">
             <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider flex items-center justify-center gap-1.5">
               ✓ Fully Paid Off
             </span>
-            <p className="text-[11px] text-muted-foreground mt-1">This loan is completely paid off. View historical amortization below.</p>
+            <p className="text-[11px] text-muted-foreground mt-1">This loan is completely paid off. View historical amortization above.</p>
           </div>
         ) : (
           <>
@@ -462,7 +578,7 @@ export function MortgagePaydownChart({
                     : 'bg-background hover:bg-muted text-muted-foreground hover:text-foreground border-border'
                 )}
               >
-                {showProjection ? 'Simulator Active' : 'Enable Simulator'}
+                {showProjection ? 'Hide Simulator' : 'Enable Simulator'}
               </button>
             </div>
 
@@ -612,145 +728,6 @@ export function MortgagePaydownChart({
           </>
         )}
       </div>
-
-      {/* ── 3. Amortization Projection Chart ── */}
-      {chartDataPoints.length > 0 ? (
-        <div className="h-[270px] pt-1">
-          <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 100, height: 100 }}>
-            <LineChart
-              data={chartDataPoints}
-              margin={{ top: 22, right: 12, left: 10, bottom: 5 }}
-            >
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} horizontal={true} />
-              <XAxis
-                dataKey="date"
-                tickLine={false}
-                axisLine={{ stroke: 'var(--color-border)' }}
-                tick={{ fill: 'var(--color-muted-foreground)', fontSize: 11 }}
-                ticks={xAxisTicks}
-                tickFormatter={formatXAxis}
-                minTickGap={30}
-              />
-              <YAxis
-                tickLine={false}
-                axisLine={false}
-                tick={{ fill: 'var(--color-muted-foreground)', fontSize: 11 }}
-                width={75}
-                tickFormatter={(v: number) => formatChartYAxisCurrency(v, 0, Math.ceil(maxBalance * 1.1))}
-                domain={[0, Math.ceil(maxBalance * 1.1)]}
-              />
-              <Tooltip
-                content={({ active, payload }) => {
-                  if (!active || !payload || !payload.length) return null;
-                  const point = payload[0].payload as PaydownTimelinePoint;
-                  const dateStr = point.date;
-                  const formattedDate = formatXAxis(dateStr);
-                  const selectedKey = `mortgage_${mortgage.id}`;
-                  const hasSelectedHistorical = payload.some(
-                    (p) => p.dataKey === selectedKey && p.value !== null && p.value !== undefined
-                  );
-                  const visibleItems = payload.filter((p) => {
-                    if (p.value === null || p.value === undefined) return false;
-                    if (
-                      point.isToday &&
-                      hasSelectedHistorical &&
-                      (p.dataKey === 'Standard' || p.dataKey === 'With Extra Payments')
-                    ) {
-                      return false;
-                    }
-                    return true;
-                  });
-                  if (visibleItems.length === 0) return null;
-                  return (
-                    <ChartTooltip>
-                      <TooltipHeader>
-                        {point.isToday ? `${formattedDate} (Today)` : formattedDate}
-                      </TooltipHeader>
-                      {visibleItems.map((p) => (
-                        <TooltipRow
-                          key={String(p.dataKey ?? p.name)}
-                          label={String(p.name)}
-                          value={formatCurrency(Number(p.value))}
-                          color={p.color}
-                        />
-                      ))}
-                    </ChartTooltip>
-                  );
-                }}
-              />
-              {renderedSeriesCount > 1 && (
-                <Legend
-                  verticalAlign="bottom"
-                  align="center"
-                  wrapperStyle={{ paddingTop: 8, fontSize: 11 }}
-                />
-              )}
-              {(() => {
-                let otherIndex = 0;
-                return timeline.historicalSeries.map((series) => {
-                  const strokeColor = series.isSelected
-                    ? 'var(--color-chart-4)'
-                    : OTHER_MORTGAGE_COLORS[otherIndex++ % OTHER_MORTGAGE_COLORS.length];
-                  return (
-                    <Line
-                      key={series.id}
-                      type="monotone"
-                      dataKey={series.dataKey}
-                      name={series.name}
-                      stroke={strokeColor}
-                      strokeWidth={series.isSelected ? 2.5 : 2}
-                      dot={false}
-                      legendType="plainline"
-                    />
-                  );
-                });
-              })()}
-              {timeline.todayAnchorDate && (
-                <ReferenceLine
-                  x={timeline.todayAnchorDate}
-                  stroke="var(--color-primary)"
-                  strokeDasharray="4 4"
-                  strokeWidth={1.5}
-                  label={{
-                    value: 'Today',
-                    position: 'top',
-                    fill: 'var(--color-primary)',
-                    fontSize: 11,
-                  }}
-                />
-              )}
-              {showStandardLine && (
-                <Line
-                  type="monotone"
-                  dataKey="Standard"
-                  name="Standard Payoff"
-                  stroke="var(--color-chart-4)"
-                  strokeWidth={2}
-                  strokeDasharray={timeline.hasHistoricalData ? '6 4' : undefined}
-                  dot={false}
-                  legendType="plainline"
-                />
-              )}
-              {showAcceleratedLine && (
-                <Line
-                  type="monotone"
-                  dataKey="With Extra Payments"
-                  name="With Extra Payments"
-                  stroke="var(--color-chart-2)"
-                  strokeWidth={2}
-                  strokeDasharray="3 3"
-                  dot={false}
-                  legendType="plainline"
-                />
-              )}
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-      ) : (
-        <div className="h-[200px] flex items-center justify-center">
-          <ChartEmptyState variant="nodata" description="No amortization data available" />
-        </div>
-      )}
     </div>
   );
 }

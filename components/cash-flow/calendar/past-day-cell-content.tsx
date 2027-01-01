@@ -132,13 +132,13 @@ export function PastDayCellContent({
         {/* Empty quiet day */}
         {!hasActivity && (
           <div className="h-full flex items-center justify-center pt-2">
-            <span className="text-muted-foreground/30 text-xs select-none">—</span>
+            <span className="text-muted-foreground/20 text-xs select-none">—</span>
           </div>
         )}
       </div>
 
-      {/* 2. Floating Daily Totals Pills (No divider line, distinct pill styling) */}
-      {hasActivity && (showInflow || showOutflow) && (
+      {/* 2. Floating Daily Totals Pills (only when multiple transactions occur on the day) */}
+      {hasActivity && actual && actual.transactionCount > 1 && (showInflow || showOutflow) && (
         <div
           className={cn(
             'mt-auto pt-1 px-0.5 flex items-center gap-1 text-[10px] font-mono font-semibold tabular-nums leading-none',

@@ -44,6 +44,7 @@ import { ChartEmptyState } from '../../charts/chart-empty-state';
 import { ChartTimeframeBar } from '../../charts/chart-timeframe-bar';
 import { DateWindowNav } from '../../charts/date-window-nav';
 import { useDateWindow } from '../../../lib/hooks/use-date-window';
+import { SegPill } from '../../ui/seg-pill';
 
 interface AllAccountsDetailPanelProps {
   accounts: Account[];
@@ -612,28 +613,15 @@ export default function AllAccountsDetailPanel({
                 </div>
               )}
             </div>
-            <div className="flex items-center gap-1 bg-muted/60 p-0.5 rounded-lg text-xs">
-              <button
-                type="button"
-                onClick={() => setChartMode('net-worth')}
-                className={`px-2.5 py-0.5 rounded-md text-xs font-medium transition-all cursor-pointer ${chartMode === 'net-worth'
-                  ? 'bg-background text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-                  }`}
-              >
-                Net Worth
-              </button>
-              <button
-                type="button"
-                onClick={() => setChartMode('by-group')}
-                className={`px-2.5 py-0.5 rounded-md text-xs font-medium transition-all cursor-pointer ${chartMode === 'by-group'
-                  ? 'bg-background text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-                  }`}
-              >
-                By Group
-              </button>
-            </div>
+            <SegPill<'net-worth' | 'by-group'>
+              options={[
+                { id: 'net-worth', label: 'Net Worth' },
+                { id: 'by-group', label: 'By Group' },
+              ]}
+              value={chartMode}
+              onChange={setChartMode}
+              aria-label="Chart mode"
+            />
           </div>
 
           <div className="h-[240px] w-full relative overflow-hidden flex items-center justify-center">
@@ -821,34 +809,21 @@ export default function AllAccountsDetailPanel({
 
         {/* Group Allocation Donut */}
         {activeAllocation.length > 0 && (
-          <div className="space-y-3 pt-5 border-t border-sidebar-border/60">
+          <div className="space-y-3 pt-4 border-t border-sidebar-border/60">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
                 {isShowingAssets ? 'Asset allocation' : 'Debt breakdown'}
               </h3>
               {assetAllocation.length > 0 && debtAllocation.length > 0 && (
-                <div className="flex items-center gap-1 bg-muted/60 p-0.5 rounded-lg text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setAllocationMode('assets')}
-                    className={`px-2 py-0.5 rounded-md text-xs font-medium transition-all cursor-pointer ${isShowingAssets
-                      ? 'bg-background text-foreground shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                  >
-                    Assets ({assetAllocation.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAllocationMode('debts')}
-                    className={`px-2 py-0.5 rounded-md text-xs font-medium transition-all cursor-pointer ${!isShowingAssets
-                      ? 'bg-background text-foreground shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                  >
-                    Debts ({debtAllocation.length})
-                  </button>
-                </div>
+                <SegPill<'assets' | 'debts'>
+                  options={[
+                    { id: 'assets', label: `Assets (${assetAllocation.length})` },
+                    { id: 'debts', label: `Debts (${debtAllocation.length})` },
+                  ]}
+                  value={isShowingAssets ? 'assets' : 'debts'}
+                  onChange={setAllocationMode}
+                  aria-label="Allocation type"
+                />
               )}
             </div>
 
@@ -882,6 +857,20 @@ export default function AllAccountsDetailPanel({
                         <Cell key={entry.name} fill={entry.color} />
                       ))}
                     </Pie>
+                    <Tooltip
+                      content={({ active, payload }) => {
+                        if (!active || !payload?.length) return null;
+                        const datum = payload[0].payload as GroupAllocationEntry;
+                        const pct = currentAllocationTotal > 0 ? (datum.value / currentAllocationTotal) * 100 : 0;
+                        return (
+                          <ChartTooltip>
+                            <TooltipHeader>{datum.name}</TooltipHeader>
+                            <TooltipRow label="Balance" value={formatCurrency(datum.value)} color={datum.color} />
+                            <TooltipRow label="Share" value={formatPlainPercent(pct)} />
+                          </ChartTooltip>
+                        );
+                      }}
+                    />
                   </PieChart>
                 </ResponsiveContainer>
                 <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none px-2">
@@ -893,7 +882,7 @@ export default function AllAccountsDetailPanel({
                   </p>
                 </div>
               </div>
-              <div className="flex-1 min-w-0 space-y-2">
+              <div className="flex-1 min-w-0 space-y-1.5">
                 {activeAllocation.slice(0, 6).map((entry) => (
                   <div
                     key={entry.name}

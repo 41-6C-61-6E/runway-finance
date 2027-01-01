@@ -266,37 +266,33 @@ export function TaxBreakdown({ accounts, holdings, quotes, title }: TaxBreakdown
           </div>
 
           {/* Section 3: Wrapper Rows */}
-          <div className="py-4 first:pt-0 last:pb-0 space-y-3">
+          <div className="py-4 first:pt-0 last:pb-0 space-y-2.5">
             {activeWrappers.map((wrapper) => {
               const value = wrapperTotals[wrapper] ?? 0;
               const pct = total > 0 ? (value / total) * 100 : 0;
               return (
-                <div key={wrapper} className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ background: WRAPPER_COLORS[wrapper] }}
-                      />
-                      <span className="font-semibold text-foreground truncate">{wrapper}</span>
-                    </div>
-                    <span className="text-xs font-bold text-foreground font-mono blur-number shrink-0">
-                      {formatCurrency(value)}
+                <div
+                  key={wrapper}
+                  className="flex items-center justify-between gap-2 text-xs"
+                  title={WRAPPER_DESCRIPTIONS[wrapper]}
+                >
+                  <div className="flex items-center gap-2 min-w-0 cursor-help">
+                    <div
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ background: WRAPPER_COLORS[wrapper] }}
+                    />
+                    <span className="font-semibold text-foreground truncate underline decoration-dotted decoration-muted-foreground/40 underline-offset-2">
+                      {wrapper}
                     </span>
                   </div>
-                  {/* Subtle progress track */}
-                  <div className="w-full bg-muted/30 rounded-full h-1 overflow-hidden">
-                    <div
-                      className="h-full rounded-full transition-all duration-500"
-                      style={{ width: `${pct}%`, background: WRAPPER_COLORS[wrapper] }}
-                    />
+                  <div className="flex items-center gap-1.5 font-mono shrink-0">
+                    <span className="text-xs font-bold text-foreground blur-number">
+                      {formatCurrency(value)}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground tabular-nums">
+                      ({Math.round(pct)}%)
+                    </span>
                   </div>
-                  <p
-                    className="text-[10px] text-muted-foreground/70 leading-relaxed truncate"
-                    title={WRAPPER_DESCRIPTIONS[wrapper]}
-                  >
-                    {WRAPPER_DESCRIPTIONS[wrapper]}
-                  </p>
                 </div>
               );
             })}

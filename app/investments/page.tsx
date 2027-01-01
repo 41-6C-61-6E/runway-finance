@@ -302,21 +302,16 @@ export default function InvestmentsPage() {
                   )}
 
                   {isVisible('holdingsTable') && (
-                    <div>
-                      <div className="bg-card border border-border rounded-xl shadow-sm p-4 sm:p-5">
-                        <div className="mb-4 border-b border-border/60 pb-2">
-                          <h3 className="text-sm sm:text-base font-semibold text-foreground">Holdings Portfolio</h3>
-                          <p className="text-[10px] sm:text-xs text-muted-foreground mt-0.5">
-                            A list of all securities and cash assets currently held across your linked accounts. Click any holding to view historical performance and position details.
-                          </p>
-                        </div>
-                        <HoldingsTable
-                          holdings={data.holdings}
-                          accounts={data.accounts}
-                          quotes={quotes}
-                          onSelectHolding={handleSelectHolding}
-                        />
+                    <div className="bg-card border border-border rounded-xl shadow-sm p-4 sm:p-5">
+                      <div className="mb-4 pb-2 border-b border-border/40">
+                        <h3 className="text-sm sm:text-base font-semibold text-foreground">Holdings Portfolio</h3>
                       </div>
+                      <HoldingsTable
+                        holdings={data.holdings}
+                        accounts={data.accounts}
+                        quotes={quotes}
+                        onSelectHolding={handleSelectHolding}
+                      />
                     </div>
                   )}
                 </div>

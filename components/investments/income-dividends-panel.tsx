@@ -103,10 +103,6 @@ export function IncomeDividendsPanel({ value, onValueChange, onFocusActivity }: 
       losses: true,
     }
   );
-  const [showReinvested, setShowReinvested] = usePersistentState<boolean>(
-    'finance:investments:income:showReinvested',
-    false
-  );
   const [selectedMonth, setSelectedMonth] = useState<MonthlyFlowDatum | null>(null);
   // CF-5 (a11y/UX parity): close the detail modal on Escape.
   useEffect(() => {
@@ -281,6 +277,30 @@ export function IncomeDividendsPanel({ value, onValueChange, onFocusActivity }: 
             <p className="text-muted-foreground">
               Click any bar for a month-by-month detail. Hover for a quick breakdown.
             </p>
+            {summary && summary.topIncomeSources.length > 0 && (
+              <p className="text-muted-foreground border-t border-border/50 pt-2">
+                <span className="font-semibold text-foreground">Top income sources:</span>{' '}
+                {summary.topIncomeSources.slice(0, 3).map((s, i) => (
+                  <span key={s.payee}>
+                    {i > 0 && ', '}
+                    <span className="font-medium text-foreground">{s.payee}</span>{' '}
+                    <span className="font-mono">{formatCurrency(s.total)}</span>
+                  </span>
+                ))}
+              </p>
+            )}
+            {summary && summary.annualizedIncomePct !== null && (
+              <p className="text-muted-foreground">
+                Investment income ≈{' '}
+                <span className="font-semibold text-foreground">{summary.annualizedIncomePct.toFixed(2)}% annualized</span> of your average
+                investment balance ({timeframeLabel(timeframe)}, {summary.monthsWithSnapshots} months with balance data).
+              </p>
+            )}
+            {summary && summary.reinvested > 0 && (
+              <p className="text-muted-foreground">
+                <span className="font-semibold text-foreground">{formatCurrency(summary.reinvested)}</span> in dividends were reinvested (excluded from income totals to avoid double counting).
+              </p>
+            )}
           </div>
         }
         side="bottom"
@@ -377,17 +397,19 @@ export function IncomeDividendsPanel({ value, onValueChange, onFocusActivity }: 
 
               {/* Chart */}
               <div>
-                <div className="flex items-center justify-between mb-2">
-                  <div className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
-                    Period breakdown (monthly bars) · {rangeLabel}
-                    {data?.allCapped && <span className="ml-1 normal-case tracking-normal font-medium text-muted-foreground/70">— all time shows the last 60 months</span>}
-                  </div>
-                  {noSnapshotsYet && (
-                    <div className="text-[10px] text-amber-500/90 font-medium">
-                      Balance snapshots not synced yet — market growth/losses unavailable
+                {(rangeLabel || data?.allCapped || noSnapshotsYet) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <div className="text-[10px] font-medium text-muted-foreground">
+                      {rangeLabel}
+                      {data?.allCapped && <span className="ml-1 text-muted-foreground/70">— last 60 months</span>}
                     </div>
-                  )}
-                </div>
+                    {noSnapshotsYet && (
+                      <div className="text-[10px] text-amber-500/90 font-medium">
+                        Balance snapshots not synced yet — market growth/losses unavailable
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="h-[260px] sm:h-[300px] w-full">
                   <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 100, height: 100 }}>
                     <BarChart
@@ -459,35 +481,9 @@ export function IncomeDividendsPanel({ value, onValueChange, onFocusActivity }: 
                 </div>
               )}
 
-              {/* Period summary tiles */}
+              {/* Period summary row (3 primary tiles) */}
               {summary && (
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-                  <SummaryTile
-                    label="Income"
-                    value={summary.income}
-                    color="var(--color-chart-1)"
-                    kind="income"
-                    onFocusActivity={onFocusActivity}
-                    focusFilter="income"
-                  />
-                  <SummaryTile
-                    label="Contributions"
-                    value={summary.contributions}
-                    color="var(--color-chart-4)"
-                    kind="in"
-                    onFocusActivity={onFocusActivity}
-                    focusFilter="contributions"
-                  />
-                  <SummaryTile label="Market Growth" value={summary.growth} color="var(--color-primary)" kind="in" />
-                  <SummaryTile
-                    label="Withdrawals & Fees"
-                    value={summary.withdrawals}
-                    color="var(--color-chart-5)"
-                    kind="out"
-                    onFocusActivity={onFocusActivity}
-                    focusFilter="withdrawals"
-                  />
-                  <SummaryTile label="Market Losses" value={summary.losses} color="var(--color-destructive)" kind="out" />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <SummaryTile
                     label="Net Change"
                     value={summary.net}
@@ -497,49 +493,24 @@ export function IncomeDividendsPanel({ value, onValueChange, onFocusActivity }: 
                     onFocusActivity={onFocusActivity}
                     focusFilter="all"
                   />
+                  <SummaryTile
+                    label="Income"
+                    value={summary.income}
+                    color="var(--color-chart-1)"
+                    kind="income"
+                    onFocusActivity={onFocusActivity}
+                    focusFilter="income"
+                  />
+                  <SummaryTile
+                    label="Net Contributions"
+                    value={summary.contributions - summary.withdrawals}
+                    color={(summary.contributions - summary.withdrawals) >= 0 ? 'var(--color-chart-4)' : 'var(--color-chart-5)'}
+                    kind={(summary.contributions - summary.withdrawals) >= 0 ? 'in' : 'out'}
+                    onFocusActivity={onFocusActivity}
+                    focusFilter="contributions"
+                  />
                 </div>
               )}
-
-              {/* Contextual notes */}
-              <div className="space-y-1.5 pt-1">
-                {summary && summary.topIncomeSources.length > 0 && (
-                  <div className="text-[10px] text-muted-foreground">
-                    Top income sources:{' '}
-                    {summary.topIncomeSources.slice(0, 3).map((s, i) => (
-                      <span key={s.payee}>
-                        {i > 0 && ', '}
-                        <span className="font-semibold text-foreground">{s.payee}</span>{' '}
-                        <span className="font-mono">{formatCurrency(s.total)}</span>
-                      </span>
-                    ))}
-                  </div>
-                )}
-                {summary && summary.annualizedIncomePct !== null && (
-                  <div className="text-[10px] text-muted-foreground">
-                    Investment income ≈{' '}
-                    <span className="font-semibold text-foreground">{summary.annualizedIncomePct.toFixed(2)}% annualized</span> of your average
-                    investment balance
-                    {` (from ${timeframeLabel(timeframe)}`}
-                    {`, measured over ${summary.monthsWithSnapshots} months with balance data)`}
-                    .
-                  </div>
-                )}
-                {summary && summary.reinvested > 0 && (
-                  <div className="text-[10px] text-muted-foreground">
-                    <span className="font-semibold text-foreground">{formatCurrency(summary.reinvested)}</span> in dividends were reinvested (shown as
-                    Reinvest entries, excluded from income totals to avoid double counting)
-                    {data.transactions.length > 0 && (
-                      <>
-                        .{' '}
-                        <button onClick={() => setShowReinvested((v) => !v)} className="text-primary hover:text-primary/80 font-semibold transition-colors">
-                          {showReinvested ? 'Hide' : 'Show'} list
-                        </button>
-                      </>
-                    )}
-                    {showReinvested && <ReinvestedList transactions={data.transactions} />}
-                  </div>
-                )}
-              </div>
             </div>
           )}
         </div>
@@ -612,29 +583,6 @@ function SummaryTile({
         {formatCurrency(Math.abs(value))}
       </div>
     </button>
-  );
-}
-
-function ReinvestedList({ transactions }: { transactions: ClassifiedTransaction[] }) {
-  const reinvested = (transactions ?? []).filter((t) => t.type === 'reinvestment').slice(0, 8);
-  return (
-    <div className="mt-1.5 ml-0 pl-3 border-l-2 border-chart-1/30 space-y-0.5">
-      {reinvested.length > 0 ? (
-        reinvested.map((t) => (
-          <div key={t.id} className="flex items-center gap-2 text-[10px] text-muted-foreground">
-            <span className="text-foreground/80 shrink-0">
-              {formatSafeUTCDate(t.date, { month: 'short', day: 'numeric', year: '2-digit' })}
-            </span>
-            <span className="truncate flex-1" title={`${t.description} ${t.payee ?? ''}`}>
-              {t.payee || t.description || 'Reinvestment'}
-            </span>
-            <span className="font-mono font-semibold text-chart-1 shrink-0">{formatCurrency(Math.abs(t.amount))}</span>
-          </div>
-        ))
-      ) : (
-        <div className="text-[10px] text-muted-foreground/60">No reinvestment entries in this range.</div>
-      )}
-    </div>
   );
 }
 

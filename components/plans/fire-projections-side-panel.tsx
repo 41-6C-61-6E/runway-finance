@@ -279,7 +279,6 @@ export function FireProjectionsSidePanel({
                   <>
                     <TooltipHeader>Coast FIRE Analysis</TooltipHeader>
                     <TooltipRow label="Coast FI Target Today" value={formatCurrency(coastFireInfo.coastTarget)} color="var(--color-primary)" />
-                    <TooltipRow label="Current Net Worth" value={formatCurrency(currentNetWorth)} color="var(--color-chart-1)" />
                     <TooltipRow label="Assumed Real Return" value={`${formatPlainPercent(coastFireInfo.realReturnRate)}/yr`} color="var(--color-chart-2)" />
                     <div className="mt-2 border-t border-border/40 pt-1.5 text-[10px] text-muted-foreground">
                       No further contributions needed if net worth ≥ Coast target.

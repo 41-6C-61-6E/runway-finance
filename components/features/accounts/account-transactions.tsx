@@ -12,7 +12,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Select } from '@/components/ui/select';
 import { formatCurrency, formatDate } from '@/lib/utils/format';
 import { formatSafeUTCDate } from '@/lib/utils/date';
-import { formatChartYAxisCurrency, formatChartXAxisDate, formatChartDateRange } from '@/lib/utils/chart-format';
+import { formatChartYAxisCurrency, formatChartXAxisDate, getChartXTicksUnified } from '@/lib/utils/chart-format';
 import type { TimeRange } from '@/components/charts/chart-filters';
 import { ChartTooltip, TooltipHeader, TooltipRow } from '@/components/charts/chart-tooltip';
 import { ChartTimeframeBar } from '@/components/charts/chart-timeframe-bar';
@@ -252,13 +252,8 @@ export function AccountTransactions({ accountId, historyData, isLiability, hiera
 
   const miniTicks = useMemo(() => {
     if (visibleMiniData.length < 2) return [];
-    if (visibleMiniData.length === 2) return [visibleMiniData[0].date, visibleMiniData[1].date];
-    const first = visibleMiniData[0].date;
-    const last = visibleMiniData[visibleMiniData.length - 1].date;
-    const midIdx = Math.floor(visibleMiniData.length / 2);
-    const mid = visibleMiniData[midIdx].date;
-    return [first, mid, last];
-  }, [visibleMiniData]);
+    return getChartXTicksUnified(visibleMiniData, timeframe, false, 'date');
+  }, [visibleMiniData, timeframe]);
 
   const MiniTooltip = useCallback(({ active, payload }: any) => {
     if (!active || !payload || !payload.length) return null;

@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { usePersistentState } from '@/lib/hooks/use-persistent-state';
 import {
   Area,
+  Line,
   CartesianGrid,
   ComposedChart,
   ResponsiveContainer,
@@ -20,7 +21,6 @@ import { ChartTimeframeBar } from '@/components/charts/chart-timeframe-bar';
 import { LoadingSpinner } from '@/components/ui/loading-spinner';
 import { useSyntheticData } from '@/lib/hooks/use-synthetic-data';
 import { usePrivacyMode } from '@/components/privacy-mode-provider';
-import { CollapsibleFilterPanel } from '@/components/ui/collapsible-filter-panel';
 import { useDateWindow } from '@/lib/hooks/use-date-window';
 import { DateWindowNav } from '@/components/charts/date-window-nav';
 import { Select } from '@/components/ui/select';
@@ -76,7 +76,6 @@ export function EquityOverTimeChart() {
     'finance:real-estate:selectedPropertyId',
     'all'
   );
-  const [showFilters, setShowFilters] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
 
   useEffect(() => {
@@ -485,38 +484,26 @@ export function EquityOverTimeChart() {
           {srSummary}
         </div>
       )}
-          {properties.length > 1 && (
-            <CollapsibleFilterPanel
-              isOpen={showFilters}
-              onToggle={() => setShowFilters(!showFilters)}
-              feedbackItems={[
-                <span key="property" className="bg-primary/10 text-primary border border-primary/20 px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider">
-                  {properties.find(p => p.id === selectedPropertyId)?.name ?? 'ALL PROPERTIES'}
-                </span>,
-              ]}
-            >
-              <div className="flex flex-wrap items-center gap-4 p-3 bg-muted/20 border border-border/20 rounded-xl">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mr-1">Property</span>
-                  <Select
-                    className="h-8 bg-card text-xs font-medium border-border"
-                    value={selectedPropertyId}
-                    onChange={(e) => setSelectedPropertyId(e.target.value)}
-                  >
-                    <option value="all">All Properties</option>
-                    {properties.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-              </div>
-            </CollapsibleFilterPanel>
-          )}
           <ChartTimeframeBar
             value={timeframe}
             onChange={setTimeframe}
+            extraControls={
+              properties.length > 1 ? (
+                <Select
+                  aria-label="Filter by property"
+                  className="h-8 bg-card text-xs font-medium border-border"
+                  value={selectedPropertyId}
+                  onChange={(e) => setSelectedPropertyId(e.target.value)}
+                >
+                  <option value="all">All Properties</option>
+                  {properties.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </Select>
+              ) : undefined
+            }
             windowNav={
               showWindowNav ? (
                 <DateWindowNav
@@ -550,15 +537,6 @@ export function EquityOverTimeChart() {
                       <stop offset="5%" stopColor="var(--color-chart-1)" stopOpacity={0.45}/>
                       <stop offset="95%" stopColor="var(--color-chart-1)" stopOpacity={0.08}/>
                     </linearGradient>
-                    {activeMortgageKeys.map((key, index) => {
-                      const color = mortgageColors[index % mortgageColors.length];
-                      return (
-                        <linearGradient key={key} id={`color_${key}`} x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor={color} stopOpacity={0.30}/>
-                          <stop offset="95%" stopColor={color} stopOpacity={0.05}/>
-                        </linearGradient>
-                      );
-                    })}
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} />
                   <XAxis
@@ -604,12 +582,12 @@ export function EquityOverTimeChart() {
                     dot={false}
                   />
                   
-                  {/* Mortgage Balance Areas */}
+                  {/* Mortgage Balance Lines */}
                   {activeMortgageKeys.map((key, index) => {
                     const color = mortgageColors[index % mortgageColors.length];
                     const name = mortgageNamesMap.get(key) || 'Mortgage Balance';
                     return (
-                      <Area
+                      <Line
                         key={key}
                         type="basis"
                         dataKey={key}
@@ -617,7 +595,6 @@ export function EquityOverTimeChart() {
                         stroke={color}
                         strokeWidth={2}
                         strokeDasharray="5 5"
-                        fill={`url(#color_${key})`}
                         dot={false}
                       />
                     );
@@ -640,10 +617,7 @@ export function EquityOverTimeChart() {
               const name = mortgageNamesMap.get(key) || 'Mortgage Balance';
               return (
                 <div key={key} className="flex items-center gap-2">
-                  <div className="w-3 h-0.5 rounded" style={{
-                    background: color,
-                    backgroundImage: `repeating-linear-gradient(90deg, ${color} 0, ${color} 4px, transparent 4px, transparent 6px)`
-                  }} />
+                  <div className="w-3 h-0 border-t-2 border-dashed" style={{ borderColor: color }} />
                   <span className="text-muted-foreground">{name}</span>
                 </div>
               );

@@ -291,15 +291,7 @@ export function NetWorthChart() {
     router.push(buildNetWorthChangeBarLink(entry, bucketSize));
   }, [bucketSize, router]);
 
-  const areaTicks = useMemo(() => getChartXTicksUnified(processedData, timeframe, isMobile), [processedData, timeframe, isMobile]);
-
   const barTicks = useMemo(() => getChartXTicksUnified(barDataWithPercent, timeframe, isMobile), [barDataWithPercent, timeframe, isMobile]);
-
-
-
-  const formatAreaXTick = useCallback((d: string) => {
-    return formatChartXAxisDate(d, timeframe, { isMonthly: timeframe !== '1m' });
-  }, [timeframe]);
 
   const formatBarXTick = useCallback((d: string) => {
     const isMonthly = bucketSize === 'monthly' || bucketSize === 'quarterly' || bucketSize === 'yearly';
@@ -482,12 +474,10 @@ export function NetWorthChart() {
                     <ReferenceLine y={0} stroke="var(--color-border)" strokeWidth={1} strokeDasharray="3 3" opacity={0.5} />
                     <XAxis
                       dataKey="date"
+                      tick={false}
                       tickLine={false}
                       axisLine={{ stroke: 'var(--color-border)' }}
-                      tick={{ fill: 'var(--color-muted-foreground)', fontSize: 11 }}
-                      ticks={areaTicks}
-                      tickFormatter={formatAreaXTick}
-                      minTickGap={30}
+                      height={6}
                     />
                     <YAxis
                       tickLine={false}

@@ -424,9 +424,6 @@ export function EquityOptionsPanel() {
                     <Layers className="w-4 h-4 text-primary" />
                     <span>Vesting Schedule & Value Trajectory</span>
                   </h3>
-                  <p className="text-[11px] text-muted-foreground mt-0.5">
-                    Historical and projected cumulative vesting across all option grants
-                  </p>
                 </div>
                 <AppTabs
                   tabs={[
@@ -562,12 +559,9 @@ export function EquityOptionsPanel() {
                   <Calculator className="w-4 h-4 text-chart-2" />
                   <span>Estimated Exercise Cost &amp; Tax</span>
                 </h3>
-                <p className="text-[11px] text-muted-foreground mt-0.5">
-                  Cash required to exercise and estimated tax impact at current share valuation
-                </p>
               </div>
 
-              <div className="bg-muted/30 border border-border/60 rounded-xl p-3.5 space-y-2.5 text-xs flex-1 flex flex-col justify-between">
+              <div className="space-y-2.5 text-xs flex-1 flex flex-col justify-between">
                 <div className="space-y-2.5">
                   {new Set(grants.map((g) => g.companyName.trim().toLowerCase())).size === 1 && (
                     <div className="flex items-center justify-between border-b border-border/50 pb-2">
@@ -577,12 +571,6 @@ export function EquityOptionsPanel() {
                       </span>
                     </div>
                   )}
-                  <div className="flex items-center justify-between">
-                    <span className="text-muted-foreground">Cash to Exercise (Vested)</span>
-                    <span className="font-mono font-semibold text-foreground blur-number">
-                      {formatBalance(exerciseBreakdown.cashToExerciseVested)}
-                    </span>
-                  </div>
                   <div className="flex items-center justify-between text-muted-foreground">
                     <span>Total Exercise Cost (All Shares)</span>
                     <span className="font-mono blur-number">
@@ -590,27 +578,9 @@ export function EquityOptionsPanel() {
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-muted-foreground">
-                    <span>ISO AMT Bargain Element (Vested)</span>
-                    <span className="font-mono blur-number">
-                      {formatBalance(exerciseBreakdown.isoAmtBargainElement)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-muted-foreground">
                     <span>Est. Tax on Vested Exercise</span>
                     <span className="font-mono text-destructive blur-number">
                       {formatBalance(exerciseBreakdown.estimatedTaxOnVestedExercise)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between pt-2 border-t border-border/50">
-                    <span className="text-muted-foreground">Vested Intrinsic Value</span>
-                    <span className="font-mono font-semibold text-chart-1 blur-number">
-                      {formatBalance(exerciseBreakdown.vestedGrossValue)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-muted-foreground">Total Fully-Vested Spread</span>
-                    <span className="font-mono font-semibold text-foreground blur-number">
-                      {formatBalance(exerciseBreakdown.totalGrossValue)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-muted-foreground">
@@ -638,9 +608,6 @@ export function EquityOptionsPanel() {
                 <h3 className="text-sm sm:text-base font-semibold text-foreground">
                   Option Grants & Equity Holdings
                 </h3>
-                <p className="text-[11px] text-muted-foreground mt-0.5">
-                  Manage individual option grants, strike prices, 409A / preferred valuations, and exercise records.
-                </p>
               </div>
               <AddButton variant="primary" onClick={openCreateDrawer}>
                 Add Grant

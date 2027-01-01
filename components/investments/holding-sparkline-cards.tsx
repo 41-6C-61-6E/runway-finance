@@ -170,16 +170,6 @@ function HoldingCard({ holding, history, quote, index, onClick }: HoldingCardPro
         </div>
       </div>
 
-      {/* Portfolio weight bar */}
-      <div className="space-y-1">
-        <div className="h-1 bg-muted/40 rounded-full overflow-hidden">
-          <div
-            className="h-full rounded-full transition-all duration-500"
-            style={{ width: `${Math.min(holding.portfolioWeight, 100)}%`, background: lineColor }}
-          />
-        </div>
-      </div>
-
       {/* Stats */}
       <div className="grid grid-cols-2 gap-2 text-xs">
         <div>
@@ -215,7 +205,7 @@ function HoldingCard({ holding, history, quote, index, onClick }: HoldingCardPro
           <span>Live price</span>
           <div className="flex items-center gap-1">
             <span className="font-mono font-semibold text-foreground blur-number">{formatCurrency(quote.price)}</span>
-            {quote.changePercent != null && (
+            {hasReturn && quote.changePercent != null && (
               <span className={`${dayChangePositive ? 'text-chart-1' : 'text-destructive'} font-semibold`}>
                 {dayChangePositive ? '+' : ''}{quote.changePercent.toFixed(2)}%
               </span>
